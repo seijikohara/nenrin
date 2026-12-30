@@ -1,0 +1,141 @@
+//! A window for the tests of the pages.
+
+use std::{sync::Arc, time::Duration};
+
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window, base::Root, px, size,
+    test::TestWindowExt as _,
+};
+use nenrin_git::testing::{self, TestRepository};
+
+use crate::{
+    actions,
+    model::{Destination, Page, RepositoryModel, Snapshot},
+    settings::{Settings, Values},
+    theme,
+    ui::Shell,
+};
+
+/// Longer than the animation at the end of a dialog, which returns the focus
+/// afterwards. Shorter than the time of a notification.
+const ANIMATIONS: Duration = Duration::from_millis(500);
+/// The drawing can start other background work, which changes the next drawing.
+const ROUNDS: u32 = 3;
+
+/// A window that shows a page of a repository.
+pub struct TestWindow<'a> {
+    cx: &'a mut TestAppContext,
+    window: AnyWindowHandle,
+    shell: Entity<Shell>,
+}
+
+impl<'a> TestWindow<'a> {
+    pub fn open(test: &TestRepository, page: Page, cx: &'a mut TestAppContext) -> Self {
+        // The window waits for real Git processes.
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+            let values = Values {
+                repositories: vec![test.repository().root().to_owned()],
+                ..Values::default()
+            };
+            Settings::temporary(values, cx);
+            actions::init(cx);
+        });
+        let mut shell = None;
+        let window = cx.open_window(size(px(1_280.), px(800.)), |window, cx| {
+            let view = cx.new(|cx| Shell::new(Some(testing::git()), window, cx));
+            shell = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let mut this = Self {
+            window: window.into(),
+            shell: shell.unwrap(),
+            cx,
+        };
+        this.settle();
+        this.act(|window, cx, shell| {
+            shell.update(cx, |shell, cx| {
+                shell.show(&Destination::Page(page), window, cx);
+            });
+        });
+        this
+    }
+
+    /// Waits for all background work, and draws the result.
+    pub fn settle(&mut self) {
+        for _ in 0..ROUNDS {
+            self.cx.run_until_parked();
+            self.cx.executor().advance_clock(ANIMATIONS / ROUNDS);
+            self.cx
+                .update_window(self.window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Window, &mut App, &Entity<Shell>)) {
+        let shell = self.shell.clone();
+        self.cx
+            .update_window(self.window, |_, window, cx| act(window, cx, &shell))
+            .unwrap();
+        self.settle();
+    }
+
+    /// Uses the pointer or the keyboard, and waits for the result.
+    pub fn update(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+        self.act(|window, cx, _| act(window, cx));
+    }
+
+    pub fn press(&mut self, keys: &str) {
+        for key in keys.split_whitespace() {
+            self.update(|window, cx| window.press(key, cx));
+        }
+    }
+
+    pub fn click(&mut self, id: &'static str) {
+        self.update(|window, cx| window.click(id, cx));
+    }
+
+    /// Clicks on a button in a row of a list.
+    pub fn click_in(&mut self, list: &'static str, index: usize, id: &'static str) {
+        self.update(|window, cx| window.within((list, index)).click(id, cx));
+    }
+
+    pub fn read<R>(&mut self, read: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        self.cx
+            .update_window(self.window, |_, window, cx| read(window, cx))
+            .unwrap()
+    }
+
+    /// Returns the texts that VoiceOver reads for the rows of a list.
+    pub fn rows(&mut self, list: &'static str) -> Vec<String> {
+        self.read(|window, _| {
+            (0_usize..)
+                .map_while(|index| window.try_find((list, index)))
+                .map(|row| row.label().unwrap_or_default().to_owned())
+                .collect()
+        })
+    }
+
+    /// Returns whether the window contains an element.
+    pub fn has(&mut self, id: &'static str) -> bool {
+        self.read(|window, _| window.try_find(id).is_some())
+    }
+
+    pub fn model(&mut self) -> Entity<RepositoryModel> {
+        let shell = self.shell.clone();
+        self.read(|_, cx| shell.read(cx).model().unwrap().clone())
+    }
+
+    pub fn snapshot(&mut self) -> Arc<Snapshot> {
+        let model = self.model();
+        self.read(|_, cx| model.read(cx).snapshot().unwrap().clone())
+    }
+
+    /// Returns the text in the clipboard.
+    pub fn copied(&mut self) -> String {
+        let item = self.read(|_, cx| cx.read_from_clipboard());
+        item.and_then(|item| item.text()).unwrap_or_default()
+    }
+}
