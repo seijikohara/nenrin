@@ -39,6 +39,14 @@ pub(crate) fn has_file(root: &Path, path: &Path) -> io::Result<bool> {
     Ok(matches!(occupant(root, path)?, Occupant::File(file) if file == path))
 }
 
+/// Returns whether `path` is a folder with at least one file or folder.
+pub(crate) fn has_entries(root: &Path, path: &Path) -> io::Result<bool> {
+    match occupant(root, path)? {
+        Occupant::Folder => Ok(fs::read_dir(root.join(path))?.next().is_some()),
+        Occupant::Nothing | Occupant::File(_) => Ok(false),
+    }
+}
+
 /// Returns the numbers that identify a file with all its names.
 ///
 /// On most Macs, `README` and `Readme` are names of the same file.
@@ -203,6 +211,20 @@ mod tests {
         assert!(has_file(root, Path::new("a/d")).unwrap());
         assert!(!has_file(root, Path::new("link/d")).unwrap());
         assert!(!has_file(root, Path::new("a")).unwrap());
+        fs::create_dir(root.join("empty")).unwrap();
+        for (path, expected) in [
+            ("a", true),
+            ("empty", false),
+            ("a/d", false),
+            ("link", false),
+        ] {
+            assert_eq!(
+                has_entries(root, Path::new(path)).unwrap(),
+                expected,
+                "{path}"
+            );
+        }
+        assert!(!has_entries(root, Path::new("missing")).unwrap());
     }
 
     #[test]

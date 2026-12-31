@@ -17,7 +17,7 @@ use tempfile::TempDir;
 
 use crate::{
     Control, Error, Head, Oid, Repository,
-    disk::{file_id, has_file, is_trackable, lowercase},
+    disk::{file_id, has_entries, has_file, is_trackable, lowercase},
     git::{Call, path_from_bytes},
     invocation::nul_separated,
 };
@@ -487,8 +487,18 @@ impl Repository {
 
     /// Lists the files that Git does not track, also the ones that it ignores. A folder
     /// without a tracked file is one entry, so its size does not matter.
+    ///
+    /// The list also contains the submodules with a file, because Git does not list the files in
+    /// them. The user can replace a submodule by a usual folder with the same files.
     pub(crate) fn untracked_names(&self) -> Result<Vec<PathBuf>, Error> {
-        let names = self.paths(["ls-files", "--others", "--directory", "-z"])?;
+        let mut names = self.paths(["ls-files", "--others", "--directory", "-z"])?;
+        let index = self.call(["ls-files", "--stage", "-z"]).output()?;
+        for submodule in parse_entries(&index).1 {
+            // Git can create files in an empty folder. An undo must delete them.
+            if has_entries(self.root(), &submodule)? {
+                names.insert(submodule);
+            }
+        }
         Ok(names.into_iter().collect())
     }
 
