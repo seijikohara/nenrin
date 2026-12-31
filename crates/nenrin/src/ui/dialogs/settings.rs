@@ -67,7 +67,7 @@ static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
 /// The settings. Every change applies at once.
 struct SettingsView {
     pages: Entity<SettingsState>,
-    /// The apps on this Mac.
+    /// The installed apps.
     terminals: Vec<nenrin_macos::App>,
     editors: Vec<nenrin_macos::App>,
     _changes: Subscription,
