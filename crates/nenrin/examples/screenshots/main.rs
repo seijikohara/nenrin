@@ -536,28 +536,41 @@ const OTHER: &[(&str, Act)] = &[
         })
     }),
     ("other-settings", |scene| scene.press("cmd-,")),
+    ("other-settings-git", |scene| {
+        scene.press("cmd-, tab down enter")
+    }),
+    ("other-settings-differences", |scene| {
+        scene.press("cmd-, tab down down enter")
+    }),
+    ("other-settings-search", |scene| {
+        scene.press("cmd-,")?;
+        scene.write("space")
+    }),
+    ("other-settings-text-small", |scene| {
+        scene.press("cmd-= cmd-= cmd-= cmd-= cmd-= cmd-= cmd-, tab down enter")
+    }),
     ("other-about", |scene| scene.run(About)),
-    ("other-menu-branch", |scene| scene.open_menu(8)),
+    ("other-menu-branch", |scene| scene.open_menu(12)),
     ("other-branch-rename", |scene| {
-        scene.open_menu(8)?;
+        scene.open_menu(12)?;
         scene.press("down down down down down down down enter")
     }),
     ("other-branch-upstream", |scene| {
-        scene.open_menu(8)?;
+        scene.open_menu(12)?;
         scene.press("down down down down down down down down enter")
     }),
     ("other-branch-delete-remote", |scene| {
-        scene.open_menu(17)?;
+        scene.open_menu(19)?;
         scene.press("up enter")
     }),
-    ("other-menu-remote", |scene| scene.open_menu(15)),
-    ("other-menu-remote-branch", |scene| scene.open_menu(17)),
+    ("other-menu-remote", |scene| scene.open_menu(17)),
+    ("other-menu-remote-branch", |scene| scene.open_menu(19)),
     ("other-menu-tag", |scene| {
         // Closes the branches and the remotes, and opens the tags.
-        for section in [4_usize, 5, 6] {
+        for section in [6_usize, 7, 8] {
             scene.update(|window, cx| window.click(("row", section), cx))?;
         }
-        scene.open_menu(7)
+        scene.open_menu(9)
     }),
     ("other-large-text-rejection", |scene| {
         scene.press("cmd-= cmd-= cmd-=")?;
