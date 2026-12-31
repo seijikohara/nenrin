@@ -434,6 +434,19 @@ mod tests {
     use crate::ui::dialogs::testing::TestWindow;
 
     #[gpui_kit::test]
+    fn the_fields_of_a_new_worktree_have_names_and_an_order(cx: &mut TestAppContext) {
+        let test = TestRepository::new();
+        test.commit("Start");
+        let mut window = TestWindow::new(test.repository(), cx);
+        window.open(|model, window, cx| add(model, None, window, cx));
+        assert_eq!(window.is_focused("Name"), Some(true));
+        for label in ["Start at", "Folder", "Select location…"] {
+            window.press("tab");
+            assert_eq!(window.is_focused(label), Some(true), "{label}");
+        }
+    }
+
+    #[gpui_kit::test]
     fn the_menu_forgets_only_the_selected_worktree_after_a_question(cx: &mut TestAppContext) {
         let test = TestRepository::new();
         test.commit("Start");

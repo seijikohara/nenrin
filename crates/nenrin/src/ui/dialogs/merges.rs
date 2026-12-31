@@ -6,16 +6,16 @@ use gpui_kit::{
     component::{
         Sizable as _,
         radio::{Radio, RadioGroup},
-        v_flex,
     },
     div,
+    prelude::FluentBuilder as _,
 };
 use nenrin_git::{Head, MergeMode, Operation, short_name};
 
 use super::{
     Form, Style,
     branch_picker::{BranchPicker, Comparison, local_branches, remote_branches},
-    field, hint, open_form,
+    field, fields, hint, open_form,
 };
 use crate::{format, model::RepositoryModel, theme::BODY};
 
@@ -243,20 +243,13 @@ impl Render for Combine {
             Kind::Rebase => "Onto",
         };
         let effect = self.effect(cx).and_then(Result::ok);
-        v_flex()
+        let other = field(label, self.other.clone())
+            .when_some(effect, |field, effect| field.description(effect));
+        let modes = (self.kind == Kind::Merge).then(|| field("Result", self.render_modes(cx)));
+        div()
             .id("combine")
             .track_focus(&self.focus)
-            .gap_4()
-            .child(
-                v_flex()
-                    .gap_1p5()
-                    .child(field(label, self.other.clone()))
-                    .children(effect.map(|effect| hint(effect, cx))),
-            )
-            .children(
-                (self.kind == Kind::Merge)
-                    .then(|| div().child(field("Result", self.render_modes(cx)))),
-            )
+            .child(fields().child(other).children(modes))
     }
 }
 

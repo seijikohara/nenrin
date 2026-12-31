@@ -1,18 +1,16 @@
 //! The dialog for a new stash.
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, Render,
+    SharedString, Window,
     component::{
         checkbox::Checkbox,
         input::{Input, InputState},
-        v_flex,
     },
-    prelude::FluentBuilder as _,
 };
 use nenrin_git::{ChangeKind, Operation};
 
-use super::{Form, Style, field, hint, open_form};
+use super::{Form, Style, field, fields, open_form, unlabeled};
 use crate::{
     format,
     model::{RepositoryModel, Snapshot},
@@ -82,30 +80,50 @@ impl Form for SaveStash {
 
 impl Render for SaveStash {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_4()
-            .child(field("Message", Input::new(&self.message)))
-            .when(self.untracked > 0, |this| {
-                this.child(
-                    v_flex()
-                        .gap_1p5()
-                        .child(
-                            Checkbox::new("untracked")
-                                .label("Include untracked files")
-                                .checked(self.includes_untracked)
-                                .on_change(cx.listener(|this, is_checked, _, cx| {
-                                    this.includes_untracked = *is_checked;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(hint(
-                            format!(
-                                "Git does not track {}.",
-                                format::count(self.untracked, "file")
-                            ),
-                            cx,
-                        )),
-                )
-            })
+        let message = Input::new(&self.message).aria_label("Message");
+        let includes_untracked = Checkbox::new("untracked")
+            .label("Include untracked files")
+            .checked(self.includes_untracked)
+            .on_change(cx.listener(|this, is_checked, _, cx| {
+                this.includes_untracked = *is_checked;
+                cx.notify();
+            }));
+        let files = format::count(self.untracked, "file");
+        fields().child(field("Message", message)).child(
+            unlabeled(includes_untracked)
+                .description(format!("Git does not track {files}."))
+                .visible(self.untracked > 0),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use nenrin_git::testing::TestRepository;
+
+    use super::*;
+    use crate::ui::dialogs::testing::TestWindow;
+
+    #[gpui_kit::test]
+    fn the_dialog_starts_at_the_message(cx: &mut TestAppContext) {
+        let test = TestRepository::new();
+        test.commit_file("a.txt", "one\n", "Add a file");
+        test.write("a.txt", "two\n");
+        let mut window = TestWindow::new(test.repository(), cx);
+        window.open(save);
+        assert_eq!(window.is_focused("Message"), Some(true));
+        assert!(!window.has("Include untracked files"));
+        window.press("escape");
+
+        test.write("b.txt", "one\n");
+        let mut window = TestWindow::new(test.repository(), cx);
+        window.open(save);
+        window.press("tab");
+        assert_eq!(window.is_focused("Include untracked files"), Some(true));
+        window.write_to("Message", "Try a value");
+        window.press("enter");
+        let list = test.git(&["stash", "list"]);
+        assert!(list.contains("Try a value"), "{list}");
     }
 }

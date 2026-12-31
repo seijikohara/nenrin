@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use nenrin_git::{Control, Error, Git, Progress, Repository, WebPages};
 
-use super::{WIDTH, field};
+use super::{WIDTH, field, fields};
 use crate::{
     format,
     settings::Settings,
@@ -315,14 +315,15 @@ impl Render for CloneRepository {
             .on_click(cx.listener(|this, _, window, cx| this.select_parent(window, cx)));
         v_flex()
             .gap_4()
-            .child(field("Address", address))
-            .child(field(
-                "Folder",
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(folder))
-                    .child(div().flex_none().child(select)),
-            ))
+            .child(
+                fields().child(field("Address", address)).child(field(
+                    "Folder",
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(folder))
+                        .child(div().flex_none().child(select)),
+                )),
+            )
             .children(
                 self.running
                     .as_ref()

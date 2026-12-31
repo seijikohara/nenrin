@@ -28,9 +28,10 @@ use gpui_kit::{
     App, Div, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, RenderOnce,
     SharedString, Styled as _, Window,
     component::{
-        ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::{Dialog, DialogEntrance, DialogFooter},
+        form::{self, Field},
         v_flex,
     },
     div, px, relative,
@@ -303,6 +304,7 @@ fn close_button(id: &'static str, label: &'static str) -> Button {
 }
 
 /// Shows the commands that will run, or the reason why no command can run.
+/// A reason can concern several fields, so the error of one `Field` does not fit.
 fn outcome(
     operations: &Result<Vec<Operation>, SharedString>,
     cx: &App,
@@ -333,12 +335,20 @@ fn outcome(
     }
 }
 
-/// Shows a field with its label.
-pub fn field(label: impl Into<SharedString>, input: impl IntoElement) -> impl IntoElement {
-    v_flex()
-        .gap_1p5()
-        .child(div().text_size(BODY).font_medium().child(label.into()))
-        .child(input)
+/// Returns the container for the fields of a dialog.
+pub fn fields() -> form::Form {
+    // The size sets only the space between a field, its label, and its description.
+    form::Form::vertical().large().gap_4().label_text_size(BODY)
+}
+
+/// Returns a field with its label. VoiceOver reads the name of the control inside.
+pub fn field(label: impl Into<SharedString>, input: impl IntoElement) -> Field {
+    Field::new().label(label.into()).child(input)
+}
+
+/// Returns a field for a control that shows its own label.
+pub fn unlabeled(input: impl IntoElement) -> Field {
+    Field::new().label_indent(false).child(input)
 }
 
 /// Shows the explanation of an option below it.

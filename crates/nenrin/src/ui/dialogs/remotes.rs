@@ -21,7 +21,7 @@ use gpui_kit::{
 use nenrin_git::{Error, Operation, Remote, RemoteBranchName};
 
 pub use super::divergence::{resolve_pull, resolve_push};
-use super::{Form, Style, WIDTH, check_name, close_button, confirm, field, hint, open_form};
+use super::{Form, Style, WIDTH, check_name, close_button, confirm, field, fields, open_form};
 use crate::{
     assets::IconName,
     format,
@@ -171,9 +171,8 @@ impl Form for PushBranch {
 }
 
 impl Render for PushBranch {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_4()
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fields()
             .child(field(
                 "Remote",
                 Select::new(&self.remote)
@@ -181,13 +180,11 @@ impl Render for PushBranch {
                     .accessibility_label("Remote"),
             ))
             .child(
-                v_flex()
-                    .gap_1p5()
-                    .child(field(
-                        "Branch on the remote",
-                        Input::new(&self.name).aria_label("Branch on the remote"),
-                    ))
-                    .child(hint("The next push uses the same branch.", cx)),
+                field(
+                    "Branch on the remote",
+                    Input::new(&self.name).aria_label("Branch on the remote"),
+                )
+                .description("The next push uses the same branch."),
             )
     }
 }
@@ -468,24 +465,16 @@ impl Form for EditRemote {
 }
 
 impl Render for EditRemote {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let is_new = self.previous.is_none();
-        v_flex()
-            .gap_4()
+        let address = field("Address", Input::new(&self.url).aria_label("Address"));
+        fields()
             .children(is_new.then(|| field("Name", Input::new(&self.name).aria_label("Name"))))
-            .child(
-                v_flex()
-                    .gap_1p5()
-                    .child(field(
-                        "Address",
-                        Input::new(&self.url).aria_label("Address"),
-                    ))
-                    .children(
-                        is_new.then(|| {
-                            hint("Fetch afterwards to see the branches of the remote.", cx)
-                        }),
-                    ),
-            )
+            .child(if is_new {
+                address.description("Fetch afterwards to see the branches of the remote.")
+            } else {
+                address
+            })
     }
 }
 
