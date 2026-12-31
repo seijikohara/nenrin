@@ -46,11 +46,42 @@ pub(crate) fn file_id(root: &Path, path: &Path) -> Option<(u64, u64)> {
     Some((metadata.dev(), metadata.ino()))
 }
 
+/// Returns the folder at `path` or above it that is a repository of its own, such as a
+/// submodule. `root` itself does not count.
+pub(crate) fn repository_around(root: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
+    let mut folder = PathBuf::new();
+    for component in path.components() {
+        folder.push(component);
+        match fs::symlink_metadata(root.join(&folder)) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error),
+        }
+        if is_repository(root, &folder)? {
+            return Ok(Some(folder));
+        }
+    }
+    Ok(None)
+}
+
+fn is_repository(root: &Path, folder: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(root.join(folder).join(REPOSITORY_NAME)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Returns the files that Git would delete to write a file at `path`.
 ///
 /// The list contains the file itself, a file in place of a folder above, or all
-/// files in a folder at the path.
+/// files in a folder at the path. The function does not enter another repository. Its
+/// folder `.git` stands for all files in it.
 pub(crate) fn files_in_place_of(root: &Path, path: &Path) -> io::Result<Vec<PathBuf>> {
+    if let Some(repository) = repository_around(root, path)? {
+        return Ok(vec![repository.join(REPOSITORY_NAME)]);
+    }
     match occupant(root, path)? {
         Occupant::Nothing => Ok(Vec::new()),
         Occupant::File(file) => Ok(vec![file]),
@@ -64,10 +95,14 @@ pub(crate) fn files_in_place_of(root: &Path, path: &Path) -> io::Result<Vec<Path
 
 /// Adds all files in a folder. A repository in the folder counts as one file.
 fn add_files_below(root: &Path, folder: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    if is_repository(root, folder)? {
+        files.push(folder.join(REPOSITORY_NAME));
+        return Ok(());
+    }
     for entry in fs::read_dir(root.join(folder))? {
         let entry = entry?;
         let path = folder.join(entry.file_name());
-        if entry.file_type()?.is_dir() && entry.file_name() != REPOSITORY_NAME {
+        if entry.file_type()?.is_dir() {
             add_files_below(root, &path, files)?;
         } else {
             files.push(path);
@@ -112,7 +147,9 @@ mod tests {
         let root = folder.path();
         write(root, "a/b/c");
         write(root, "a/d");
-        write(root, "nested/.git/config");
+        write(root, "e/nested/.git/config");
+        write(root, "e/nested/f");
+        write(root, "e/g");
         symlink("a", root.join("link")).unwrap();
         let files = |path: &str| {
             let mut files = files_in_place_of(root, Path::new(path)).unwrap();
@@ -124,10 +161,35 @@ mod tests {
         assert_eq!(files("a/d/below"), [Path::new("a/d")]);
         assert_eq!(files("a"), [Path::new("a/b/c"), Path::new("a/d")]);
         assert_eq!(files("link/d"), [Path::new("link")]);
-        assert_eq!(files("nested"), [Path::new("nested/.git")]);
+        let repository = Path::new("e/nested/.git");
+        assert_eq!(files("e"), [Path::new("e/g"), repository]);
+        assert_eq!(files("e/nested"), [repository]);
+        assert_eq!(files("e/nested/f"), [repository]);
+        assert_eq!(files("e/nested/missing"), [repository]);
         assert!(has_file(root, Path::new("a/d")).unwrap());
         assert!(!has_file(root, Path::new("link/d")).unwrap());
         assert!(!has_file(root, Path::new("a")).unwrap());
+    }
+
+    #[test]
+    fn finds_the_repository_around_a_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        write(root, ".git/config");
+        write(root, "a/b");
+        write(root, "nested/.git/config");
+        write(root, "nested/c/d");
+        // The folder of a submodule contains a file with the place of the repository.
+        write(root, "e/module/.git");
+        symlink("nested", root.join("link")).unwrap();
+        let around = |path: &str| repository_around(root, Path::new(path)).unwrap();
+        for path in ["a/b", "a/missing", "e/f", "link", "link/c/d"] {
+            assert_eq!(around(path), None, "{path}");
+        }
+        for path in ["nested", "nested/c/d", "nested/missing/x"] {
+            assert_eq!(around(path).as_deref(), Some(Path::new("nested")), "{path}");
+        }
+        assert_eq!(around("e/module/x").as_deref(), Some(Path::new("e/module")));
     }
 
     #[test]

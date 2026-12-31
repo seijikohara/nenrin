@@ -28,6 +28,14 @@ mod submodules;
 /// Describes everything that an undo must restore: the position, the branches, the
 /// tags, their settings, the stashes, the index, and all files on the disk.
 fn state(repository: &Repository) -> String {
+    let list = ["stash", "list", "--date=unix", "--format=%H %gd %gs"];
+    let stashes = repository.call(list).text().unwrap();
+    format!("{list:?}\n{stashes}\n{}", state_without_stashes(repository))
+}
+
+/// Describes the state like [`state`], but without the stashes. The way back from an
+/// operation that ended together with the app deletes no stash.
+fn state_without_stashes(repository: &Repository) -> String {
     let git = |arguments: &[&str]| repository.call(arguments).text_if_found().unwrap();
     let mut text = String::new();
     for arguments in [
@@ -35,7 +43,6 @@ fn state(repository: &Repository) -> String {
         &["rev-parse", "--quiet", "--verify", "HEAD"],
         &["for-each-ref", "refs/heads", "refs/tags"],
         &["config", "--local", "--get-regexp", r"^branch\."],
-        &["stash", "list", "--date=unix", "--format=%H %gd %gs"],
         &["ls-files", "--stage"],
     ] {
         writeln!(

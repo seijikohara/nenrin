@@ -12,7 +12,7 @@ use std::{
 use crate::{
     Control, Error, Oid, Repository,
     change::{Change, Rename, Transition},
-    disk::{file_id, files_in_place_of, has_file, remove_file},
+    disk::{file_id, files_in_place_of, has_file, remove_file, repository_around},
     journal::object_list,
     snapshot::{
         Entry, IndexState, Position, StashRecord, TemporaryIndex, branch_ref, index_info,
@@ -251,6 +251,9 @@ impl Repository {
     }
 
     /// Compares the files on the disk with the state before.
+    ///
+    /// Returns [`Error::NotPossible`] if a file is in a repository of its own. No operation
+    /// changes the files in a submodule, so no undo writes or deletes them.
     fn check_files(
         &self,
         files: Option<&Transition<Oid>>,
@@ -266,6 +269,15 @@ impl Repository {
         changes.retain(|_, (before, after)| {
             !before.iter().chain(after.iter()).any(Entry::is_submodule)
         });
+        for path in changes.keys() {
+            if let Some(repository) = repository_around(root, path)? {
+                return Err(Error::NotPossible(format!(
+                    "{} is a repository of its own. This step would change {} in it",
+                    repository.display(),
+                    path.display()
+                )));
+            }
+        }
         let mut existing = Vec::new();
         for path in changes.keys() {
             if has_file(root, path)? {

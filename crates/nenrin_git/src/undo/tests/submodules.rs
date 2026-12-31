@@ -6,11 +6,8 @@ use super::*;
 /// The option that turns the setting off while a test prepares a repository.
 const KEEP: &[&str] = &["-c", "submodule.recurse=false"];
 
-/// Creates a repository in which `feature` uses a newer commit of a submodule than
-/// `main`. The branch `without` contains no submodule. The submodule contains uncommitted
-/// changes, and the setting is active.
-fn with_library() -> TestRepository {
-    let test = two_branches();
+/// Adds a submodule with two commits to the index.
+pub(super) fn add_library(test: &TestRepository) {
     let library = test.beside("library");
     let name = library.to_string_lossy().into_owned();
     test.git(&["init", &name]);
@@ -20,8 +17,16 @@ fn with_library() -> TestRepository {
         test.git_in(&library, &["add", "--all"]);
         test.git_in(&library, &["commit", "--message", version]);
     }
-    test.git(&["branch", "without"]);
     test.git(&["submodule", "add", &name, "library"]);
+}
+
+/// Creates a repository in which `feature` uses a newer commit of a submodule than
+/// `main`. The branch `without` contains no submodule. The submodule contains uncommitted
+/// changes, and the setting is active.
+pub(super) fn with_library() -> TestRepository {
+    let test = two_branches();
+    test.git(&["branch", "without"]);
+    add_library(&test);
     let folder = test.repository().root().join("library");
     test.git_in(&folder, &["reset", "--hard", "HEAD~1"]);
     test.commit("Add the library");
@@ -45,7 +50,7 @@ fn prepare(test: &TestRepository, arguments: &[&str]) {
 }
 
 /// Describes the submodule: the previous positions, the branches, the index, and all files.
-fn library(test: &TestRepository) -> String {
+pub(super) fn library(test: &TestRepository) -> String {
     let folder = test.repository().root().join("library");
     let git = |arguments: &[&str]| test.git_in(&folder, arguments);
     let mut files = Vec::new();
@@ -58,7 +63,7 @@ fn library(test: &TestRepository) -> String {
 }
 
 /// Performs an operation, moves back and forth, and compares the submodule and the state
-/// after every step.
+/// after every step. The function repeats the steps after the app ended too early.
 fn keeps_library(test: &TestRepository, operation: &Operation) {
     let content = library(test);
     let check = |step: &str| {
@@ -81,6 +86,20 @@ fn keeps_library(test: &TestRepository, operation: &Operation) {
     undo(test.repository()).unwrap();
     check("second undo");
     pretty_assert(&state(test.repository()), &before);
+
+    let before = state_without_stashes(test.repository());
+    test.perform_unrecorded(operation);
+    check("unrecorded operation");
+    let found = state(test.repository());
+    undo(test.repository()).unwrap();
+    check("restore");
+    pretty_assert(&state_without_stashes(test.repository()), &before);
+    redo(test.repository()).unwrap();
+    check("redo of the restore");
+    pretty_assert(&state(test.repository()), &found);
+    undo(test.repository()).unwrap();
+    check("second restore");
+    pretty_assert(&state_without_stashes(test.repository()), &before);
 }
 
 #[test]
@@ -119,6 +138,8 @@ fn a_reset_keeps_the_content_of_submodules() {
     for mode in [ResetMode::Hard, ResetMode::Mixed, ResetMode::Soft] {
         keeps_library(&test, &reset(test.repository(), "feature", mode));
     }
+    test.write("kept.txt", "changed\n");
+    keeps_library(&test, &reset(test.repository(), "HEAD", ResetMode::Hard));
 }
 
 #[test]
@@ -159,6 +180,65 @@ fn removed_changes_come_back_beside_a_submodule() {
     for drops in [false, true] {
         keeps_library(&test, &Operation::ApplyStash { id, drops });
     }
+}
+
+#[test]
+fn an_interrupted_operation_with_a_submodule_is_reversible() {
+    for is_moved in [false, true] {
+        for name in ["merge", "rebase", "pull"] {
+            let test = conflicting_branches();
+            let repository = test.repository();
+            test.git(&["config", "merge.autoStash", "true"]);
+            test.write("work.txt", "work\n");
+            add_library(&test);
+            test.commit("Add the library");
+            test.git(&["branch", "--set-upstream-to", "feature"]);
+            if is_moved {
+                let folder = repository.root().join("library");
+                test.git_in(&folder, &["reset", "--hard", "HEAD~1"]);
+            }
+            test.write("work.txt", "changed\n");
+            let before = state(repository);
+            let operation = match name {
+                "merge" => merge(repository, "feature", MergeMode::Automatic),
+                "rebase" => rebase_onto(repository, "feature"),
+                _ => pull(repository, PullMode::Rebase),
+            };
+            interrupted(repository, &operation);
+            assert_eq!(repository.journal().unwrap().len(), 1, "{name}, {is_moved}");
+            resolve(&test, "resolved\n");
+            done(repository, &proceed(repository));
+            check_steps(repository, &before);
+        }
+    }
+}
+
+#[test]
+fn an_undo_does_not_change_a_new_repository_in_a_folder() {
+    let test = TestRepository::new();
+    let repository = test.repository();
+    test.write("other.txt", "one\n");
+    test.commit_file("folder/file.txt", "one\n", "One");
+    test.write("other.txt", "two\n");
+    test.commit_file("folder/file.txt", "two\n", "Two");
+    done(repository, &reset(repository, "HEAD~1", ResetMode::Hard));
+    let folder = repository.root().join("folder");
+    test.git(&["init", &folder.to_string_lossy()]);
+    let before = state(repository);
+    let refusal = undo(repository).unwrap_err();
+    let expected =
+        "folder is a repository of its own. This step would change folder/file.txt in it";
+    assert!(
+        matches!(&refusal, Error::NotPossible(text) if text == expected),
+        "{refusal:?}"
+    );
+    pretty_assert(&state(repository), &before);
+    // The undo could not return the content.
+    test.write("folder/file.txt", "changed\n");
+    let result = repository.perform(&discard(&["folder/file.txt"]), &Control::default());
+    let refusal = result.result.unwrap_err();
+    assert!(matches!(refusal, Error::NotPossible(_)), "{refusal:?}");
+    assert_eq!(test.read("folder/file.txt").as_deref(), Some("changed\n"));
 }
 
 #[test]

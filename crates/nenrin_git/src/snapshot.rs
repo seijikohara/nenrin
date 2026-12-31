@@ -584,6 +584,23 @@ pub(crate) fn parse_paths(output: &[u8]) -> BTreeSet<PathBuf> {
         .collect()
 }
 
+/// Reads the output of `git ls-files --stage` or `git ls-tree`. Returns all paths, and the
+/// paths of the submodules. A record is a text such as `160000 <hash> 0<TAB>library<NUL>`.
+pub(crate) fn parse_entries(output: &[u8]) -> (BTreeSet<PathBuf>, BTreeSet<PathBuf>) {
+    let (mut paths, mut submodules) = (BTreeSet::new(), BTreeSet::new());
+    for record in output.split(|byte| *byte == 0) {
+        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let path = path_from_bytes(&record[tab + 1..]);
+        if record.starts_with(SUBMODULE_MODE.as_bytes()) {
+            submodules.insert(path.clone());
+        }
+        paths.insert(path);
+    }
+    (paths, submodules)
+}
+
 /// Reads records such as `:100644 000000 <hash> <hash> D<NUL>src/main.rs<NUL>`.
 pub(crate) fn parse_changes(call: Call<'_>) -> Result<BTreeMap<PathBuf, FileChange>, Error> {
     let command = call.display();

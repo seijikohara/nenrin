@@ -9,14 +9,14 @@ use std::{
 use crate::{
     Error, Fingerprint, LineSelection, Oid, Operation, PatchTarget, PullMode, RebaseAction,
     RebaseStep, Repository, ResetMode, Side,
-    disk::{files_in_place_of, is_trackable},
+    disk::{files_in_place_of, is_trackable, repository_around},
     interruption::{Interruption, InterruptionKind, read_if_exists},
     invocation::{Invocation, KEEP_SUBMODULES, KEEP_SUBMODULES_IN_STEPS},
     operation::UPSTREAM,
     short_name,
     snapshot::{
         Entry, FileFootprint, Footprint, OURS, StashFootprint, THEIRS, branch_ref, conflicts,
-        parse_changes, parse_paths, tag_ref,
+        parse_changes, parse_entries, parse_paths, tag_ref,
     },
 };
 
@@ -284,10 +284,21 @@ impl Repository {
     /// Git protects most untracked files. It replaces ignored files without a
     /// question, and a hard reset replaces all files. `targets` are the names of
     /// commits that Git checks out. `commits` are the commits that Git applies.
+    ///
+    /// Git changes no files in a submodule, so the lists do not contain its files.
     fn written_files(&self, targets: &[&str], commits: &[Oid]) -> Result<WrittenFiles, Error> {
+        let index = self.call(["ls-files", "--stage", "-z"]).output()?;
+        let (tracked, mut submodules) = parse_entries(&index);
         let mut paths = BTreeSet::new();
         for target in targets {
-            paths.extend(self.paths_if_exists(target)?);
+            let call = self.call(["ls-tree", "-r", "-z", "--full-tree", target]);
+            let entries = match call.output() {
+                // Git explains an unknown name when the operation runs.
+                Err(Error::Command { .. }) => continue,
+                output => parse_entries(&output?),
+            };
+            paths.extend(entries.0);
+            submodules.extend(entries.1);
         }
         if !commits.is_empty() {
             let ids: String = commits.iter().map(|id| format!("{id}\n")).collect();
@@ -298,7 +309,6 @@ impl Repository {
                 .output()?;
             paths.extend(parse_paths(&output));
         }
-        let tracked = self.paths(["ls-files", "-z"])?;
         // The user can have replaced a deleted file by a folder.
         let deleted = self.paths([
             "diff-files",
@@ -307,11 +317,13 @@ impl Repository {
             "-z",
             "--ignore-submodules=all",
         ])?;
+        let is_outside = |path: &Path| !path.ancestors().any(|folder| submodules.contains(folder));
+        paths.retain(|path| is_outside(path));
         let mut untracked = BTreeSet::new();
         for path in paths.iter().chain(&deleted) {
             untracked.extend(files_in_place_of(self.root(), path)?);
         }
-        untracked.retain(|file| !tracked.contains(file) && is_trackable(file));
+        untracked.retain(|file| !tracked.contains(file) && is_trackable(file) && is_outside(file));
         Ok(WrittenFiles {
             paths,
             untracked: untracked.into_iter().collect(),
@@ -441,6 +453,15 @@ impl Repository {
         let tracked: Vec<PathBuf> = changes.into_keys().collect();
 
         let files: BTreeSet<PathBuf> = untracked.iter().chain(&tracked).cloned().collect();
+        for path in &files {
+            if let Some(repository) = repository_around(self.root(), path)? {
+                return Err(Error::NotPossible(format!(
+                    "{} is a repository of its own, so the undo could not restore {}",
+                    repository.display(),
+                    path.display()
+                )));
+            }
+        }
         for path in &tracked {
             // Git would delete the other files without a question.
             let others = files_in_place_of(self.root(), path)?;
