@@ -8,7 +8,7 @@ use std::{
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task, Window,
+    PathPromptOptions, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window,
     component::{
         ActiveTheme as _, WindowExt as _, input,
         resizable::{h_resizable, resizable_panel},
@@ -1027,7 +1027,11 @@ impl Shell {
                     .size_range(px(SIDEBAR_WIDTHS.0)..px(SIDEBAR_WIDTHS.1))
                     .child(open.sidebar.clone()),
             )
-            .child(resizable_panel().child(page))
+            .child(
+                resizable_panel()
+                    .size_range(open.min_width(window, cx)..Pixels::MAX)
+                    .child(page),
+            )
             .into_any_element()
     }
 }
@@ -1041,6 +1045,13 @@ impl Open {
             Page::Stashes => self.stashes.clone().into(),
             Page::Undo => self.undo.clone().into(),
         }
+    }
+
+    /// Returns the smallest width for a page, so a wide sidebar does not push the buttons of the
+    /// page out of the window. The changes page needs the most space. The other pages use the same
+    /// width, so the sidebar does not change when the user opens another page.
+    fn min_width(&self, window: &Window, cx: &App) -> Pixels {
+        self.changes.read(cx).min_width(window)
     }
 
     fn focus_handle(&self, cx: &App) -> FocusHandle {

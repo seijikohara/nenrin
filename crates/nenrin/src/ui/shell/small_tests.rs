@@ -1,12 +1,14 @@
 //! The smallest window with the largest text.
 
 use gpui_kit::{
-    Action, ScrollDelta, TestAppContext, component::WindowExt as _, point, px,
+    Action, Pixels, Point, ScrollDelta, TestAppContext, component::WindowExt as _, point, px,
     test::TestWindowExt as _,
 };
 use nenrin_git::{MergeMode, Operation, testing::TestRepository};
 
+use super::SIDEBAR_WIDTHS;
 use crate::{
+    MIN_WINDOW_SIZE,
     actions::{
         About, AddWorktree, CloneRepository, CreateBranch, CreateTag, ManageRemotes, Merge, Rebase,
         SaveStash, ShowCommands, ShowSettings, SwitchBranch,
@@ -77,11 +79,8 @@ fn show(window: &mut TestWindow, destination: Destination) {
     });
 }
 
-#[gpui_kit::test]
-fn every_control_of_a_page_stays_in_the_window(cx: &mut TestAppContext) {
-    let test = repository();
-    let mut window = TestWindow::new(test.repository(), cx);
-    window.shrink();
+/// Shows every page, and checks its controls.
+fn check_pages(window: &mut TestWindow) {
     for (name, destination) in [
         ("changes", Destination::Page(Page::Changes)),
         ("history", Destination::Page(Page::History)),
@@ -94,11 +93,56 @@ fn every_control_of_a_page_stays_in_the_window(cx: &mut TestAppContext) {
         ),
         ("blame", Destination::Blame("src/tide.rs".into(), None)),
     ] {
-        show(&mut window, destination);
+        show(window, destination);
         // The first line of the blame shows the details of its commit.
         window.press("down");
         assert_eq!(window.unreachable(), [""; 0], "{name}");
     }
+}
+
+/// Returns the position of the edge between the sidebar and the page.
+fn sidebar_edge(window: &mut TestWindow) -> Point<Pixels> {
+    window.update(|window, _| {
+        let edges = window.find_all(("resizable-handle", 0_usize)).into_iter();
+        // The other edges are in the page.
+        let edges = edges.map(|edge| edge.bounds().center());
+        edges.min_by_key(|position| position.x).unwrap()
+    })
+}
+
+/// Uses the smallest size of the window, and drags the edge of the sidebar to its largest width.
+fn widen_sidebar(window: &mut TestWindow) {
+    window.cx.simulate_resize(MIN_WINDOW_SIZE);
+    let from = sidebar_edge(window);
+    let to = point(px(SIDEBAR_WIDTHS.1), from.y);
+    window.update(|window, cx| window.drag(from, to, cx));
+    assert!(sidebar_edge(window).x > from.x);
+}
+
+#[gpui_kit::test]
+fn every_control_of_a_page_stays_in_the_window(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut window = TestWindow::new(test.repository(), cx);
+    window.shrink();
+    check_pages(&mut window);
+}
+
+#[gpui_kit::test]
+fn a_wide_sidebar_leaves_space_for_the_page(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut window = TestWindow::new(test.repository(), cx);
+    widen_sidebar(&mut window);
+    check_pages(&mut window);
+    // The text becomes larger beside the wide sidebar.
+    window.shrink();
+    check_pages(&mut window);
+
+    let test = conflict();
+    let mut window = TestWindow::new(test.repository(), cx);
+    widen_sidebar(&mut window);
+    assert_eq!(window.unreachable(), [""; 0]);
+    window.shrink();
+    assert_eq!(window.unreachable(), [""; 0]);
 }
 
 #[gpui_kit::test]

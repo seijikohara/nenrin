@@ -4,8 +4,8 @@ use std::{collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Rems, Render, Role,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Rems, Render,
+    Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 use nenrin_git::{DiffOptions, DiffTarget, Error, FileSummary, Oid, Operation, Repository, Stash};
 
+use super::{CONTENT_WIDTH, LIST_WIDTH, LIST_WIDTHS};
 use crate::{
     actions::{
         Confirm, CopyRow, LIST_CONTEXT, Remove, SaveStash, SelectFirst, SelectLast, SelectNext,
@@ -43,8 +44,6 @@ use crate::{
     },
 };
 
-const LIST_WIDTH: f32 = 340.;
-const LIST_WIDTHS: (f32, f32) = (260., 520.);
 /// Shows about 5 files.
 const FILES_HEIGHT: f32 = 150.;
 const FILES_HEIGHTS: (f32, f32) = (60., 480.);
@@ -662,7 +661,7 @@ impl StashesPage {
             .into_any_element()
     }
 
-    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.stashes.is_empty() {
             let explanation = "A stash keeps changes for later, and gives you a clean working tree. \
                                You can apply it on every branch.";
@@ -685,7 +684,11 @@ impl StashesPage {
                     .size_range(px(LIST_WIDTHS.0)..px(LIST_WIDTHS.1))
                     .child(self.render_stashes(cx)),
             )
-            .child(resizable_panel().child(details))
+            .child(
+                resizable_panel()
+                    .size_range(CONTENT_WIDTH.to_pixels(window.rem_size())..Pixels::MAX)
+                    .child(details),
+            )
             .into_any_element()
     }
 
@@ -709,7 +712,7 @@ impl StashesPage {
 }
 
 impl Render for StashesPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The window calls this function only while the page is visible.
         if !self.is_reading
             && let Some(id) = self.next_unknown()
@@ -735,7 +738,12 @@ impl Render for StashesPage {
                         )
                     }),
             )
-            .child(div().flex_1().min_h_0().child(self.render_content(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_content(window, cx)),
+            )
     }
 }
 
