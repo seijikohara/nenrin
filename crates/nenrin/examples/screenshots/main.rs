@@ -550,6 +550,14 @@ const OTHER: &[(&str, Act)] = &[
         scene.press("cmd-= cmd-= cmd-= cmd-= cmd-= cmd-= cmd-, tab down enter")
     }),
     ("other-about", |scene| scene.run(About)),
+    ("other-sidebar-keys", |scene| {
+        scene.show(Destination::Page(Page::History))?;
+        // The fields of the page and the buttons of the sections come before the pages.
+        for _ in 0..8 {
+            scene.press("shift-tab")?;
+        }
+        scene.press("down")
+    }),
     ("other-menu-branch", |scene| scene.open_menu(12)),
     ("other-branch-rename", |scene| {
         scene.open_menu(12)?;

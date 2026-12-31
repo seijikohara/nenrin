@@ -11,11 +11,12 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
         menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
         scroll::Scrollbar,
+        sidebar::{SidebarItem as _, SidebarMenu, SidebarMenuItem},
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px, uniform_list,
+    px, transparent_black, uniform_list,
 };
 use nenrin_git::{Operation, Upstream, Worktree};
 
@@ -28,7 +29,7 @@ use crate::{
     assets::IconName,
     format,
     model::{Destination, Page, RepositoryEvent, RepositoryModel, Snapshot, TreeRowKind, tree},
-    theme::{BODY, CAPTION},
+    theme::BODY,
 };
 
 const ROW_HEIGHT: f32 = 28.;
@@ -77,6 +78,12 @@ enum Row {
 pub struct Sidebar {
     model: Entity<RepositoryModel>,
     page: Page,
+    /// The page that the user selected in the sidebar, until the window shows it.
+    selected: Option<Page>,
+    /// Whether the user selected the page with a key, so the sidebar keeps the focus.
+    keeps_focus: bool,
+    /// The number of the pages that the window showed without the sidebar.
+    visits: usize,
     /// The closed sections and folders.
     closed: HashSet<String>,
     rows: Vec<Row>,
@@ -85,6 +92,25 @@ pub struct Sidebar {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _refresh: Subscription,
+}
+
+impl Row {
+    /// Returns the level of the row in the tree. The sections have the level 0.
+    fn depth(&self) -> usize {
+        match self {
+            Self::Section { .. } => 0,
+            Self::Worktree(_) => 1,
+            Self::Folder { depth, .. } | Self::Name { depth, .. } => *depth,
+        }
+    }
+
+    /// Returns whether the rows below a section or a folder are visible.
+    fn is_open(&self) -> Option<bool> {
+        match self {
+            Self::Section { is_open, .. } | Self::Folder { is_open, .. } => Some(*is_open),
+            Self::Worktree(_) | Self::Name { .. } => None,
+        }
+    }
 }
 
 impl Section {
@@ -160,6 +186,9 @@ impl Sidebar {
         let mut sidebar = Self {
             model,
             page: Page::default(),
+            selected: None,
+            keeps_focus: false,
+            visits: 0,
             closed: HashSet::from([Section::Tags.key("")]),
             rows: Vec::new(),
             cursor: None,
@@ -173,8 +202,16 @@ impl Sidebar {
 
     /// Marks the page that the window shows.
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.selected.take() != Some(page) {
+            self.visits += 1;
+        }
         self.page = page;
         cx.notify();
+    }
+
+    /// Returns whether the sidebar keeps the focus after the present change of the page.
+    pub fn take_keeps_focus(&mut self) -> bool {
+        std::mem::take(&mut self.keeps_focus)
     }
 
     fn update_rows(&mut self, cx: &mut Context<Self>) {
@@ -276,70 +313,136 @@ impl Sidebar {
             .update(cx, |model, cx| model.perform(operation, cx));
     }
 
-    fn render_pages(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Shows the pages. The component `Sidebar` of GPUI Kit scrolls all its content together,
+    /// so the menu of the component is here without the component.
+    fn render_pages(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let snapshot = self.model.read(cx).snapshot().cloned();
-        let rows = Page::ALL.map(|page| {
-            let is_selected = page == self.page;
-            let count = snapshot.as_ref().map_or(0, |snapshot| page.count(snapshot));
-            let has_conflict = page == Page::Changes
-                && snapshot
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.conflicts() > 0);
-            let theme = cx.theme();
-            h_flex()
-                .id(page.label())
-                .role(Role::Tab)
-                .aria_label(page.label())
-                .aria_selected(is_selected)
-                .h(px(30.))
-                .mx_2()
-                .px_2()
-                .gap_2()
-                .rounded(theme.radius)
-                .text_size(BODY)
-                .cursor_default()
-                .when(is_selected, |this| {
-                    this.bg(theme.sidebar_accent).font_medium()
-                })
-                .when(!is_selected, |this| {
-                    this.hover(|this| this.bg(theme.sidebar_accent.opacity(0.5)))
-                })
-                .child(Icon::new(page.icon()).small().text_color(if is_selected {
-                    theme.primary
-                } else {
-                    theme.muted_foreground
-                }))
-                .child(div().flex_1().child(page.label()))
-                .when(has_conflict, |this| {
-                    this.child(
-                        Icon::new(IconName::TriangleAlert)
-                            .xsmall()
-                            .text_color(theme.red),
-                    )
-                })
-                .when(count > 0, |this| {
-                    this.child(
-                        div()
-                            .text_size(CAPTION)
-                            .text_color(theme.muted_foreground)
-                            .child(format::digits(count)),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.model
-                        .update(cx, |model, cx| model.show(Destination::Page(page), cx));
-                }))
-        });
-        v_flex()
+        let items = Page::ALL.map(|page| self.page_item(page, snapshot.as_deref(), cx));
+        // The menu returns the focus to the item that had the focus last. A new ID removes the
+        // memory, so the Tab key leads to the open page.
+        let menu = SidebarMenu::new().gap_px().children(items).render(
+            ("page-list", self.visits),
+            window,
+            cx,
+        );
+        div()
             .id("pages")
             .flex_none()
-            .role(Role::TabList)
+            .role(Role::Navigation)
             .aria_label("Pages")
-            .py_2()
-            .gap_px()
-            .children(rows)
+            .p_2()
+            .child(menu)
     }
 
+    fn page_item(
+        &self,
+        page: Page,
+        snapshot: Option<&Snapshot>,
+        cx: &Context<Self>,
+    ) -> SidebarMenuItem {
+        let is_selected = page == self.page;
+        let count = snapshot.map_or(0, |snapshot| page.count(snapshot));
+        let conflicts = snapshot
+            .filter(|_| page == Page::Changes)
+            .map_or(0, Snapshot::conflicts);
+        let theme = cx.theme();
+        let icon = Icon::new(page.icon()).small().text_color(if is_selected {
+            theme.primary
+        } else {
+            theme.muted_foreground
+        });
+        let name = [
+            Some(page.label().to_owned()),
+            (count > 0).then(|| match page {
+                Page::Changes => format::count(count, "file"),
+                _ => format::digits(count),
+            }),
+            (conflicts > 0).then(|| format::count(conflicts, "conflict")),
+        ];
+        let name: Vec<String> = name.into_iter().flatten().collect();
+        SidebarMenuItem::new(page.label())
+            .id(page.label())
+            .icon(icon)
+            .active(is_selected)
+            .accessibility_label(name.join(", "))
+            .text_size(BODY)
+            // The item clips the ring of the focus around its edge. The border shows the focus
+            // inside the edge.
+            .border_1()
+            .border_color(transparent_black())
+            .suffix(move |_, cx| {
+                h_flex()
+                    .gap_2()
+                    .when(conflicts > 0, |this| {
+                        let color = cx.theme().red;
+                        this.child(
+                            Icon::new(IconName::TriangleAlert)
+                                .xsmall()
+                                .text_color(color),
+                        )
+                    })
+                    .when(count > 0, |this| {
+                        this.child(caption(format::digits(count), cx))
+                    })
+            })
+            .on_click(cx.listener(move |this, event, _, cx| {
+                this.selected = Some(page);
+                this.keeps_focus = matches!(event, ClickEvent::Keyboard(_));
+                this.model
+                    .update(cx, |model, cx| model.show(Destination::Page(page), cx));
+            }))
+    }
+
+    /// Returns the text and the state of a row for VoiceOver.
+    fn row_name(&self, row: &Row, cx: &App) -> Option<String> {
+        let model = self.model.read(cx);
+        let snapshot = model.snapshot()?;
+        let current = |is_current: bool, text: &'static str| is_current.then(|| text.to_owned());
+        let parts = match row {
+            Row::Section { section, count, .. } => {
+                vec![
+                    Some(section.label().to_owned()),
+                    Some(format::digits(*count)),
+                ]
+            }
+            Row::Folder { label, count, .. } => {
+                vec![Some(label.to_string()), Some(format::digits(*count))]
+            }
+            Row::Worktree(index) => {
+                let worktree = snapshot.worktrees.get(*index)?;
+                let is_open = worktree.path == model.repository().root();
+                vec![
+                    Some(worktree_name(worktree).to_string()),
+                    Some(worktree.head.label()),
+                    current(is_open, "in this window"),
+                ]
+            }
+            Row::Name {
+                section: Section::Branches,
+                index,
+                label,
+                ..
+            } => {
+                let branch = snapshot.refs.branches.get(*index)?;
+                let is_current = snapshot.status.head.branch() == Some(branch.name.as_str());
+                vec![
+                    Some(label.to_string()),
+                    current(is_current, "current branch"),
+                    branch.upstream.as_ref().and_then(distance),
+                ]
+            }
+            Row::Name { label, .. } => vec![Some(label.to_string())],
+        };
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        Some(parts.join(", "))
+    }
+
+    /// Shows a row. The menu of GPUI Kit draws all its rows, and a repository can have
+    /// thousands of branches and tags, so a uniform list draws only the visible rows.
     fn render_row(
         &self,
         index: usize,
@@ -352,7 +455,12 @@ impl Sidebar {
         let base = h_flex()
             .id(("row", index))
             .test_support()
-            .role(Role::ListItem)
+            .role(Role::TreeItem)
+            .aria_label(self.row_name(&row, cx).unwrap_or_default())
+            .aria_level(row.depth() + 1)
+            .aria_selected(self.cursor == Some(index))
+            .when_some(row.is_open(), |this, is_open| this.aria_expanded(is_open))
+            .when(is_focused, |this| this.aria_active_descendant())
             .h(px(ROW_HEIGHT))
             .w_full()
             .px_2()
@@ -735,7 +843,8 @@ fn add_names(
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pages = self.render_pages(window, cx);
         let theme = cx.theme();
         let count = self.rows.len();
         v_flex()
@@ -745,7 +854,7 @@ impl Render for Sidebar {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(self.render_pages(cx))
+            .child(pages)
             .child(
                 div()
                     .id("names")
@@ -754,8 +863,8 @@ impl Render for Sidebar {
                     .min_h_0()
                     .track_focus(&self.focus)
                     .key_context(LIST_CONTEXT)
-                    .role(Role::List)
-                    .aria_label("Branches and tags")
+                    .role(Role::Tree)
+                    .aria_label("Worktrees, branches, and tags")
                     .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
                     .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
                     .on_action(cx.listener(|this, _: &actions::Confirm, _, cx| {
@@ -789,9 +898,11 @@ impl Render for Sidebar {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{TestAppContext, base::test_support::snapshots};
     use nenrin_git::testing::TestRepository;
 
     use super::*;
+    use crate::ui::dialogs::testing::TestWindow;
 
     fn texts(snapshot: &Snapshot, closed: &[String]) -> Vec<String> {
         let closed = closed.iter().cloned().collect();
@@ -849,6 +960,85 @@ mod tests {
                 "[Tags] 1",
             ]
         );
+    }
+
+    /// Returns whether the list with the pages has the focus.
+    fn pages_have_focus(window: &mut TestWindow) -> bool {
+        let controls = window.update(|window, _| snapshots(window));
+        let mut lists = controls.iter().filter(|it| it.role() == Some(Role::Tree));
+        lists.any(|list| list.label().is_none() && list.focused() == Some(true))
+    }
+
+    /// Moves the focus from a page to the list with the pages.
+    fn focus_pages(window: &mut TestWindow) {
+        for _ in 0..10 {
+            window.press("shift-tab");
+            if pages_have_focus(window) {
+                return;
+            }
+        }
+        panic!("The Tab key does not reach the pages");
+    }
+
+    fn is_open(window: &mut TestWindow, page: &str) -> bool {
+        window.find(page).and_then(|item| item.selected()) == Some(true)
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_selects_a_page(cx: &mut TestAppContext) {
+        let test = TestRepository::new();
+        test.commit_file("a.txt", "one\n", "Add a file");
+        test.write("a.txt", "two\n");
+        let mut window = TestWindow::new(test.repository(), cx);
+        assert!(is_open(&mut window, "Changes, 1 file"));
+
+        focus_pages(&mut window);
+        for (key, page) in [
+            ("down", "History"),
+            ("down", "Worktrees"),
+            ("end", "Undo history"),
+        ] {
+            window.press(key);
+            window.press("enter");
+            assert!(is_open(&mut window, page), "{page}");
+            assert!(pages_have_focus(&mut window), "the keys can continue");
+        }
+
+        // Another way to a page starts at the new page again.
+        window.press("cmd-1");
+        assert!(is_open(&mut window, "Changes, 1 file"));
+        assert!(!pages_have_focus(&mut window));
+        focus_pages(&mut window);
+        window.press("down");
+        window.press("space");
+        assert!(is_open(&mut window, "History"));
+
+        window.click("Stashes");
+        assert!(is_open(&mut window, "Stashes"));
+        assert!(!pages_have_focus(&mut window), "the page has the focus");
+    }
+
+    #[gpui_kit::test]
+    fn the_rows_report_their_state(cx: &mut TestAppContext) {
+        let test = TestRepository::new();
+        test.commit("Start");
+        test.git(&["branch", "feat/a"]);
+        test.git(&["branch", "feat/b"]);
+        let mut window = TestWindow::new(test.repository(), cx);
+        let state = |window: &mut TestWindow, label: &str| {
+            let row = window.find(label).unwrap();
+            assert_eq!(row.role(), Some(Role::TreeItem), "{label}");
+            (row.expanded(), row.selected())
+        };
+        assert_eq!(state(&mut window, "Branches, 3"), (Some(true), Some(false)));
+        assert_eq!(state(&mut window, "feat, 2"), (Some(true), Some(false)));
+        assert_eq!(
+            state(&mut window, "main, current branch"),
+            (None, Some(false))
+        );
+        window.click("feat, 2");
+        assert_eq!(state(&mut window, "feat, 2"), (Some(false), Some(true)));
+        assert!(!window.has("a"));
     }
 
     #[test]

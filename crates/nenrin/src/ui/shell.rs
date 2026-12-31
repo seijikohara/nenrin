@@ -543,13 +543,17 @@ impl Shell {
             | Destination::Repository(_) => Page::History,
         };
         open.page = page;
-        open.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_page(page, cx));
+        let keeps_focus = open.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_page(page, cx);
+            sidebar.take_keeps_focus()
+        });
         if page == Page::History {
             open.history
                 .update(cx, |history, cx| history.show(destination, window, cx));
         }
-        self.focus_page(window, cx);
+        if !keeps_focus {
+            self.focus_page(window, cx);
+        }
         cx.notify();
     }
 
