@@ -76,14 +76,6 @@ pub(crate) struct Pending {
     pub attempt: Attempt,
 }
 
-impl Pending {
-    /// Returns whether Git still waits for the same operation. The user can end an
-    /// operation in a terminal, and start another one.
-    pub fn matches(&self, interruption: &Interruption) -> bool {
-        self.kind == interruption.kind && self.identity == interruption.identity
-    }
-}
-
 impl Default for Journal {
     fn default() -> Self {
         Self {
@@ -122,6 +114,26 @@ pub(crate) fn now() -> i64 {
 }
 
 impl Repository {
+    /// Returns whether Git still waits for the same operation. The user can end an
+    /// operation in a terminal, and start another one.
+    pub(crate) fn waits_for(
+        &self,
+        pending: &Pending,
+        interruption: Option<&Interruption>,
+    ) -> Result<bool, Error> {
+        let Pending {
+            kind,
+            identity,
+            attempt,
+        } = pending;
+        match interruption {
+            Some(end) if (kind, identity) == (&end.kind, &end.identity) => {
+                self.has_start(end, &attempt.before)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Returns the folder for the files of this crate.
     pub(crate) fn data_folder(&self) -> io::Result<PathBuf> {
         let folder = self.git_folder().join("nenrin");

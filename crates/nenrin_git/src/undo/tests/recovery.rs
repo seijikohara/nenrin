@@ -316,6 +316,11 @@ fn the_list_of_the_first_version_is_readable() {
     assert_eq!(titles(repository.journal().unwrap()), both);
     test.git(&["merge", "--abort"]);
     assert_eq!(titles(repository.journal().unwrap()), both[1..]);
+    // The same merge at another commit is not the one in the list.
+    test.commit_file("later.txt", "later\n", "Later work");
+    test.git(&["merge", "--no-commit", "feature"]);
+    assert_eq!(titles(repository.journal().unwrap()), both[1..]);
+    test.git(&["merge", "--abort"]);
     undo(repository).unwrap();
     assert!(!test.git(&["branch"]).contains("feature"));
 }

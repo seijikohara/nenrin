@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     Control, Error, Oid, Operation, PatchTarget, PullMode, Repository, ResetMode,
+    interruption::InterruptionKind,
     plan::Plan,
     snapshot::{Entry, Snapshot, TemporaryIndex, parse_paths},
 };
@@ -48,6 +49,26 @@ pub(super) enum Content {
 }
 
 impl Content {
+    /// Returns whether Git can interrupt an operation with the content as an operation of
+    /// this kind.
+    pub fn can_cause(&self, kind: InterruptionKind) -> bool {
+        match self {
+            Self::Merge(_) => kind == InterruptionKind::Merge,
+            // A rebase that ends early can leave the commit that it was applying. Git calls
+            // the rest a cherry-pick.
+            Self::Rebase(_) => {
+                matches!(
+                    kind,
+                    InterruptionKind::Rebase | InterruptionKind::CherryPick
+                )
+            }
+            Self::Copies(_) => kind == InterruptionKind::CherryPick,
+            Self::Reversals(_) => kind == InterruptionKind::Revert,
+            Self::Patches(_) => kind == InterruptionKind::Patches,
+            Self::Trees(_) | Self::Commit(_) | Self::Stash(..) => false,
+        }
+    }
+
     /// Returns whether Git can combine the content with the uncommitted changes.
     fn combines(&self) -> bool {
         !matches!(self, Self::Trees(_) | Self::Commit(_))

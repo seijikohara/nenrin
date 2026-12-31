@@ -99,22 +99,29 @@ impl Repository {
         let interruption = self.interruption()?;
         operation.check_step(interruption.as_ref())?;
         if let Some(running) = journal.running.as_ref().filter(|_| operation.is_step()) {
-            if !matches!(operation, Operation::Abort { .. }) {
-                return Err(Error::NotPossible(format!(
-                    "Nenrin stopped in the middle of “{}”. Abort it to restore the state before it",
-                    running.attempt.title
-                )));
+            if self.has_way_back(running)? {
+                if !matches!(operation, Operation::Abort { .. }) {
+                    return Err(Error::NotPossible(format!(
+                        "Nenrin stopped in the middle of “{}”. Abort it to restore the state \
+                         before it",
+                        running.attempt.title
+                    )));
+                }
+                // Git itself would abort only from a complete step.
+                let id = running.attempt.id;
+                self.undo_in(journal, id, &self.head()?)?;
+                return Ok(Outcome::Done(String::new()));
             }
-            // Git itself would abort only from a complete step.
-            let id = running.attempt.id;
-            self.undo_in(journal, id, &self.head()?)?;
-            return Ok(Outcome::Done(String::new()));
+            // Only Git itself can continue or end the operation.
+            log::warn!("“{}” has no way back", running.attempt.title);
+            journal.running = None;
+            self.write_journal(&journal)?;
         }
-        journal.pending = journal.pending.filter(|pending| {
-            interruption
-                .as_ref()
-                .is_some_and(|interruption| pending.matches(interruption))
-        });
+        if let Some(pending) = &journal.pending
+            && !self.waits_for(pending, interruption.as_ref())?
+        {
+            journal.pending = None;
+        }
         let plan = self.plan(operation, interruption.as_ref())?;
         // The state between two steps of an interrupted operation is not complete.
         // The journal contains such an operation as a whole.

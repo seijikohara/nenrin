@@ -10,7 +10,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Control, Error, Oid, Repository, change::AUTOSTASH_MESSAGE, journal::now, snapshot::StashRecord,
+    Control, Error, Oid, Repository,
+    change::AUTOSTASH_MESSAGE,
+    journal::now,
+    snapshot::{Snapshot, StashRecord},
 };
 
 /// The files that change with every step of an interrupted operation.
@@ -66,6 +69,8 @@ impl InterruptionKind {
     }
 }
 
+/// The file with the commit before the copy or the reversal of several commits.
+const SEQUENCE_START: &str = "sequencer/head";
 /// The name of the commit with the changes that a merge put aside.
 const MERGE_AUTOSTASH: &str = "MERGE_AUTOSTASH";
 /// The files with the changes that a rebase put aside.
@@ -75,8 +80,8 @@ const REBASE_AUTOSTASHES: [&str; 2] = ["rebase-merge/autostash", "rebase-apply/a
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Interruption {
     pub kind: InterruptionKind,
-    /// A text that is the same in all steps of the operation. It contains the
-    /// commit before the operation, and the commit that Git combines with it.
+    /// A text that is the same in all steps of the operation. It contains [`Self::start`]
+    /// or the commit that Git combines with the branch. A rebase has both.
     pub identity: String,
     /// Whether Git can continue and abort the operation. A run that ends early can
     /// leave only a part of the files that Git needs.
@@ -86,6 +91,10 @@ pub(crate) struct Interruption {
     pub has_commit: bool,
     /// The current commit.
     pub head: Option<Oid>,
+    /// The commit before the operation, if Git recorded it. Git records no commit for a
+    /// merge and for the copy or the reversal of a single commit. It moves the branch only
+    /// at the end of these operations.
+    pub start: Option<Oid>,
     /// The content of [`STEP_FILES`].
     step: Vec<Option<String>>,
 }
@@ -124,11 +133,17 @@ impl Repository {
             InterruptionKind::Rebase => &["rebase-apply/orig-head", "rebase-apply/onto"],
             InterruptionKind::Patches => &["rebase-apply/last", "ORIG_HEAD"],
             // The other files change with every commit of a sequence.
-            _ if exists("sequencer/head") => &["sequencer/head"],
+            _ if exists(SEQUENCE_START) => &[SEQUENCE_START],
             InterruptionKind::Merge => &["MERGE_HEAD"],
             InterruptionKind::CherryPick => &["CHERRY_PICK_HEAD"],
             InterruptionKind::Revert => &["REVERT_HEAD"],
         };
+        let start = match kind {
+            InterruptionKind::Rebase => names.first(),
+            InterruptionKind::Patches => names.last(),
+            _ => names.first().filter(|name| **name == SEQUENCE_START),
+        };
+        let start = start.map(|name| self.step_text(name)).transpose()?;
         let needed: &[&str] = match kind {
             InterruptionKind::Rebase if exists("rebase-merge") => &[
                 "rebase-merge/head-name",
@@ -143,7 +158,7 @@ impl Repository {
                 "rebase-apply/next",
             ],
             InterruptionKind::Patches => &["rebase-apply/next", "rebase-apply/last"],
-            _ if exists("sequencer") => &["sequencer/head", "sequencer/todo"],
+            _ if exists("sequencer") => &[SEQUENCE_START, "sequencer/todo"],
             _ => &[],
         };
         let texts = |names: &[&str]| -> Result<Vec<_>, Error> {
@@ -163,8 +178,26 @@ impl Repository {
                 _ => true,
             },
             head: self.head()?.commit(),
+            start: start.flatten().and_then(|id| id.parse().ok()),
             step: texts(&STEP_FILES)?,
         }))
+    }
+
+    /// Returns whether an interrupted operation started in the state `before`. The user can
+    /// end an operation, work on, and start the same operation again.
+    pub(crate) fn has_start(
+        &self,
+        interruption: &Interruption,
+        before: &Snapshot,
+    ) -> Result<bool, Error> {
+        if interruption.start.or(interruption.head) != before.head.commit {
+            return Ok(false);
+        }
+        // Without these changes, Git accepts no other changes in the files that it writes.
+        match self.autostash()? {
+            Some(id) => self.contains_changes(id, before),
+            None => Ok(true),
+        }
     }
 
     /// Ends the interrupted operation without a change of the files and of the
@@ -331,6 +364,10 @@ mod tests {
                 let (_test, repository) = conflict(format, arguments);
                 let interruption = repository.interruption().unwrap().unwrap();
                 assert_eq!(interruption.kind, kind, "{format} {arguments:?}");
+                let start = repository.resolve("main").unwrap();
+                let has_start = kind == Rebase || arguments.contains(&"feature~1");
+                let expected = has_start.then_some(start);
+                assert_eq!(interruption.start, expected, "{format} {arguments:?}");
                 assert!(!interruption.identity.is_empty(), "{format} {arguments:?}");
                 let status = repository.status().unwrap();
                 assert!(status.in_progress.is_some(), "{format} {arguments:?}");
@@ -340,5 +377,28 @@ mod tests {
                 assert_eq!(repository.interruption().unwrap(), None);
             }
         }
+    }
+
+    #[test]
+    fn patches_have_another_identity_after_a_commit() {
+        let test = TestRepository::new();
+        test.commit_file("a.txt", "start\n", "Start");
+        test.git(&["switch", "--create", "feature"]);
+        test.commit_file("a.txt", "feature\n", "Feature");
+        test.git(&["switch", "main"]);
+        test.commit_file("a.txt", "main\n", "Main");
+        let repository = test.repository();
+        let start = || {
+            test.start_patches("main..feature");
+            let interruption = repository.interruption().unwrap().unwrap();
+            assert_eq!(interruption.kind, InterruptionKind::Patches);
+            assert_eq!(interruption.start, Some(test.tip("main")));
+            test.git(&["am", "--abort"]);
+            interruption.identity
+        };
+        let first = start();
+        assert_eq!(start(), first);
+        test.commit_file("b.txt", "later\n", "Later work");
+        assert_ne!(start(), first);
     }
 }

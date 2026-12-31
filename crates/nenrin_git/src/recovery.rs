@@ -79,25 +79,33 @@ pub(crate) struct StepStart<'a> {
     pub files: Option<&'a Snapshot>,
 }
 
+/// What the reflog shows about the position after an operation.
+#[derive(Default)]
+struct Movement {
+    /// Whether the operation moved the position.
+    has_moved: bool,
+    /// Whether the user returned to the commit before the operation, for example with an
+    /// abort.
+    has_returned: bool,
+    /// Whether the user worked on after the return.
+    is_over: bool,
+}
+
 impl Running {
-    /// Returns whether Git interrupted this operation, and not one of another app.
-    pub fn owns(&self, interruption: &Interruption) -> bool {
+    /// Returns whether the kind and the identity of an interrupted operation belong to this
+    /// one. The start can still differ.
+    fn has_identity_of(&self, interruption: &Interruption) -> bool {
         let Interruption { kind, identity, .. } = interruption;
         match &self.step_of {
             // A run that ends early can leave only a part of the files.
             _ if identity.is_empty() => self.can_wait,
             Some(step) => (kind, identity) == (&step.0, &step.1),
+            None if !self.contents.iter().any(|content| content.can_cause(*kind)) => false,
+            // The identity of a rebase and of a sequence contains the start.
+            None if interruption.start.is_some() => true,
             None => {
-                let start = self.attempt.before.head.commit;
-                let known: BTreeSet<_> = self.sources.iter().copied().chain(start).collect();
-                // The user can rebase later commits onto the same commit. The first hash is the
-                // start of the rebase.
-                let count = match kind {
-                    InterruptionKind::Rebase => 1,
-                    _ => usize::MAX,
-                };
-                let mut ids = identity.split_whitespace().take(count);
-                self.can_wait && ids.any(|id| id.parse().is_ok_and(|id| known.contains(&id)))
+                let mut ids = identity.split_whitespace();
+                ids.any(|id| id.parse().is_ok_and(|id| self.sources.contains(&id)))
             }
         }
     }
@@ -197,6 +205,37 @@ impl Repository {
         })
     }
 
+    /// Returns whether Git interrupted this operation, and not one of another app.
+    fn owns(&self, running: &Running, end: &Interruption) -> Result<bool, Error> {
+        if !running.has_identity_of(end) {
+            return Ok(false);
+        }
+        // A run that ends early can leave a rebase without its start.
+        let is_partial = end.start.is_none()
+            && (end.identity.is_empty() || end.kind == InterruptionKind::Rebase);
+        if is_partial || self.has_start(end, &running.attempt.before)? {
+            return Ok(true);
+        }
+        // Git moves the branch before it deletes the name of the other commit.
+        let (own, later) = self.entries_since(&running.trace, running.head.commit)?;
+        let last = own
+            .last()
+            .filter(|_| later.is_empty() && end.start.is_none());
+        Ok(last.is_some_and(|entry| Some(entry.id) == end.head))
+    }
+
+    /// Returns the interrupted operation if it is this one.
+    fn own_interruption<'a>(
+        &self,
+        running: &Running,
+        interruption: Option<&'a Interruption>,
+    ) -> Result<Option<&'a Interruption>, Error> {
+        Ok(match interruption {
+            Some(end) if self.owns(running, end)? => Some(end),
+            _ => None,
+        })
+    }
+
     /// Returns the file for the number of the Git process that runs an operation.
     pub(crate) fn process_file(&self) -> PathBuf {
         self.git_folder().join("nenrin").join(PROCESS_FILE)
@@ -268,7 +307,7 @@ impl Repository {
             return Err(Error::NotPossible(OBJECTS_ARE_MISSING.to_owned()));
         }
         let interruption = self.interruption()?;
-        let own = interruption.as_ref().filter(|end| running.owns(end));
+        let own = self.own_interruption(running, interruption.as_ref())?;
         if running.keeps_interruption {
             // The list of operations does not contain the run itself.
             journal.pending = own.map(|end| running.wait(end));
@@ -294,7 +333,8 @@ impl Repository {
             // The rest would block the next operation, or it would hide changes.
             self.leave_interruption()?;
         }
-        running.left = Some(self.state_after(running, own.is_some())?);
+        let has_other = interruption.is_some() && own.is_none();
+        running.left = Some(self.state_after(running, own.is_some(), has_other)?);
         if own.is_none() && self.change_until_end(running)?.is_empty() {
             journal.running = None;
         }
@@ -347,7 +387,14 @@ impl Repository {
     }
 
     /// Reads the state after an operation without the later work of the user.
-    fn state_after(&self, running: &Running, is_interrupted: bool) -> Result<Snapshot, Error> {
+    /// `is_interrupted` means that Git still waits for the operation, and `has_other` means
+    /// that Git waits for another one.
+    fn state_after(
+        &self,
+        running: &Running,
+        is_interrupted: bool,
+        has_other: bool,
+    ) -> Result<Snapshot, Error> {
         let Attempt {
             footprint,
             created,
@@ -357,9 +404,20 @@ impl Repository {
         let untracked = [running.untracked.as_slice(), created].concat();
         let files = footprint.files.after_early_end();
         let mut after = self.capture(&files, &untracked, Some(before))?;
-        let has_moved = files.has_index() && self.remove_later_commits(running, &mut after)?;
+        let movement = if files.has_index() {
+            self.remove_later_commits(running, &mut after)?
+        } else {
+            Movement::default()
+        };
         self.remove_later_names(running, &mut after)?;
         self.remove_later_stashes(running, &mut after)?;
+        if movement.is_over || movement.has_returned && has_other {
+            // All other files come from the later work.
+            after.index.clone_from(&before.index);
+            after.files = before.files;
+            return Ok(after);
+        }
+        let has_moved = movement.has_moved;
         let is_step = running.step_of.is_some();
         let is_new = |stash: &StashRecord| !before.stashes.contains(stash);
         // An abort forgets the changes before it puts them back.
@@ -392,9 +450,12 @@ impl Repository {
     }
 
     /// Replaces the position by the last one that the operation reached. A later commit
-    /// comes from the user, and an undo must not remove it. Returns whether the operation
-    /// moved the position.
-    fn remove_later_commits(&self, running: &Running, after: &mut Snapshot) -> Result<bool, Error> {
+    /// comes from the user, and an undo must not remove it.
+    fn remove_later_commits(
+        &self,
+        running: &Running,
+        after: &mut Snapshot,
+    ) -> Result<Movement, Error> {
         let original = &running.attempt.before.head;
         let (own, later) = self.entries_since(&running.trace, running.head.commit)?;
         let returns = |entry: &ReflogEntry| entry.returns_to(original.commit);
@@ -437,7 +498,14 @@ impl Repository {
             };
             after.head = Position { branch, commit };
         }
-        Ok(last.is_some())
+        // A stash does not move the position, but it adds the same entry as a return.
+        let can_end = running.can_wait && running.trace.is_visible();
+        let mut rest = later.iter().skip_while(|entry| !returns(entry));
+        Ok(Movement {
+            has_moved: last.is_some(),
+            has_returned: can_end && later.iter().any(returns),
+            is_over: can_end && rest.any(|entry| !returns(entry)),
+        })
     }
 
     /// Removes the stashes that the operation cannot have created.
@@ -448,25 +516,13 @@ impl Repository {
             let is_possible = !running.can_wait || stash.message == AUTOSTASH_MESSAGE;
             let is_known = before.stashes.iter().any(|other| other.id == stash.id)
                 || running.autostash == Some(stash.id)
-                || is_possible && self.contains_changes(stash.id, running)?;
+                || is_possible && self.contains_changes(stash.id, before)?;
             if !is_known {
                 later.insert(stash.id);
             }
         }
         after.stashes.retain(|stash| !later.contains(&stash.id));
         Ok(())
-    }
-
-    /// Returns whether a stash contains the files as they were before the operation.
-    fn contains_changes(&self, stash: Oid, running: &Running) -> Result<bool, Error> {
-        let Some(files) = running.attempt.before.files else {
-            return Ok(false);
-        };
-        let different = self.changes_between(stash, files)?;
-        // A stash contains the untracked files in another commit.
-        Ok(different
-            .keys()
-            .all(|path| running.untracked.contains(path)))
     }
 
     /// Returns what an operation changed before it ended together with the app.
@@ -491,19 +547,32 @@ impl Repository {
         problem: Option<String>,
         interruption: Option<&Interruption>,
     ) -> Result<JournalEntry, Error> {
-        let other = interruption.filter(|end| !running.owns(end));
+        let own = self.own_interruption(running, interruption)?;
+        let other = interruption.filter(|_| own.is_none());
         let obstacle = match problem.or_else(|| other.map(|end| waiting_for(end.kind))) {
             Some(obstacle) => Some(obstacle),
-            None => {
-                let objects = self.change_until_end(running)?.objects();
-                let missing = self.missing_objects(&objects)?;
-                obstacle(running.attempt.started_at, &objects, &missing)
-            }
+            None => self.obstacle_to(running)?,
         };
         Ok(JournalEntry {
             is_unfinished: true,
             ..JournalEntry::waiting(&running.attempt, obstacle)
         })
+    }
+
+    /// Explains why the state before an operation is not available any more.
+    fn obstacle_to(&self, running: &Running) -> Result<Option<String>, Error> {
+        let objects = self.change_until_end(running)?.objects();
+        let missing = self.missing_objects(&objects)?;
+        Ok(obstacle(running.attempt.started_at, &objects, &missing))
+    }
+
+    /// Returns whether an undo can end an operation that Git did not complete. The user can
+    /// have added a commit in a terminal, and the undo would remove it.
+    pub(crate) fn has_way_back(&self, running: &Running) -> Result<bool, Error> {
+        let position = Some(Position::from(self.head()?));
+        let left = running.left.as_ref().map(|left| left.head.clone());
+        let is_known = position == left || position.as_ref() == Some(&running.attempt.before.head);
+        Ok(is_known && self.obstacle_to(running)?.is_none())
     }
 
     /// Moves the operation that ended together with the app to the complete operations, so
@@ -587,10 +656,12 @@ impl Repository {
     /// wait for it.
     fn settle_or_complete(&self, journal: &mut Journal) -> Result<(), Error> {
         self.settle(journal)?;
-        let interruption = self.interruption()?;
-        let waits = |running: &Running| interruption.as_ref().is_some_and(|end| running.owns(end));
-        if journal.running.as_ref().is_some_and(waits) {
-            return Ok(());
+        if let Some(running) = &journal.running {
+            let interruption = self.interruption()?;
+            let own = self.own_interruption(running, interruption.as_ref())?;
+            if own.is_some() {
+                return Ok(());
+            }
         }
         self.complete_unfinished(journal)
     }

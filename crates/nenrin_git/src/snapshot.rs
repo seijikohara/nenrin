@@ -376,7 +376,7 @@ impl Repository {
         let (visible, missing) = self.split_by_existence(
             tracked
                 .iter()
-                .filter(|(_, tag)| **tag == b'S' || tag.is_ascii_lowercase())
+                .filter(|(_, tag)| is_hidden(**tag))
                 .map(|(path, _)| path.clone()),
         )?;
         index.update(["--no-assume-unchanged"], &visible)?;
@@ -405,6 +405,46 @@ impl Repository {
         }
         index.add(&untracked)?;
         index.write_tree()
+    }
+
+    /// Returns whether a stash contains the uncommitted changes of a snapshot. The stash can
+    /// leave out the untracked files.
+    pub(crate) fn contains_changes(&self, stash: Oid, before: &Snapshot) -> Result<bool, Error> {
+        let (Some(index), Some(files)) = (&before.index, before.files) else {
+            return Ok(false);
+        };
+        if !self.missing_objects(&BTreeSet::from([stash]))?.is_empty() {
+            return Ok(false);
+        }
+        // The parents contain the commit and the index at the time of the stash.
+        let parents = self.parents(stash)?;
+        let staged = match parents.get(1) {
+            Some(id) if parents.first() == before.head.commit.as_ref() => *id,
+            _ => return Ok(false),
+        };
+        if self.resolve(&format!("{staged}^{{tree}}"))? != index.tree {
+            return Ok(false);
+        }
+        let mut different = self.changes_between(stash, files)?;
+        if !different.is_empty() {
+            let tags = self.tracked_files()?;
+            let unstaged = self.changes_between(index.tree, files)?;
+            different.retain(|path, (stashed, _)| {
+                let is_untracked =
+                    stashed.is_none() && matches!(unstaged.get(path), Some((None, _)));
+                // Git does not notice changes of hidden files, but a snapshot contains them.
+                !is_untracked && !tags.get(path).is_some_and(|tag| is_hidden(*tag))
+            });
+        }
+        Ok(different.is_empty())
+    }
+
+    /// Lists the parents of a commit.
+    pub(crate) fn parents(&self, id: Oid) -> Result<Vec<Oid>, Error> {
+        let call = self.call(["rev-parse", &format!("{id}^@")]);
+        let command = call.display();
+        let ids = call.text()?.lines().map(|id| id.parse().ok()).collect();
+        Option::ok_or(ids, Error::UnknownOutput { command })
     }
 
     /// Lists the files in the index with the tags of `git ls-files -v`.
@@ -495,6 +535,11 @@ impl Repository {
         changes.retain(|_, (before, after)| before != after);
         Ok(changes)
     }
+}
+
+/// Returns whether a tag of `git ls-files -v` means that Git ignores the changes of a file.
+fn is_hidden(tag: u8) -> bool {
+    tag == b'S' || tag.is_ascii_lowercase()
 }
 
 /// Reads paths that end with NUL.

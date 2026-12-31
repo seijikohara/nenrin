@@ -493,10 +493,7 @@ impl Repository {
     ) -> Result<(Vec<ReflogEntry>, Vec<ReflogEntry>), Error> {
         let mut entries = self.reflog_since(trace.start.as_deref())?;
         let parents = match previous {
-            Some(id) => {
-                let ids = self.call(["rev-parse", &format!("{id}^@")]).text()?;
-                ids.lines().filter_map(|id| id.parse().ok()).collect()
-            }
+            Some(id) => self.parents(id)?,
             None => Vec::new(),
         };
         let later = entries.split_off(trace.count(&entries, previous, parents));
