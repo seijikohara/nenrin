@@ -118,6 +118,7 @@ impl ChangesPage {
                 format::count(more, "more text")
             ),
         };
+        let label = format!("{title} {explanation}");
         let (text, target) = (kept.text.clone(), kept.clone());
         let buttons = h_flex()
             .flex_none()
@@ -151,7 +152,13 @@ impl ChangesPage {
             )
             .child(buttons);
         let color = cx.theme().yellow;
-        Some(banner(IconName::CircleAlert, color, content, cx))
+        Some(banner(
+            IconName::CircleAlert,
+            color,
+            label.into(),
+            content,
+            cx,
+        ))
     }
 }
 

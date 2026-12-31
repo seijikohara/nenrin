@@ -10,7 +10,8 @@ use gpui_kit::{
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Sizable as _, StyledExt as _,
+        alert::AlertVariant,
         button::Button,
         h_flex,
         input::{Textarea, TextareaState},
@@ -34,7 +35,7 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::{Form, Style, hint, open_form},
-        elements::{code, quiet_icon},
+        elements::{alert, code, quiet_icon},
         held_keys, notices,
     },
 };
@@ -572,7 +573,7 @@ impl Rebase {
     }
 
     /// Shows how many commits remain.
-    fn render_result(&self, cx: &App) -> AnyElement {
+    fn render_result(&self) -> AnyElement {
         let before = format::count(self.plan.steps().len(), "commit");
         let after = self.plan.result_count();
         let verb = if self.plan.steps().len() == 1 {
@@ -587,21 +588,11 @@ impl Rebase {
         };
         let merges = (self.merges > 0).then(|| {
             let merges = format::count(self.merges, "merge");
-            let color = cx.theme().yellow;
-            h_flex()
-                .gap_1p5()
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .xsmall()
-                        .text_color(color),
-                )
-                .child(format!(
-                    "The rebase removes {merges}. All commits are then in one line."
-                ))
+            let text = format!("The rebase removes {merges}. All commits are then in one line.");
+            alert("merges", AlertVariant::Warning, text.into())
         });
         v_flex()
-            .gap_1()
-            .text_size(CAPTION)
+            .gap_2()
             .child(
                 div()
                     .text_size(BODY)
@@ -632,7 +623,7 @@ impl Render for Rebase {
             )
             .child(self.render_list(cx))
             .child(self.render_editor(cx))
-            .child(self.render_result(cx))
+            .child(self.render_result())
     }
 }
 

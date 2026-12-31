@@ -1,6 +1,6 @@
 use std::{fs, os::unix::fs::PermissionsExt as _, thread, time::Duration};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use nenrin_git::{Control, Operation, testing::TestRepository};
 
 use super::*;
@@ -231,6 +231,8 @@ fn an_interruption_blocks_all_rows(cx: &mut TestAppContext) {
         .unwrap();
     let mut window = TestWindow::open(&test, Page::Undo, cx);
     assert!(window.has("show-changes"));
+    let reason = window.read(|window, _| window.find("banner").label().map(str::to_owned));
+    assert!(reason.is_some_and(|reason| !reason.is_empty()));
     assert_eq!(window.rows("operation").len(), 4);
     window.press("enter");
     assert_eq!(branches(&mut window), ["first", "main", "second", "third"]);

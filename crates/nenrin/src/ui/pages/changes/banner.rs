@@ -101,6 +101,10 @@ impl ChangesPage {
             IconName::GitMerge
         };
         let explanation = self.explanation(snapshot);
+        let label = match &title {
+            Some(title) => format!("{title}. {explanation}"),
+            None => explanation.clone(),
+        };
         let buttons = h_flex()
             .flex_none()
             .gap_2()
@@ -166,7 +170,7 @@ impl ChangesPage {
         } else {
             cx.theme().yellow
         };
-        Some(banner(icon, color, content, cx))
+        Some(banner(icon, color, label.into(), content, cx))
     }
 
     /// Asks before the abort, because no undo can restore the resolved conflicts.

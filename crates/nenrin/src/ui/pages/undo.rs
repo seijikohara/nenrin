@@ -643,6 +643,7 @@ impl Render for UndoPage {
             .when(is_empty, |this| this.track_focus(&self.focus))
             .child(header("Undo history", cx))
             .children(interruption.map(|text| {
+                let label = text.clone();
                 let content = h_flex()
                     .flex_1()
                     .min_w_0()
@@ -655,7 +656,13 @@ impl Render for UndoPage {
                             .label("Show changes")
                             .on_click(dispatch(ShowChanges)),
                     );
-                banner(IconName::TriangleAlert, cx.theme().warning, content, cx)
+                banner(
+                    IconName::TriangleAlert,
+                    cx.theme().warning,
+                    label,
+                    content,
+                    cx,
+                )
             }))
             .when(!is_empty, |this| {
                 this.child(

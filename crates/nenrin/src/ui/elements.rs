@@ -6,6 +6,7 @@ use gpui_kit::{
     TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+        alert::{Alert, AlertVariant},
         button::{Button, ButtonVariants as _},
         empty::{
             Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
@@ -16,7 +17,7 @@ use gpui_kit::{
         spinner::Spinner,
         tag::Tag,
     },
-    div, px,
+    div, px, relative,
 };
 
 use crate::{
@@ -122,9 +123,41 @@ pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// Shows an important state above the content of a page.
-pub fn banner(icon: IconName, color: Hsla, content: impl IntoElement, cx: &App) -> Div {
+/// Shows an important message without buttons. The text must also name the state.
+pub fn alert(id: &'static str, variant: AlertVariant, text: SharedString) -> impl IntoElement {
+    let icon = match variant {
+        AlertVariant::Error => IconName::CircleAlert,
+        _ => IconName::TriangleAlert,
+    };
+    // The part has no role, so VoiceOver reads only the component inside. The label
+    // identifies the part in the tests.
+    div().id(id).test_support().aria_label(text.clone()).child(
+        Alert::new("alert", text)
+            .with_variant(variant)
+            .small()
+            .icon(Icon::new(icon))
+            .text_size(BODY)
+            .line_height(relative(1.5)),
+    )
+}
+
+/// Shows an important state with its buttons above the content of a page. VoiceOver
+/// reads `label`, because `content` has only plain texts.
+///
+/// The component `Alert` accepts only a text as its content, so a message with buttons
+/// cannot use the component.
+pub fn banner<C: IntoElement>(
+    icon: IconName,
+    color: Hsla,
+    label: SharedString,
+    content: C,
+    cx: &App,
+) -> impl IntoElement + use<C> {
     h_flex()
+        .id("banner")
+        .test_support()
+        .role(Role::Alert)
+        .aria_label(label)
         .flex_none()
         .min_h_10()
         .gap_2()

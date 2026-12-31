@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 
 use futures_channel::mpsc;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
     component::{
-        ActiveTheme as _, Disableable as _, WindowExt as _,
+        Disableable as _, WindowExt as _,
+        alert::AlertVariant,
         button::{Button, ButtonVariants as _},
         dialog::{DialogEntrance, DialogFooter, DialogId},
         h_flex,
@@ -25,8 +24,11 @@ use super::{WIDTH, field};
 use crate::{
     format,
     settings::Settings,
-    theme::CAPTION,
-    ui::{Shell, elements::caption, held_keys, notices},
+    ui::{
+        Shell,
+        elements::{alert, caption},
+        held_keys, notices,
+    },
 };
 
 /// Asks for an address and a folder, copies the repository, and opens it.
@@ -326,16 +328,11 @@ impl Render for CloneRepository {
                     .as_ref()
                     .map(|running| render_progress(running.progress.as_ref(), cx)),
             )
-            .children(self.problem.clone().map(|problem| {
-                div()
-                    .id("problem")
-                    .test_support()
-                    .role(Role::Alert)
-                    .aria_label(problem.clone())
-                    .text_size(CAPTION)
-                    .text_color(cx.theme().red)
-                    .child(problem)
-            }))
+            .children(
+                self.problem
+                    .clone()
+                    .map(|problem| alert("problem", AlertVariant::Error, problem)),
+            )
     }
 }
 
