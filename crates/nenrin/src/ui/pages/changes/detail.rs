@@ -3,7 +3,7 @@
 
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _,
+    Rems, StatefulInteractiveElement as _, Styled as _,
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -13,6 +13,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
+    rems,
 };
 use nenrin_git::{DiffContent, FileDiff, Head, LineKind};
 
@@ -33,6 +34,10 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::elements::{empty, empty_actions, explained, icon_button, reading},
 };
+
+/// The smallest width for the name of the file. A narrow page moves the buttons to another
+/// line.
+const TITLE_WIDTH: Rems = rems(7.);
 
 /// What the user can do with the branch if no file has changes.
 #[derive(Debug, PartialEq, Eq)]
@@ -94,10 +99,10 @@ impl ChangesPage {
                         .bg(cx.theme().sidebar)
                         .text_size(CAPTION)
                         .text_color(cx.theme().muted_foreground)
-                        .child(
+                        .child(div().flex_1().min_w_0().child(
                             "Changes of spaces are hidden. Show them to stage or discard \
                              individual lines.",
-                        ),
+                        )),
                 )
             })
             .child(div().flex_1().min_h_0().child(content))
@@ -110,7 +115,7 @@ impl ChangesPage {
         let title = h_flex()
             .id("file-title")
             .flex_1()
-            .min_w_0()
+            .min_w(TITLE_WIDTH)
             .gap_2()
             .text_size(BODY)
             .child(mark(file.mark, cx))
@@ -118,9 +123,12 @@ impl ChangesPage {
             .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx));
         let line = h_flex()
             .flex_none()
-            .h_10()
-            .gap_2()
+            .flex_wrap()
+            .min_h_10()
+            .gap_x_2()
+            .gap_y_1()
             .px_4()
+            .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(title);
@@ -147,21 +155,30 @@ impl ChangesPage {
         .when(removed > 0, |this| {
             this.child(number("−", removed, theme.red))
         })
-        .child(self.render_view_options(cx))
-        .children(commands.iter().map(|&command| {
-            let file = file.clone();
-            Button::new(match command {
-                FileCommand::Stage => "stage-file",
-                FileCommand::Unstage => "unstage-file",
-                FileCommand::Discard => "discard-file",
-            })
-            .outline()
-            .small()
-            .label(command.label())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.run(command, std::slice::from_ref(&file), window, cx);
-            }))
-        }))
+        .child(
+            h_flex()
+                .flex_wrap()
+                .justify_end()
+                .min_w_0()
+                .ml_auto()
+                .gap_x_2()
+                .gap_y_1()
+                .child(self.render_view_options(cx))
+                .children(commands.iter().map(|&command| {
+                    let file = file.clone();
+                    Button::new(match command {
+                        FileCommand::Stage => "stage-file",
+                        FileCommand::Unstage => "unstage-file",
+                        FileCommand::Discard => "discard-file",
+                    })
+                    .outline()
+                    .small()
+                    .label(command.label())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run(command, std::slice::from_ref(&file), window, cx);
+                    }))
+                })),
+        )
     }
 
     /// Shows the options that apply to all differences.

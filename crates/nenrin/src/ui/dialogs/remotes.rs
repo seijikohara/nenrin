@@ -28,7 +28,7 @@ use crate::{
     model::{RepositoryModel, Snapshot},
     theme::BODY,
     ui::{
-        elements::{caption, icon_button},
+        elements::{icon_button, one_line, one_line_caption},
         notices,
     },
 };
@@ -264,13 +264,11 @@ impl Render for RemoteList {
                         .min_w_0()
                         .gap_0p5()
                         .child(
-                            div()
+                            one_line("name", remote.name.clone())
                                 .text_size(BODY)
-                                .font_medium()
-                                .truncate()
-                                .child(remote.name.clone()),
+                                .font_medium(),
                         )
-                        .child(caption(address, cx).font_family(mono.clone()).truncate()),
+                        .child(one_line_caption("address", address, cx).font_family(mono.clone())),
                 )
                 .child(icon_button("edit", IconName::Pencil, "Change the address").on_click(edit))
                 .child(icon_button("remove", IconName::Trash, "Remove").on_click(remove));

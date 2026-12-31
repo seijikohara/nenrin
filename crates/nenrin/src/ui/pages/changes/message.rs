@@ -25,7 +25,7 @@ use crate::{
     model::{Report, RepositoryEvent, RepositoryModel, Request, Snapshot},
     theme::{BODY, CAPTION},
     ui::{
-        elements::{caption, code, copy, icon_button},
+        elements::{code, copy, icon_button, one_line_caption},
         notices,
     },
 };
@@ -360,6 +360,7 @@ impl CommitForm {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let plan = self.plan(snapshot);
+        let label = button_label(&plan, &snapshot.status);
         let has_message = !self.message.read(cx).value().trim().is_empty();
         Button::new("commit")
             .primary()
@@ -367,13 +368,8 @@ impl CommitForm {
             .w_full()
             .loading(self.is_committing(cx))
             .disabled(!has_message || matches!(plan, Plan::Blocked(_)))
-            .tooltip_with_action("Commit", &Commit, Some(WINDOW_CONTEXT))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(button_label(&plan, &snapshot.status)),
-            )
+            .tooltip_with_action(label.clone(), &Commit, Some(WINDOW_CONTEXT))
+            .child(div().min_w_0().truncate().child(label))
             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
     }
 
@@ -444,11 +440,11 @@ impl Render for CommitForm {
             return form;
         };
         let author = match &snapshot.identity {
-            Some(person) => caption(format!("{} <{}>", person.name, person.email), cx)
-                .flex_1()
-                .min_w_0()
-                .truncate(),
-            None => div().flex_1(),
+            Some(person) => {
+                one_line_caption("author", format!("{} <{}>", person.name, person.email), cx)
+                    .flex_1()
+            }
+            None => div().id("author").flex_1(),
         };
         let can_amend = snapshot.status.head.commit().is_some()
             && snapshot.conflicts() == 0

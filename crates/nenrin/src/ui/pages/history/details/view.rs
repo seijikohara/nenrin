@@ -4,8 +4,8 @@ use std::{ops::Range, path::Path};
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Rems, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    ParentElement as _, Rems, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -32,7 +32,10 @@ use crate::{
     model::{Destination, RepositoryModel},
     theme::{BODY, CAPTION, TITLE},
     ui::{
-        elements::{caption, code, copy, empty, explained, icon_button, list_item, reading},
+        elements::{
+            caption, copy, empty, explained, icon_button, list_item, one_line, one_line_caption,
+            reading,
+        },
         pages::history::{files, labels::label, message::message},
     },
 };
@@ -55,9 +58,8 @@ impl Details {
         let hash = h_flex()
             .gap_2()
             .child(
-                code(id.to_string(), cx)
-                    .min_w_0()
-                    .truncate()
+                one_line("id", id.to_string())
+                    .font_family(cx.theme().mono_font_family.clone())
                     .text_size(CAPTION),
             )
             .child(
@@ -126,12 +128,10 @@ impl Details {
                             this.show_page(Destination::Commit(id), cx);
                         })),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(commit.subject.clone())),
-                );
+                .child(one_line(
+                    "subject",
+                    SharedString::from(commit.subject.clone()),
+                ));
             (name, value)
         };
         v_flex()
@@ -329,7 +329,7 @@ impl Details {
                     )
                     .child(path_text(&file.path).flex_none().max_w(relative(0.5)))
                     .children(file.lines.map(|lines| files::changed_lines(lines, cx)))
-                    .child(caption(subject, cx).flex_1().min_w_0().truncate())
+                    .child(one_line_caption("subject", subject, cx).flex_1())
                     .child(caption(position, cx).flex_none())
                     .child(
                         icon_button("previous-file", IconName::ChevronUp, "Previous file")
@@ -392,7 +392,7 @@ fn facts(facts: impl IntoIterator<Item = (&'static str, Div)>) -> DescriptionLis
 
 /// Shows a person, and below the time of the work.
 fn person(name: &'static str, person: &Person, time: i64, cx: &App) -> (&'static str, Div) {
-    let email = caption(person.email.clone(), cx).min_w_0().truncate();
+    let email = one_line_caption(name, person.email.clone(), cx);
     let person = div()
         .flex_none()
         .child(SharedString::from(person.name.clone()));
@@ -407,13 +407,10 @@ fn bar() -> Div {
     h_flex().flex_none().h_10().gap_2()
 }
 
-fn path_text(path: &Path) -> Div {
-    div()
-        .min_w_0()
-        .truncate()
+fn path_text(path: &Path) -> Stateful<Div> {
+    one_line("path", path.display().to_string())
         .text_size(BODY)
         .font_medium()
-        .child(path.display().to_string())
 }
 
 fn copy_path(path: &Path, window: &mut Window, cx: &mut App) {

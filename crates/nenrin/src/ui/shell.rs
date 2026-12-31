@@ -1097,7 +1097,7 @@ impl Render for Shell {
             .cloned()
             .map(|model| self.render_status_bar(&model, cx));
         content
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -1188,6 +1188,9 @@ impl Shell {
 
 #[cfg(test)]
 mod focus_tests;
+
+#[cfg(test)]
+mod small_tests;
 
 #[cfg(test)]
 mod tests {

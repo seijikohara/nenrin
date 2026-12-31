@@ -27,7 +27,9 @@ use crate::{
     model::{Destination, RepositoryEvent, RepositoryModel},
     theme::{BODY, CAPTION},
     ui::{
-        elements::{caption, copy, empty, explained, icon_button, reading},
+        elements::{
+            caption, copy, empty, explained, icon_button, one_line, one_line_caption, reading,
+        },
         notices,
     },
 };
@@ -35,11 +37,14 @@ use crate::{
 const LINE_HEIGHT: Rems = rems(1.375);
 /// The width of the column with the commits in a narrow page, in a page of
 /// medium width, and in a page with space for the authors.
-const COMMIT_WIDTHS: [Rems; 3] = [rems(9.), rems(18.), rems(25.)];
+const COMMIT_WIDTHS: [Rems; 3] = [rems(10.), rems(19.), rems(26.)];
 /// The width from which the page is no longer narrow.
 const WIDTH_FOR_CODE: Rems = rems(34.);
 const AUTHOR_WIDTH: Rems = rems(6.5);
-const AGE_WIDTH: Rems = rems(3.5);
+/// The width for a date, such as "25 Nov 2026".
+const AGE_WIDTH: Rems = rems(4.5);
+/// The smallest width of the path. A narrow page moves the buttons to another line.
+const PATH_WIDTH: Rems = rems(6.);
 /// The width of the bar that shows the age.
 const AGE_BAR_WIDTH: f32 = 3.;
 /// The width of the page from which the column has space for the authors.
@@ -328,9 +333,12 @@ impl Blame {
         let path = target.path.clone();
         h_flex()
             .flex_none()
-            .h_10()
-            .gap_2()
+            .flex_wrap()
+            .min_h_10()
+            .gap_x_2()
+            .gap_y_1()
             .px_2()
+            .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
             .text_size(BODY)
@@ -342,13 +350,11 @@ impl Blame {
                 this.child(div().flex_none().child("Blame of"))
             })
             .child(
-                div()
-                    .min_w_0()
-                    .font_medium()
-                    .truncate()
-                    .child(target.path.display().to_string()),
+                one_line("path", target.path.display().to_string())
+                    .when(is_narrow, |this| this.min_w(PATH_WIDTH))
+                    .font_medium(),
             )
-            .child(caption(version, cx).flex_1().min_w_0().truncate())
+            .child(one_line_caption("version", version, cx).flex_1())
             .child(
                 Button::new("before")
                     .outline()
@@ -574,9 +580,19 @@ fn render_commit(line: &Line, subject: String, layout: RowLayout, cx: &App) -> A
         .gap_2()
         .font_family(cx.theme().font_family.clone())
         .text_size(CAPTION)
-        .child(div().flex_1().min_w_0().truncate().child(subject))
-        .children(author.map(|name| caption(name, cx).flex_none().w(AUTHOR_WIDTH).truncate()))
-        .children(age.map(|age| caption(age, cx).flex_none().w(AGE_WIDTH).text_right()))
+        .child(one_line("subject", subject).flex_1())
+        .children(author.map(|name| {
+            one_line_caption("author", name, cx)
+                .flex_none()
+                .w(AUTHOR_WIDTH)
+        }))
+        .children(age.map(|age| {
+            caption(age, cx)
+                .flex_none()
+                .w(AGE_WIDTH)
+                .whitespace_nowrap()
+                .text_right()
+        }))
         .into_any_element()
 }
 

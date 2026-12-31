@@ -36,7 +36,8 @@ use crate::{
     ui::{
         diff_view::DiffView,
         elements::{
-            caption, code, copy, empty_actions, explained, header, item_row, list_item, reading,
+            caption, code, copy, empty_actions, explained, header, item_row, list_item, one_line,
+            one_line_caption, reading,
         },
         selection::Selection,
     },
@@ -414,14 +415,15 @@ impl StashesPage {
                     h_flex()
                         .min_w_0()
                         .gap_3()
-                        .child(div().flex_1().min_w_0().truncate().child(title))
+                        .child(one_line("title", title).flex_1())
                         .child(caption(age, cx).flex_none()),
                 )
                 .child(
                     h_flex().min_w_0().gap_3().children(
                         facts
                             .into_iter()
-                            .map(|fact| caption(fact, cx).min_w_0().truncate()),
+                            .enumerate()
+                            .map(|(index, fact)| one_line_caption(("fact", index), fact, cx)),
                     ),
                 ),
         )
@@ -526,8 +528,8 @@ impl StashesPage {
                     .flex_1()
                     .min_w(px(MESSAGE_WIDTH))
                     .text_size(BODY)
-                    .child(div().truncate().font_semibold().child(title))
-                    .child(caption(format::date_time(stash.created_at), cx).truncate()),
+                    .child(one_line("title", title).font_semibold())
+                    .child(caption(format::date_time(stash.created_at), cx)),
             )
             .child(
                 h_flex()
@@ -578,8 +580,8 @@ impl StashesPage {
                             .text_size(CAPTION)
                             .text_color(change_color(summary.kind, cx)),
                     )
-                    .child(div().flex_none().max_w_2_3().truncate().child(name))
-                    .child(caption(folder, cx).flex_1().min_w_0().truncate())
+                    .child(one_line("name", name).flex_none().max_w_2_3())
+                    .child(one_line_caption("folder", folder, cx).flex_1())
                     .map(|this| match summary.lines {
                         Some((added, removed)) => {
                             let count =

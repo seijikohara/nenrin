@@ -9,7 +9,8 @@
 //!
 //! A name after the folder renders only the scenes whose names contain it. With
 //! `--all`, the example also renders the states that the documentation does not
-//! show.
+//! show. With `--smallest`, every scene uses the smallest window and the largest
+//! text.
 
 mod demo;
 
@@ -17,8 +18,9 @@ use std::{fs::File, io::BufWriter, path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result, ensure};
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, Keystroke, Pixels, Size,
-    Window, WindowAppearance, base::Root, px, size, test::TestWindowExt as _,
+    Action, AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, Keystroke, Pixels,
+    ScrollDelta, Size, Window, WindowAppearance, base::Root, point, px, size,
+    test::TestWindowExt as _,
 };
 use image::{
     DynamicImage, RgbaImage,
@@ -43,6 +45,13 @@ const WINDOW: Size<Pixels> = size(px(1_280.), px(800.));
 /// it.
 const SMALLEST_WINDOW: Size<Pixels> = size(px(960.), px(600.));
 const SMALL: &str = "-small";
+/// The largest size of the text in the settings.
+const LARGEST_TEXT: u8 = 22;
+
+/// The first row of the sidebar that moves.
+const FIRST_ROW: usize = 5;
+/// The distance to the other rows of the sidebar in a small window.
+const SCROLLED: f32 = 300.;
 
 /// Changes the window before the picture.
 type Act = fn(&mut Scene<'_>) -> Result<()>;
@@ -115,6 +124,13 @@ impl Scene<'_> {
 
     /// Opens the menu of a row in the sidebar.
     fn open_menu(&mut self, row: usize) -> Result<()> {
+        // A small window shows only the first rows.
+        self.update(|window, cx| {
+            if window.try_find(("row", row)).is_none() {
+                let distance = ScrollDelta::Pixels(point(px(0.), px(-SCROLLED)));
+                window.scroll(("row", FIRST_ROW), distance, cx);
+            }
+        })?;
         self.update(|window, cx| window.right_click(("row", row), cx))
     }
 
@@ -152,6 +168,10 @@ impl Scene<'_> {
     /// Opens the menu of a commit in the history.
     fn open_commit_menu(&mut self, index: usize) -> Result<()> {
         self.show(Destination::Page(Page::History))?;
+        // A small window shows the commit only after the selection reaches it.
+        for _ in 0..index {
+            self.press("down")?;
+        }
         self.update(|window, cx| window.right_click(("commit", index), cx))
     }
 
@@ -656,6 +676,7 @@ fn main() -> Result<()> {
         .into_iter()
         .partition(|argument| argument.starts_with("--"));
     let has_all = options.iter().any(|option| option == "--all");
+    let is_smallest = options.iter().any(|option| option == "--smallest");
 
     let home = tempfile::tempdir()?;
     let home = home.path().canonicalize()?;
@@ -675,20 +696,21 @@ fn main() -> Result<()> {
             ("light", WindowAppearance::Light),
             ("dark", WindowAppearance::Dark),
         ] {
-            let size = if name.contains(SMALL) {
+            let size = if is_smallest || name.contains(SMALL) {
                 SMALLEST_WINDOW
             } else {
                 WINDOW
             };
+            let text_size = is_smallest.then_some(LARGEST_TEXT);
             let name = format!("{name}-{suffix}");
-            let image = render(Some(&demo), size, appearance, *act)
+            let image = render(Some(&demo), size, text_size, appearance, *act)
                 .with_context(|| format!("Failed to render {name}"))?;
             save(Path::new(&folder), &name, image)?;
             count += 1;
         }
     }
     if has_all {
-        let image = render(None, WINDOW, WindowAppearance::Light, |_| Ok(()))?;
+        let image = render(None, WINDOW, None, WindowAppearance::Light, |_| Ok(()))?;
         save(Path::new(&folder), "other-welcome-light", image)?;
     }
     ensure!(count > 0, "No scene has this name");
@@ -699,6 +721,7 @@ fn main() -> Result<()> {
 fn render(
     demo: Option<&Demo>,
     size: Size<Pixels>,
+    text_size: Option<u8>,
     appearance: WindowAppearance,
     act: Act,
 ) -> Result<RgbaImage> {
@@ -717,10 +740,11 @@ fn render(
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
-        let values = Values {
+        let mut values = Values {
             repositories: demo.map(repositories).unwrap_or_default(),
             ..Values::default()
         };
+        values.text_size = text_size.unwrap_or(values.text_size);
         Settings::temporary(values, cx);
         actions::init(cx);
         cx.set_reduce_motion(true);

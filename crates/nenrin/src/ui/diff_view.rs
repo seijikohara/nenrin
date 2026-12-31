@@ -23,7 +23,7 @@ use nenrin_git::{
     PatchTarget,
 };
 
-use super::elements::{code, empty, explained, reading};
+use super::elements::{empty, explained, one_line, reading};
 use crate::{
     assets::IconName,
     format,
@@ -308,7 +308,11 @@ impl DiffView {
                     // A long line makes the row wider than the window, so the
                     // buttons are at the start.
                     .children(buttons)
-                    .child(code(position(hunk), cx).flex_1().min_w_0().truncate())
+                    .child(
+                        one_line("position", position(hunk))
+                            .font_family(theme.mono_font_family.clone())
+                            .flex_1(),
+                    )
                     .into_any_element()
             })
             .into_any_element()

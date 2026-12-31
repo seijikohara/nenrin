@@ -13,7 +13,7 @@ use crate::{
     model::{Report, Request, Snapshot},
     ui::{
         dialogs::{self, Style},
-        elements::{banner, caption, copy},
+        elements::{banner, caption, copy, one_line},
     },
 };
 use gpui_kit::{
@@ -147,8 +147,8 @@ impl ChangesPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().child(title))
-                    .child(caption(explanation, cx).truncate()),
+                    .child(one_line("title", title))
+                    .child(caption(explanation, cx)),
             )
             .child(buttons);
         let color = cx.theme().yellow;

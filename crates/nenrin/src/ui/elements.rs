@@ -1,9 +1,9 @@
 //! Small elements that several parts of the window share.
 
 use gpui_kit::{
-    App, ClipboardItem, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
+    App, AppContext as _, ClipboardItem, Div, ElementId, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledText, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         alert::{Alert, AlertVariant},
@@ -17,6 +17,7 @@ use gpui_kit::{
         notification::{Notification, NotificationType},
         spinner::Spinner,
         tag::Tag,
+        tooltip::Tooltip,
     },
     div, px, relative,
 };
@@ -44,6 +45,45 @@ pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// Shows a text in one line. A text without sufficient space ends with an ellipsis, and only
+/// then the tooltip shows the whole text.
+pub fn one_line(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    let content = StyledText::new(text.clone());
+    let layout = content.layout().clone();
+    div()
+        .id(id)
+        .min_w_0()
+        .truncate()
+        .child(content)
+        .tooltip(move |window, cx| {
+            if layout.text() == *text {
+                cx.new(|_| gpui_kit::Empty).into()
+            } else {
+                let text = text.clone();
+                Tooltip::element(move |_, _| {
+                    div()
+                        .id("whole-text")
+                        .test_support()
+                        .aria_label(text.clone())
+                        .child(text.clone())
+                })
+                .build(window, cx)
+            }
+        })
+}
+
+/// Shows secondary information in one line. See [`one_line`].
+pub fn one_line_caption(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    one_line(id, text)
+        .text_size(CAPTION)
+        .text_color(cx.theme().muted_foreground)
+}
+
 /// Shows an icon in the color of secondary information.
 pub fn quiet_icon(icon: IconName, cx: &App) -> Icon {
     Icon::new(icon)
@@ -58,7 +98,7 @@ pub fn state_tag(tag: Tag, text: impl Into<SharedString>) -> Tag {
         .flex_none()
         .max_w_64()
         .text_size(CAPTION)
-        .child(div().min_w_0().truncate().child(text.into()))
+        .child(one_line("state", text))
 }
 
 /// Shows in the middle of a page that it has no content. The caller adds the buttons
@@ -245,4 +285,52 @@ pub fn copy(text: impl Into<String>, name: &str, window: &mut Window, cx: &mut A
             .message(format!("Copied {name}")),
         cx,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui_kit::{
+        Context, Render, TestAppContext, VisualTestContext, base::Root, size,
+        test::TestWindowExt as _,
+    };
+
+    use super::*;
+
+    /// More than the delay of a tooltip.
+    const DELAY: Duration = Duration::from_secs(1);
+    const TEXT: &str = "A text with several words";
+
+    struct Lines;
+
+    impl Render for Lines {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let line = |id, width: f32| {
+                let line = div().id(id).test_support().w(px(width));
+                line.child(one_line("text", TEXT))
+            };
+            div().child(line("narrow", 60.)).child(line("wide", 600.))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_tooltip_shows_only_a_text_that_does_not_fit(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(800.), px(400.)), |window, cx| {
+            let view = cx.new(|_| Lines);
+            Root::new(view, window, cx)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        for (line, is_cut) in [("narrow", true), ("wide", false)] {
+            cx.update(|window, cx| window.render_frame(cx));
+            cx.update(|window, cx| window.hover(line, cx));
+            cx.executor().advance_clock(DELAY);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.render_frame(cx));
+            let whole = cx.update(|window, _| window.try_find("whole-text"));
+            let label = whole.as_ref().and_then(|text| text.label());
+            assert_eq!(label, is_cut.then_some(TEXT), "{line}");
+        }
+    }
 }

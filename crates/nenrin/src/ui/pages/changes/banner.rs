@@ -24,7 +24,7 @@ use crate::{
     model::{Request, Snapshot},
     ui::{
         dialogs::{self, Style},
-        elements::{banner, caption},
+        elements::{banner, caption, one_line},
     },
 };
 
@@ -161,7 +161,7 @@ impl ChangesPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().children(title))
+                    .children(title.map(|title| one_line("title", title)))
                     .child(caption(explanation, cx)),
             )
             .child(buttons);

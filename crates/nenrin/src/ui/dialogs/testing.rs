@@ -6,18 +6,19 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    AppContext as _, ElementId, Entity, KeyDownEvent, Keystroke, Modifiers, PlatformInput,
-    TestAppContext, VisualTestContext, Window,
+    AppContext as _, ElementId, Entity, KeyDownEvent, Keystroke, Modifiers, Pixels,
+    PlatformInput, Role, TestAppContext, VisualTestContext, Window,
     base::{
         Root,
         test_support::{ElementSnapshot, snapshots},
     },
+    px,
     test::{TestEventExt as _, TestWindowExt as _},
 };
 use nenrin_git::{Repository, testing};
 
 use crate::{
-    actions,
+    MIN_WINDOW_SIZE, actions,
     model::{RepositoryModel, Snapshot},
     settings::{Settings, Values},
     theme,
@@ -32,6 +33,21 @@ const REPEATS: usize = 3;
 
 /// More than the number of controls in a dialog.
 const FOCUS_STEPS: usize = 20;
+
+/// The controls that a small window must not cut.
+const CONTROLS: [Role; 6] = [
+    Role::Button,
+    Role::CheckBox,
+    Role::RadioButton,
+    Role::Switch,
+    Role::TextInput,
+    Role::MultilineTextInput,
+];
+/// The buttons in the last line of a dialog.
+const CANCEL: &str = "cancel";
+const PERFORM: &str = "perform";
+/// Less than the space between two controls.
+const TOLERANCE: Pixels = px(1.);
 
 /// The window of the app. The tests find the controls by their accessible names.
 pub struct TestWindow {
@@ -109,6 +125,60 @@ impl TestWindow {
         let model = self.model();
         let repository = model.read_with(&self.cx, |model, _| model.repository().clone());
         Snapshot::read(&repository).unwrap()
+    }
+
+    /// Uses the smallest size of the window, and a size that is larger than the largest text.
+    pub fn shrink(&mut self) {
+        self.cx.simulate_resize(MIN_WINDOW_SIZE);
+        self.update(|_, cx| Settings::update(cx, |values| values.text_size = u8::MAX));
+    }
+
+    /// Returns the controls that the user cannot reach: a part is outside the window, or
+    /// another control covers the same place. A page below a dialog does not count, and the
+    /// rows of a conflict have a scrollbar.
+    pub fn unreachable(&mut self) -> Vec<String> {
+        let (dialog, places) = (ElementId::from("dialog"), ElementId::from("places"));
+        self.settle();
+        let mut controls = self.cx.update(|window, _| snapshots(window));
+        controls.retain(|control| {
+            control.role().is_some_and(|role| CONTROLS.contains(&role))
+                && !control.path().contains(&places)
+        });
+        let has_dialog = controls.iter().any(|it| it.path().contains(&dialog));
+        if has_dialog {
+            controls.retain(|control| control.path().contains(&dialog));
+        }
+        let size = self.cx.update(|window, _| window.viewport_size());
+        let name = |control: &ElementSnapshot| control.label().unwrap_or("?").to_owned();
+        let mut problems = Vec::new();
+        for (index, control) in controls.iter().enumerate() {
+            let bounds = control.bounds();
+            // The other parts of a dialog scroll, but its last line with the buttons does not.
+            let is_below = [CANCEL, PERFORM]
+                .iter()
+                .any(|id| control.path().ends_with(&[(*id).into()]))
+                && bounds.bottom() > size.height;
+            if bounds.left() < px(0.) || bounds.right() > size.width + TOLERANCE || is_below {
+                problems.push(format!("{} is outside", name(control)));
+            }
+            for other in controls[index + 1..].iter().filter(|it| it.visible()) {
+                // A field contains its own buttons.
+                let is_part = [control, other]
+                    .iter()
+                    .any(|it| it.role() == Some(Role::TextInput));
+                let common = bounds.intersect(&other.bounds()).size;
+                // The content of a dialog scrolls behind its last line.
+                if control.visible()
+                    && !has_dialog
+                    && !is_part
+                    && common.width > TOLERANCE
+                    && common.height > TOLERANCE
+                {
+                    problems.push(format!("{} covers {}", name(other), name(control)));
+                }
+            }
+        }
+        problems
     }
 
     /// Returns the controls that the user can see.

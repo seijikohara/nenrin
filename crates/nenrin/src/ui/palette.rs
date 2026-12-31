@@ -12,12 +12,11 @@ use gpui_kit::{
         h_flex,
         kbd::Kbd,
     },
-    div,
     prelude::FluentBuilder as _,
     px, rems,
 };
 
-use super::elements::caption;
+use super::elements::{caption, one_line, one_line_caption};
 use crate::{actions::WINDOW_CONTEXT, assets::IconName, theme::BODY};
 
 /// The library measures every row of a palette, so a list with thousands of
@@ -249,18 +248,11 @@ fn row(entry: &Entry, window: &Window, cx: &App) -> impl IntoElement + use<> {
                 .text_color(cx.theme().muted_foreground),
         )
         .child(
-            div()
+            one_line("label", entry.label.clone())
                 .flex_none()
-                .max_w_3_5()
-                .truncate()
-                .child(entry.label.clone()),
+                .max_w_3_5(),
         )
-        .child(
-            caption(entry.detail.clone(), cx)
-                .flex_1()
-                .min_w_0()
-                .truncate(),
-        )
+        .child(one_line_caption("detail", entry.detail.clone(), cx).flex_1())
         .when(entry.is_checked, |this| {
             this.child(
                 Icon::new(IconName::Check)

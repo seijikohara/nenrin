@@ -35,7 +35,7 @@ use crate::{
     ui::{
         dialogs,
         elements::{
-            banner, caption, code, copy, explained, header, icon_button, item_row, list_item,
+            banner, caption, copy, explained, header, icon_button, item_row, list_item, one_line,
             reading, state_tag,
         },
         notices,
@@ -429,13 +429,9 @@ impl UndoPage {
             .min_w_0()
             .gap_2()
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .when(entry.is_undone, |this| {
-                        this.text_color(theme.muted_foreground)
-                    })
-                    .child(entry.title.clone()),
+                one_line("title", entry.title.clone()).when(entry.is_undone, |this| {
+                    this.text_color(theme.muted_foreground)
+                }),
             )
             .when(entry.is_undone, |this| {
                 this.child(state_tag(Tag::secondary().outline(), "Undone"))
@@ -458,7 +454,7 @@ impl UndoPage {
             .text_color(theme.muted_foreground)
             .map(|this| match command {
                 Some((command, more)) => this
-                    .child(code(command, cx).min_w_0().truncate())
+                    .child(one_line("command", command).font_family(theme.mono_font_family.clone()))
                     .children(more.map(|more| div().flex_none().child(more))),
                 None => this.child("Nenrin changed the repository without a command"),
             });

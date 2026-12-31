@@ -22,7 +22,7 @@ use nenrin_git::{Operation, Upstream, Worktree};
 
 use super::{
     dialogs,
-    elements::{caption, copy, icon_button, item_row, quiet_icon},
+    elements::{caption, copy, icon_button, item_row, one_line, one_line_caption, quiet_icon},
     selection::Selection,
 };
 use crate::{
@@ -582,7 +582,7 @@ impl Sidebar {
                 ..
             } => line(*depth)
                 .child(chevron(*is_open, cx))
-                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                .child(one_line("name", label.clone()).flex_1())
                 .when(!is_open, |this| {
                     this.child(caption(format::digits(*count), cx))
                 }),
@@ -592,18 +592,10 @@ impl Sidebar {
                     line(1)
                         .child(state_icon(IconName::FolderGit2, is_current, cx))
                         .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .when(is_current, |this| this.font_semibold())
-                                .child(worktree_name(worktree)),
+                            one_line("name", worktree_name(worktree))
+                                .when(is_current, |this| this.font_semibold()),
                         )
-                        .child(
-                            caption(worktree.head.label(), cx)
-                                .flex_1()
-                                .min_w_0()
-                                .truncate(),
-                        )
+                        .child(one_line_caption("head", worktree.head.label(), cx).flex_1())
                 }
                 None => div(),
             },
@@ -621,12 +613,9 @@ impl Sidebar {
                                 snapshot.status.head.branch() == Some(branch.name.as_str());
                             line.child(state_icon(IconName::GitBranch, is_current, cx))
                                 .child(
-                                    div()
+                                    one_line("name", label.clone())
                                         .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .when(is_current, |this| this.font_semibold())
-                                        .child(label.clone()),
+                                        .when(is_current, |this| this.font_semibold()),
                                 )
                                 .children(branch.upstream.as_ref().and_then(|upstream| {
                                     distance(upstream).map(|text| caption(text, cx))
@@ -636,10 +625,10 @@ impl Sidebar {
                     },
                     Section::Remotes => line
                         .child(quiet_icon(IconName::GitBranch, cx))
-                        .child(div().flex_1().min_w_0().truncate().child(label.clone())),
+                        .child(one_line("name", label.clone()).flex_1()),
                     Section::Tags | Section::Worktrees => line
                         .child(quiet_icon(IconName::Tag, cx))
-                        .child(div().flex_1().min_w_0().truncate().child(label.clone())),
+                        .child(one_line("name", label.clone()).flex_1()),
                 }
             }
         }

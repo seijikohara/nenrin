@@ -15,7 +15,10 @@ use gpui_kit::{
 
 use super::{
     Shell,
-    elements::{caption, empty_actions, explained, icon_button, quiet_icon, reading},
+    elements::{
+        caption, empty_actions, explained, icon_button, one_line, one_line_caption, quiet_icon,
+        reading,
+    },
     shell::GitState,
 };
 use crate::{
@@ -167,8 +170,8 @@ fn render_repository(index: usize, path: PathBuf, cx: &mut Context<Shell>) -> An
         .text_size(BODY)
         .hover(|this| this.bg(theme.muted))
         .child(quiet_icon(IconName::FolderGit2, cx))
-        .child(div().flex_none().max_w_64().truncate().child(name))
-        .child(caption(location, cx).flex_1().min_w_0().truncate())
+        .child(one_line("name", name).flex_none().max_w_64())
+        .child(one_line_caption("location", location, cx).flex_1())
         .child(
             div()
                 .invisible()

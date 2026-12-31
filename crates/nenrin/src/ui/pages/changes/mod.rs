@@ -24,16 +24,14 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Rems, Render,
     ScrollStrategy, Styled as _, Subscription, UniformListScrollHandle, Window,
     component::{
         input::{InputEvent, InputState},
         resizable::{h_resizable, resizable_panel},
         v_flex,
     },
-    div,
-    prelude::FluentBuilder as _,
-    px,
+    div, px, rems,
 };
 use nenrin_git::{
     DiffOptions, DiffTarget, Error, FileDiff, Operation, Outcome, PatchTarget, StepId,
@@ -60,6 +58,8 @@ use crate::{
 
 const LIST_WIDTH: f32 = 340.;
 const LIST_WIDTHS: (f32, f32) = (260., 520.);
+/// The smallest width for the content of a file. Its buttons need two lines then.
+const DETAIL_WIDTH: Rems = rems(20.);
 /// The previous file stays visible during this time, so a fast selection of
 /// files does not flicker.
 const READING_DELAY: Duration = Duration::from_millis(150);
@@ -641,6 +641,11 @@ impl ChangesPage {
             .min_h_0()
             .child(self.render_list(window, cx))
             .child(self.form.clone());
+        let detail = if self.conflict.is_some() {
+            px(CONFLICT_WIDTH)
+        } else {
+            DETAIL_WIDTH.to_pixels(window.rem_size())
+        };
         h_resizable("changes")
             .child(
                 resizable_panel()
@@ -650,9 +655,7 @@ impl ChangesPage {
             )
             .child(
                 resizable_panel()
-                    .when(self.conflict.is_some(), |this| {
-                        this.size_range(px(CONFLICT_WIDTH)..Pixels::MAX)
-                    })
+                    .size_range(detail..Pixels::MAX)
                     .child(self.render_detail(cx)),
             )
             .into_any_element()

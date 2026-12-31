@@ -35,7 +35,10 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::commits::commit_menu,
-        elements::{caption, code, copy, empty_actions, explained, item_row, list_item, reading},
+        elements::{
+            caption, code, copy, empty_actions, explained, item_row, list_item, one_line,
+            one_line_caption, reading,
+        },
         selection::Selection,
     },
 };
@@ -512,7 +515,7 @@ impl CommitList {
                             ))
                     }))
                     .child(div().flex_none().child("Uncommitted changes"))
-                    .child(caption(files, cx)),
+                    .child(one_line_caption("files", files, cx)),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 let page = Destination::Page(Page::Changes);
@@ -563,19 +566,12 @@ impl CommitList {
             .when(!labels.is_empty(), |this| {
                 this.child(labels::row(labels, limit))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(commit.subject.clone())),
-            )
+            .child(one_line("subject", SharedString::from(commit.subject.clone())).flex_1())
             .when(columns.author, |this| {
                 this.child(
-                    caption(author.clone(), cx)
+                    one_line_caption("author", author.clone(), cx)
                         .flex_none()
-                        .w(AUTHOR_WIDTH)
-                        .truncate(),
+                        .w(AUTHOR_WIDTH),
                 )
             })
             .when(columns.age, |this| {
