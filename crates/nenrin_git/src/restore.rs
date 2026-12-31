@@ -37,13 +37,21 @@ struct FilePlan {
     tree: Option<Oid>,
 }
 
+/// The parts of a change that remain to be done.
+pub(crate) struct Remaining<'a> {
+    position: Position,
+    renamed_branch: Option<&'a Rename>,
+    refs: BTreeMap<String, Transition<Option<Oid>>>,
+    index: BTreeMap<PathBuf, Vec<Entry>>,
+    files: FilePlan,
+}
+
 impl Repository {
-    /// Moves the changed parts of the repository from the state before to the
-    /// state after. The reflog contains `reason`.
+    /// Compares the repository with a change.
     ///
-    /// Returns [`Error::ChangedSince`] without a change of the repository if a
-    /// part has neither the value from before nor the value from after.
-    pub(crate) fn apply(&self, change: &Change, reason: &str) -> Result<(), Error> {
+    /// Returns [`Error::ChangedSince`] if a part has neither the value from before nor the
+    /// value from after.
+    pub(crate) fn check<'a>(&self, change: &'a Change) -> Result<Remaining<'a>, Error> {
         let mut later = BTreeSet::new();
         let position = Position::from(self.head()?);
         if let Some(head) = &change.head
@@ -55,7 +63,8 @@ impl Repository {
                 None => "The current commit".to_owned(),
             });
         }
-        let renames = self.check_rename(change.renamed_branch.as_ref(), &position, &mut later)?;
+        let renamed_branch =
+            self.check_rename(change.renamed_branch.as_ref(), &position, &mut later)?;
         let refs = self.check_refs(&change.refs, &mut later)?;
         let index = self.check_index(change.index.as_ref(), &mut later)?;
         let files = self.check_files(change.files.as_ref(), &mut later)?;
@@ -66,6 +75,27 @@ impl Repository {
             )));
         }
         self.check_objects(change, &index)?;
+        Ok(Remaining {
+            position,
+            renamed_branch,
+            refs,
+            index,
+            files,
+        })
+    }
+
+    /// Moves the changed parts of the repository from the state before to the
+    /// state after. The reflog contains `reason`.
+    ///
+    /// Returns the errors of [`Self::check`] without a change of the repository.
+    pub(crate) fn apply(&self, change: &Change, reason: &str) -> Result<(), Error> {
+        let Remaining {
+            position,
+            renamed_branch,
+            refs,
+            index,
+            files,
+        } = self.check(change)?;
 
         // The branches move last. Until then, the current commit still contains the
         // result of the operation, and the objects in the journal contain the
@@ -87,7 +117,7 @@ impl Repository {
         if let Some(stashes) = &change.stashes {
             self.write_stashes(stashes)?;
         }
-        if let Some(rename) = renames {
+        if let Some(rename) = renamed_branch {
             let names = [&rename.names.before, &rename.names.after];
             self.call(["branch", "--move"])
                 .args(names)

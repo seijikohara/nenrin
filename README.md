@@ -152,7 +152,7 @@ These times come from the same repository. The test program contains no window:
 - **Operations without undo:** Nenrin cannot undo a push, a change of a remote or a worktree, or the steps **Continue**, **Skip**, and **Abort**. The [guide](docs/guide.md#what-nenrin-can-undo) contains the complete list.
 - **Content without undo:** An undo does not restore the content of submodules, the reflog, or the extended attributes of files.
 - **Merges with conflicts:** An undo cannot restore what you discard or reset during an interrupted merge or rebase. Nenrin asks first. Merges and rebases from other apps have no undo.
-- **Forced quit:** If the app stops during an operation, you cannot undo this operation.
+- **Forced quit:** Nenrin can restore the state before an operation that the app did not finish. The restore can also replace changes that you make to the same files before Nenrin starts again.
 - **Ignored files:** Git can move a new file into a folder that the other branch renamed. If an ignored file is already there, Git replaces it. An undo does not restore this ignored file.
 - **Conflicts:** Nenrin shows the versions of each conflict, and you select from them. To write another text, open the file in an editor.
 - **Finished worktrees:** Nenrin cannot tell a new branch from a branch that a fast-forward merged. The command for all finished worktrees skips both.

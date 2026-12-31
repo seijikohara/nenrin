@@ -8,7 +8,7 @@ use crate::{
     Error, Oid, Repository,
     snapshot::{
         FileFootprint, Footprint, IndexState, Position, Setting, Snapshot, StashFootprint,
-        StashRecord, TemporaryIndex,
+        StashRecord, TemporaryIndex, branch_ref,
     },
 };
 
@@ -65,6 +65,24 @@ pub(crate) struct Rename {
     pub names: Transition<String>,
     /// The latest commit. A branch in a new repository has none.
     pub tip: Option<Oid>,
+}
+
+impl Rename {
+    /// Returns `None` if the branch does not have the second name afterwards.
+    pub fn between(
+        before: &Snapshot,
+        after: &Snapshot,
+        (from, to): &(String, String),
+    ) -> Option<Self> {
+        let is_renamed = before.has_branch(from) && !after.has_branch(from) && after.has_branch(to);
+        is_renamed.then(|| Self {
+            names: Transition {
+                before: from.clone(),
+                after: to.clone(),
+            },
+            tip: after.refs.get(&branch_ref(to)).copied(),
+        })
+    }
 }
 
 impl Change {

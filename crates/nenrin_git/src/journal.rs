@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeSet,
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::{self, Write as _},
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -15,6 +15,7 @@ use crate::{
     Error, Oid, Repository,
     change::Change,
     interruption::{Interruption, InterruptionKind, read_if_exists},
+    recovery::Running,
     snapshot::{Footprint, Snapshot},
 };
 
@@ -33,6 +34,10 @@ pub(crate) struct Journal {
     pub entries: Vec<Record>,
     /// The operation that Git interrupted.
     pub pending: Option<Pending>,
+    /// The operation that runs. It stays in the file if the app ends before the
+    /// operation does. Earlier versions of the app do not know the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<Running>,
 }
 
 /// A complete operation.
@@ -86,6 +91,7 @@ impl Default for Journal {
             next_id: 1,
             entries: Vec::new(),
             pending: None,
+            running: None,
         }
     }
 }
@@ -129,6 +135,16 @@ impl Repository {
         let file = File::create(self.data_folder()?.join("lock"))?;
         file.lock()?;
         Ok(file)
+    }
+
+    /// Returns `None` if another thread changes this working tree.
+    pub(crate) fn try_lock_journal(&self) -> Result<Option<File>, Error> {
+        let file = File::create(self.data_folder()?.join("lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     /// Reads the operations. A damaged file counts as empty, because it must not

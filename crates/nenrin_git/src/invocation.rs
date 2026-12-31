@@ -5,7 +5,10 @@
 
 use std::{ffi::OsString, os::unix::ffi::OsStrExt as _, path::PathBuf};
 
-use crate::{Control, Error, Repository, git::display_command};
+use crate::{
+    Control, Error, Repository,
+    git::{Call, display_command},
+};
 
 /// The number of paths in the text of a command. More paths are not readable, and
 /// they would fill the list of operations.
@@ -98,6 +101,11 @@ impl Invocation {
 
     /// Runs Git, and returns everything that it printed.
     pub fn run(&self, repository: &Repository, control: &Control) -> Result<String, Error> {
+        self.call(repository).run(control)
+    }
+
+    /// Prepares the run in a repository.
+    pub fn call<'a>(&self, repository: &'a Repository) -> Call<'a> {
         let mut call = repository.call(&self.arguments);
         if self.paths.is_empty() {
             call = call.input(self.input.clone());
@@ -111,7 +119,7 @@ impl Invocation {
         for (name, value) in &self.environment {
             call = call.env(name, value);
         }
-        call.run(control)
+        call
     }
 }
 

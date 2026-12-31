@@ -33,6 +33,7 @@ use crate::{
     model::{Report, RepositoryEvent, RepositoryModel, Request},
     theme::{BODY, CAPTION},
     ui::{
+        dialogs,
         elements::{Placeholder, badge, banner, caption, code, copy, header, icon_button, reading},
         notices,
         selection::Selection,
@@ -61,6 +62,9 @@ enum Step {
     Redo,
     /// Reverses a number of operations. The last one is the operation of the row.
     UndoUntil(usize),
+    /// Asks whether to return to the state before an operation that ended together with
+    /// the app.
+    Restore,
 }
 
 /// Several undos after each other.
@@ -101,10 +105,14 @@ fn step(entries: &[JournalEntry], index: usize) -> Option<Step> {
     }
     let first = entries.iter().position(|entry| !entry.is_undone)?;
     let newer = &entries[first..index];
-    if newer.iter().any(|entry| entry.obstacle.is_some()) {
+    if newer
+        .iter()
+        .any(|entry| entry.obstacle.is_some() || entry.is_unfinished)
+    {
         return None;
     }
     Some(match newer.len() {
+        0 if entry.is_unfinished => Step::Restore,
         0 => Step::Undo,
         count => Step::UndoUntil(count + 1),
     })
@@ -120,12 +128,13 @@ impl Step {
             Self::Undo => "Undo",
             Self::Redo => "Redo",
             Self::UndoUntil(_) => "Undo until here",
+            Self::Restore => "Restore…",
         }
     }
 
     const fn icon(self) -> IconName {
         match self {
-            Self::Undo | Self::UndoUntil(_) => IconName::Undo2,
+            Self::Undo | Self::UndoUntil(_) | Self::Restore => IconName::Undo2,
             Self::Redo => IconName::Redo2,
         }
     }
@@ -137,6 +146,7 @@ impl Step {
             Self::UndoUntil(count) => {
                 format!("Reverse this operation and the {} newer ones", count - 1)
             }
+            Self::Restore => "Return to the state before this operation".to_owned(),
         }
     }
 }
@@ -208,7 +218,7 @@ impl UndoPage {
     }
 
     /// Does what the button of a row says.
-    fn perform(&mut self, id: u64, cx: &mut Context<Self>) {
+    fn perform(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.entries.iter().position(|entry| entry.id == id);
         let step = index.and_then(|index| step(&self.entries, index));
         // The list changes after every step, so a second click has to wait.
@@ -227,6 +237,12 @@ impl UndoPage {
                 let first = ids[0];
                 self.series = Some(Series { ids, done: 0 });
                 first
+            }
+            Some(Step::Restore) => {
+                if let Some(entry) = index.and_then(|index| self.entries.get(index)) {
+                    dialogs::recovery::restore(entry, &self.model, window, cx);
+                }
+                return;
             }
             None => return,
         };
@@ -384,7 +400,11 @@ impl UndoPage {
             }
         });
         let time = entry.performed_at;
-        let state = entry.is_undone.then(|| "undone".to_owned());
+        let state = match entry {
+            entry if entry.is_undone => Some("undone".to_owned()),
+            entry if entry.is_unfinished => Some("unfinished".to_owned()),
+            _ => None,
+        };
         let label: Vec<String> = [entry.title.clone(), format::age(time, format::now())]
             .into_iter()
             .chain(state)
@@ -413,6 +433,9 @@ impl UndoPage {
             )
             .when(entry.is_undone, |this| {
                 this.child(badge("Undone", theme.muted_foreground))
+            })
+            .when(entry.is_unfinished, |this| {
+                this.child(badge("Unfinished", theme.warning))
             })
             .child(
                 caption(format::age(time, format::now()), cx)
@@ -481,9 +504,11 @@ impl UndoPage {
                         Some(step) => {
                             let page = page.clone();
                             menu.item(PopupMenuItem::new(step.label()).icon(step.icon()).on_click(
-                                move |_, _, cx| {
+                                move |_, window, cx| {
                                     // The window can show another repository.
-                                    let _ = page.update(cx, |page, cx| page.perform(id, cx));
+                                    let _ = page.update(cx, |page, cx| {
+                                        page.perform(id, window, cx);
+                                    });
                                 },
                             ))
                         }
@@ -528,7 +553,7 @@ impl UndoPage {
                 .tooltip(step.explanation())
                 .tab_stop(false)
                 .disabled(is_busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.perform(id, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.perform(id, window, cx)))
         });
         h_flex()
             .id("commands")
@@ -567,9 +592,9 @@ impl UndoPage {
             .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
                 this.move_selection(isize::MAX, cx);
             }))
-            .on_action(cx.listener(|this, _: &Confirm, _, cx| {
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
                 if let Some(&id) = this.selection.cursor() {
-                    this.perform(id, cx);
+                    this.perform(id, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CopyRow, window, cx| {

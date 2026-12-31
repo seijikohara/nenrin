@@ -43,6 +43,7 @@ fn entry(id: u64, is_undone: bool, obstacle: Option<&str>) -> JournalEntry {
         commands: Vec::new(),
         performed_at: 0,
         is_undone,
+        is_unfinished: false,
         obstacle: obstacle.map(str::to_owned),
     }
 }
@@ -84,6 +85,45 @@ fn an_obstacle_blocks_the_older_operations() {
     ];
     assert_eq!(steps(&entries), [None, Some(Step::Undo), None, None]);
     assert_eq!(steps(&[]), []);
+}
+
+#[test]
+fn an_unfinished_operation_needs_a_question_first() {
+    let unfinished = |obstacle| JournalEntry {
+        is_unfinished: true,
+        ..entry(2, false, obstacle)
+    };
+    let older = entry(1, false, None);
+    let restore = [Some(Step::Restore), None];
+    assert_eq!(steps(&[unfinished(None), older.clone()]), restore);
+    assert_eq!(
+        steps(&[unfinished(Some("Git still runs")), older]),
+        [None, None]
+    );
+}
+
+#[gpui_kit::test]
+fn an_unfinished_operation_has_its_own_command(cx: &mut TestAppContext) {
+    let test = operations();
+    test.git(&["switch", "--quiet", "--create", "other"]);
+    test.commit_file("a.txt", "two\n", "Change the file");
+    test.git(&["switch", "--quiet", "main"]);
+    test.perform_unrecorded(&Operation::SwitchBranch {
+        name: "other".to_owned(),
+    });
+    let mut window = TestWindow::open(&test, Page::Undo, cx);
+    assert_eq!(
+        window.rows("operation")[0],
+        "Switch to other, now, unfinished"
+    );
+    window.click_in("operation", 0, "step");
+    assert_eq!(test.read("a.txt").as_deref(), Some("two\n"));
+    window.press("escape");
+    window.press("enter");
+    assert_eq!(test.read("a.txt").as_deref(), Some("two\n"));
+    window.press("enter");
+    assert_eq!(test.read("a.txt").as_deref(), Some("one\n"));
+    assert_eq!(window.rows("operation")[0], "Switch to other, now, undone");
 }
 
 #[gpui_kit::test]

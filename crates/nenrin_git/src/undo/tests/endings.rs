@@ -26,7 +26,7 @@ const HOOKS: [&str; 11] = [
 ];
 /// The distance between two points that the tests check. The value 1 checks all
 /// points, but it takes minutes.
-const DISTANCE: usize = 5;
+pub(super) const DISTANCE: usize = 5;
 /// The files that the filter reads. The other files change before, between, and
 /// after them.
 const FILTERED_FILES: &str = "run.sh filter=point\nshared.txt filter=point\n";
@@ -44,21 +44,23 @@ const CHANGES: [(&str, &str); 3] = [
 
 /// How an operation ends at a point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ending {
+pub(super) enum Ending {
     /// The user stops it.
     Stop,
     /// The hook or the filter reports an error.
     Failure,
+    /// The hook or the filter waits for [`Points::go_on`].
+    Wait,
 }
 
 /// A repository in which hooks and a filter count their calls.
-struct Points {
-    test: TestRepository,
+pub(super) struct Points {
+    pub test: TestRepository,
     folder: PathBuf,
 }
 
 impl Points {
-    fn new(test: TestRepository) -> Self {
+    pub fn new(test: TestRepository) -> Self {
         let folder = test.beside("points");
         fs::create_dir_all(&folder).unwrap();
         let this = Self { test, folder };
@@ -85,6 +87,8 @@ impl Points {
         for hook in HOOKS {
             this.write_script(&hooks.join(hook), &script);
         }
+        let wait = "until test -e \"${0%/*}/go\"; do sleep 0.02; done\n";
+        fs::write(this.folder.join("wait"), wait).unwrap();
         let filter = this.folder.join("filter");
         this.write_script(&filter, &format!("{script}exec cat\n"));
         let git = |arguments: &[&str]| this.test.git(arguments);
@@ -104,20 +108,26 @@ impl Points {
     }
 
     /// Selects the call that ends the next operation. The first one is 1.
-    fn select(&self, number: usize, ending: Ending) {
+    pub fn select(&self, number: usize, ending: Ending) {
         let ending = match ending {
-            Ending::Stop => STOP,
-            Ending::Failure => FAILURE,
+            Ending::Stop => STOP.to_owned(),
+            Ending::Failure => FAILURE.to_owned(),
+            Ending::Wait => format!("sh {}/wait", self.folder.display()),
         };
         fs::write(self.folder.join("ending"), ending).unwrap();
         fs::write(self.folder.join("number"), number.to_string()).unwrap();
-        for name in ["calls", "reached"] {
+        for name in ["calls", "reached", "go"] {
             let _ = fs::remove_file(self.folder.join(name));
         }
     }
 
-    fn is_reached(&self) -> bool {
+    pub fn is_reached(&self) -> bool {
         self.folder.join("reached").exists()
+    }
+
+    /// Ends [`Ending::Wait`].
+    pub fn go_on(&self) {
+        fs::write(self.folder.join("go"), "").unwrap();
     }
 
     /// Performs an operation, and stops it at the selected call.
@@ -209,7 +219,7 @@ impl Points {
     }
 
     /// Checks that the working tree or a stash contains each uncommitted change.
-    fn check_changes(&self, context: &str) {
+    pub fn check_changes(&self, context: &str) {
         let repository = self.test.repository();
         let stashes = repository.stashes().unwrap();
         for (path, content) in CHANGES {
@@ -228,7 +238,7 @@ impl Points {
 
 /// Returns the repository of [`two_branches`] with one more commit on each branch,
 /// and with uncommitted changes in other files.
-fn changed_branches() -> TestRepository {
+pub(super) fn changed_branches() -> TestRepository {
     let test = two_branches();
     test.commit_file("second.txt", "main\n", "Continue on main");
     test.git(&["switch", "feature"]);
@@ -240,7 +250,7 @@ fn changed_branches() -> TestRepository {
     test
 }
 
-fn commits(test: &TestRepository, range: &str) -> Vec<Oid> {
+pub(super) fn commits(test: &TestRepository, range: &str) -> Vec<Oid> {
     let ids = test.git(&["rev-list", "--reverse", range]);
     ids.lines().map(|id| id.parse().unwrap()).collect()
 }

@@ -11,9 +11,9 @@ use gpui_kit::{
     },
     div, px,
 };
-use nenrin_git::{Error, Operation, Outcome};
+use nenrin_git::{Error, JournalEntry, Operation, Outcome};
 
-use super::elements::copy;
+use super::{dialogs, elements::copy};
 use crate::model::{Destination, Page, Report, RepositoryModel, Request};
 
 /// The time that a message with the button Undo stays visible.
@@ -134,6 +134,34 @@ pub fn inform(
     cx: &mut App,
 ) {
     push(notice(NotificationType::Info, title, message), window, cx);
+}
+
+/// Informs the user about an operation that ended together with the app. The button opens
+/// a question, because the way back can also replace later changes.
+pub fn offer_recovery(
+    entry: &JournalEntry,
+    model: &Entity<RepositoryModel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let notice = notice(
+        NotificationType::Warning,
+        format!("Nenrin stopped during “{}”", entry.title),
+        "You can return to the state before the operation.",
+    );
+    let (entry, model) = (entry.clone(), model.clone());
+    let notice = notice.id::<UndoNotice>().action(move |_, _, cx| {
+        let (entry, model) = (entry.clone(), model.clone());
+        Button::new("restore")
+            .outline()
+            .small()
+            .label("Restore…")
+            .on_click(cx.listener(move |notice, _, window, cx| {
+                notice.dismiss(window, cx);
+                dialogs::recovery::restore(&entry, &model, window, cx);
+            }))
+    });
+    push(notice.autohide(false), window, cx);
 }
 
 /// Removes the message with the button Undo before the window shows another repository.

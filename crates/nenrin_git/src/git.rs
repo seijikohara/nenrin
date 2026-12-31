@@ -3,7 +3,7 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fmt,
+    fmt, fs,
     io::{self, Read, Write as _},
     ops::ControlFlow,
     os::unix::{ffi::OsStrExt as _, process::CommandExt as _},
@@ -188,6 +188,7 @@ impl Git {
             input: Vec::new(),
             environment: Vec::new(),
             settings: Vec::new(),
+            process_file: None,
             output_timeout: OUTPUT_TIMEOUT,
         }
     }
@@ -254,6 +255,8 @@ pub(crate) struct Call<'a> {
     environment: Vec<(&'static str, OsString)>,
     /// More settings in addition to [`FIXED_SETTINGS`].
     settings: Vec<&'static str>,
+    /// The file that receives the number of the process.
+    process_file: Option<PathBuf>,
     /// See [`OUTPUT_TIMEOUT`].
     output_timeout: Duration,
 }
@@ -276,6 +279,13 @@ impl Call<'_> {
 
     pub fn env(mut self, name: &'static str, value: impl Into<OsString>) -> Self {
         self.environment.push((name, value.into()));
+        self
+    }
+
+    /// Writes the number of the process to a file. The process can run longer than the
+    /// app.
+    pub fn process_file(mut self, file: PathBuf) -> Self {
+        self.process_file = Some(file);
         self
     }
 
@@ -496,6 +506,11 @@ impl Call<'_> {
             )
             .envs(self.environment);
         let mut child = command.spawn()?;
+        if let Some(file) = &self.process_file
+            && let Err(error) = fs::write(file, child.id().to_string())
+        {
+            log::warn!("Cannot write {}: {error}", file.display());
+        }
         if let Some(mut input) = child.stdin.take() {
             // Git can print its output before it has read all of its input.
             thread::spawn(move || {
@@ -789,7 +804,7 @@ pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt as _, sync::Mutex};
+    use std::{os::unix::fs::PermissionsExt as _, sync::Mutex};
 
     use super::*;
 

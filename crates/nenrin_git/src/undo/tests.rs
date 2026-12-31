@@ -15,7 +15,9 @@ use crate::{
     testing::{TestRepository, abort, proceed, redo, resolution, skip, undo},
 };
 
+mod crashes;
 mod endings;
+mod recovery;
 
 /// Describes everything that an undo must restore: the position, the branches, the
 /// tags, their settings, the stashes, the index, and all files on the disk.

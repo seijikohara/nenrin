@@ -235,11 +235,20 @@ impl Repository {
 
     /// Returns whether an abort returns to the commit before the operation. Git
     /// refuses to move the branch if the current commit is not the last one that
-    /// Git itself recorded.
-    pub(crate) fn is_reversible(&self, interruption: &Interruption) -> Result<bool, Error> {
-        let expected = self.step_text("sequencer/abort-safety")?;
-        let current = interruption.head.map(|id| id.to_string());
-        Ok(expected.is_none_or(|expected| Some(expected) == current))
+    /// Git itself recorded. For a single commit, Git records nothing, and it never
+    /// moves the branch. `start` is the commit before the operation.
+    pub(crate) fn is_reversible(
+        &self,
+        interruption: &Interruption,
+        start: Option<Oid>,
+    ) -> Result<bool, Error> {
+        if interruption.kind == InterruptionKind::Rebase {
+            return Ok(true);
+        }
+        Ok(match self.step_text("sequencer/abort-safety")? {
+            Some(expected) => Some(expected) == interruption.head.map(|id| id.to_string()),
+            None => interruption.head == start,
+        })
     }
 
     /// Reads a file with the progress of an operation.

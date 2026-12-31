@@ -29,6 +29,7 @@ mod perform;
 mod plan;
 mod raw_diff;
 mod rebase;
+mod recovery;
 mod refs;
 mod repository;
 mod restore;

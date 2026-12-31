@@ -94,6 +94,8 @@ struct Open {
     worktrees: Entity<WorktreesPage>,
     stashes: Entity<StashesPage>,
     undo: Entity<UndoPage>,
+    /// The operation that ended together with the app, if the user knows about it.
+    known_recovery: Option<u64>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -300,6 +302,7 @@ impl Shell {
             worktrees: cx.new(|cx| WorktreesPage::new(model.clone(), window, cx)),
             stashes: cx.new(|cx| StashesPage::new(model.clone(), window, cx)),
             undo: cx.new(|cx| UndoPage::new(model.clone(), window, cx)),
+            known_recovery: None,
             model,
             _subscriptions: subscriptions,
         });
@@ -454,12 +457,30 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            RepositoryEvent::Refreshed => cx.notify(),
+            RepositoryEvent::Refreshed => {
+                self.offer_recovery(window, cx);
+                cx.notify();
+            }
             RepositoryEvent::Performed(report) => {
                 self.announce(report, model, window, cx);
                 self.continue_closing(report, window, cx);
             }
             RepositoryEvent::Show(destination) => self.show(destination, window, cx),
+        }
+    }
+
+    /// Informs the user once about an operation that ended together with the app.
+    fn offer_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let snapshot = open.model.read(cx).snapshot();
+        let entry = snapshot.and_then(|snapshot| snapshot.undoable());
+        if let Some(entry) = entry.filter(|entry| entry.is_unfinished).cloned()
+            && open.known_recovery.replace(entry.id) != Some(entry.id)
+        {
+            let model = open.model.clone();
+            notices::offer_recovery(&entry, &model, window, cx);
         }
     }
 
@@ -635,6 +656,15 @@ impl Shell {
 
     /// Reverses the newest operation in the window.
     fn undo(&mut self, _: &UndoOperation, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model().cloned();
+        let snapshot = model.as_ref().and_then(|model| model.read(cx).snapshot());
+        let entry = snapshot.and_then(|snapshot| snapshot.newest());
+        if let Some(entry) = entry.filter(|entry| entry.is_unfinished).cloned()
+            && let Some(model) = model
+        {
+            dialogs::recovery::restore(&entry, &model, window, cx);
+            return;
+        }
         self.step("Undo", Snapshot::newest, RepositoryModel::undo, window, cx);
     }
 

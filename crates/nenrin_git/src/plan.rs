@@ -38,6 +38,9 @@ pub(crate) struct Plan {
     /// The files that the operation can write. A run that ends early can leave
     /// files that the index does not contain yet.
     pub written: BTreeSet<PathBuf>,
+    /// The commits with the content that the operation writes. The commits that Git
+    /// applies and the stashes also belong to them.
+    pub sources: Vec<Oid>,
 }
 
 impl Plan {
@@ -54,6 +57,7 @@ impl Plan {
             footprint: None,
             untracked: Vec::new(),
             written: BTreeSet::new(),
+            sources: Vec::new(),
         }
     }
 
@@ -81,6 +85,11 @@ impl Plan {
         if let Some(footprint) = &mut self.footprint {
             footprint.stashes = StashFootprint::Any;
         }
+        self
+    }
+
+    fn with_sources(mut self, sources: impl IntoIterator<Item = Oid>) -> Self {
+        self.sources.extend(sources);
         self
     }
 
@@ -114,7 +123,13 @@ impl Repository {
         let known = operation.invocations().unwrap_or_default();
         let checkout = |targets: &[&str], commits: &[Oid]| {
             let files = self.written_files(targets, commits)?;
-            Ok::<_, Error>(Plan::recorded(known.clone(), FileFootprint::Checkout).with_files(files))
+            let plan = Plan::recorded(known.clone(), FileFootprint::Checkout);
+            let sources = self.existing_commits(targets)?;
+            Ok::<_, Error>(
+                plan.with_files(files)
+                    .with_sources(sources)
+                    .with_sources(commits.iter().copied()),
+            )
         };
         Ok(match operation {
             Operation::Discard { paths, .. } => self.plan_discard(paths)?,
@@ -137,6 +152,7 @@ impl Repository {
                     checkout(&[start], &[])?
                 } else {
                     Plan::recorded(known, FileFootprint::None)
+                        .with_sources(self.existing_commits(&[start])?)
                 };
                 plan.with_refs([branch_ref(name)])
             }
@@ -180,7 +196,8 @@ impl Repository {
                 mode: ResetMode::Hard,
                 ..
             } => checkout(&[target], &[])?,
-            Operation::Reset { .. } => Plan::recorded(known, FileFootprint::Index),
+            Operation::Reset { target, .. } => Plan::recorded(known, FileFootprint::Index)
+                .with_sources(self.existing_commits(&[target])?),
             Operation::Pull { mode, .. } => {
                 if *mode == PullMode::Rebase {
                     let commits = self.commits_in_rebase(UPSTREAM)?;
@@ -192,7 +209,9 @@ impl Repository {
             Operation::SaveStash {
                 includes_untracked, ..
             } => {
-                let mut plan = checkout(&[], &[])?.with_stashes();
+                let mut plan = checkout(&[], &[])?
+                    .with_stashes()
+                    .with_sources(self.existing_commits(&["HEAD"])?);
                 if *includes_untracked {
                     plan.untracked.extend(parse_paths(&self.untracked_files()?));
                 }
@@ -202,7 +221,8 @@ impl Repository {
                 let name = self.name_of_stash(*id)?;
                 let mut files = self.written_files(&[&name], &[])?;
                 // The third parent contains the untracked files. It is optional.
-                let stored = self.paths_if_exists(&format!("{name}^3"))?;
+                let third = format!("{name}^3");
+                let stored = self.paths_if_exists(&third)?;
                 files.untracked.extend(stored.iter().cloned());
                 files.paths.extend(stored);
                 let verb = if *drops { "pop" } else { "apply" };
@@ -210,10 +230,13 @@ impl Repository {
                 Plan::recorded(vec![run], FileFootprint::All)
                     .with_stashes()
                     .with_files(files)
+                    .with_sources([vec![*id], self.existing_commits(&[&third])?].concat())
             }
             Operation::DropStash { id } => {
                 let run = Invocation::new(["stash", "drop", &self.name_of_stash(*id)?]);
-                Plan::recorded(vec![run], FileFootprint::None).with_stashes()
+                Plan::recorded(vec![run], FileFootprint::None)
+                    .with_stashes()
+                    .with_sources([*id])
             }
             Operation::CreateTag { name, .. } | Operation::DeleteTag { name } => {
                 Plan::recorded(known, FileFootprint::None).with_refs([tag_ref(name)])
@@ -289,6 +312,16 @@ impl Repository {
             Err(Error::Command { .. }) => Ok(BTreeSet::new()),
             result => result,
         }
+    }
+
+    /// Finds commits by their names. Git explains an unknown name when the operation runs.
+    fn existing_commits(&self, names: &[&str]) -> Result<Vec<Oid>, Error> {
+        let commits = names
+            .iter()
+            .map(|name| self.resolve(&format!("{name}^{{commit}}")));
+        commits
+            .filter(|commit| !matches!(commit, Err(Error::Command { .. })))
+            .collect()
     }
 
     /// Lists the untracked files that Git does not ignore. A repository in a
@@ -476,7 +509,8 @@ impl Repository {
         let invocations = vec![Invocation::new(arguments)];
         Ok(Plan::recorded(invocations, FileFootprint::Checkout)
             .with_refs([branch_ref(&branch)])
-            .with_files(files))
+            .with_files(files)
+            .with_sources(self.existing_commits(&[&target])?))
     }
 
     /// Returns whether a branch, a tag, or a stash with the given full name exists.

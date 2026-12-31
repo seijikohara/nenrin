@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::{
     Error, Head, Oid, Repository,
     interruption::InterruptionKind,
-    journal::{Attempt, Pending, Record, now},
+    journal::{Attempt, Journal, Pending, Record, now},
     restore::OBJECTS_ARE_MISSING,
     seen::Difference,
 };
@@ -26,6 +26,9 @@ pub struct JournalEntry {
     pub performed_at: i64,
     /// Whether [`Repository::undo`] reversed the operation.
     pub is_undone: bool,
+    /// Whether the app ended before the operation did. An undo then restores the state
+    /// before the operation, but the result can also contain later changes of files.
+    pub is_unfinished: bool,
     /// Why the operation cannot be undone. `None` means that an undo is possible.
     pub obstacle: Option<String>,
 }
@@ -38,6 +41,7 @@ impl JournalEntry {
             commands: record.commands.clone(),
             performed_at: record.performed_at,
             is_undone: record.is_undone,
+            is_unfinished: false,
             obstacle,
         }
     }
@@ -50,6 +54,7 @@ impl JournalEntry {
             commands: attempt.commands.clone(),
             performed_at: attempt.started_at,
             is_undone: false,
+            is_unfinished: false,
             obstacle,
         }
     }
@@ -77,19 +82,27 @@ impl Repository {
     /// An operation that waits for the user is also in the list. It disappears if
     /// the user aborts it.
     ///
+    /// The first call after the end of the app also finds the operation that ended
+    /// together with it.
+    ///
     /// # Errors
     ///
     /// Returns an error if the list is not readable.
     pub fn journal(&self) -> Result<Vec<JournalEntry>, Error> {
-        let journal = self.read_journal()?;
+        let (journal, problem) = self.current_journal()?;
         let interruption = self.interruption()?;
+        let running = journal.running.as_ref();
+        let unfinished = running
+            .map(|running| self.unfinished_entry(running, problem, interruption.as_ref()))
+            .transpose()?;
         let waits = interruption
             .as_ref()
             .map(|interruption| waiting_for(interruption.kind));
         let pending = journal.pending.filter(|pending| {
-            interruption
-                .as_ref()
-                .is_some_and(|interruption| pending.matches(interruption))
+            unfinished.is_none()
+                && interruption
+                    .as_ref()
+                    .is_some_and(|interruption| pending.matches(interruption))
         });
         let objects = journal
             .entries
@@ -98,12 +111,19 @@ impl Repository {
             .collect();
         let missing = self.missing_objects(&objects)?;
         let complete = journal.entries.iter().rev().map(|record| {
-            let obstacle = waits.clone().or_else(|| obstacle(record, &missing));
+            let objects = record.change.objects();
+            let obstacle = waits
+                .clone()
+                .or_else(|| obstacle(record.performed_at, &objects, &missing));
             JournalEntry::new(record, obstacle)
         });
         let waiting =
             pending.map(|Pending { attempt, .. }| JournalEntry::waiting(&attempt, waits.clone()));
-        Ok(waiting.into_iter().chain(complete).collect())
+        Ok(unfinished
+            .into_iter()
+            .chain(waiting)
+            .chain(complete)
+            .collect())
     }
 
     /// Reverses the operation `id`. It must be the newest operation that is not
@@ -137,7 +157,28 @@ impl Repository {
 
     fn step(&self, direction: Direction, id: u64, head: &Head) -> Result<JournalStep, Error> {
         let _lock = self.lock_journal()?;
-        let mut journal = self.read_journal()?;
+        let journal = self.read_journal()?;
+        self.step_in(journal, direction, id, head)
+    }
+
+    /// Reverses the newest operation in `journal`. The caller holds the lock.
+    pub(crate) fn undo_in(
+        &self,
+        journal: Journal,
+        id: u64,
+        head: &Head,
+    ) -> Result<JournalStep, Error> {
+        self.step_in(journal, Direction::Undo, id, head)
+    }
+
+    fn step_in(
+        &self,
+        mut journal: Journal,
+        direction: Direction,
+        id: u64,
+        head: &Head,
+    ) -> Result<JournalStep, Error> {
+        self.prepare_recovery(&mut journal, id, head)?;
         if let Some(interruption) = self.interruption()? {
             return Err(Error::NotPossible(waiting_for(interruption.kind)));
         }
@@ -155,14 +196,11 @@ impl Repository {
                 Direction::Undo => "the newest operation",
                 Direction::Redo => "the next operation to repeat",
             };
-            let difference = Difference {
-                explanation: format!("“{}” is {role} now", record.title),
-                subject: "the list of operations",
-            };
-            return Err(difference.into_error());
+            return Err(other_operation(&record.title, role));
         }
-        let missing = self.missing_objects(&record.change.objects())?;
-        if let Some(obstacle) = obstacle(record, &missing) {
+        let objects = record.change.objects();
+        let missing = self.missing_objects(&objects)?;
+        if let Some(obstacle) = obstacle(record.performed_at, &objects, &missing) {
             return Err(Error::NotPossible(obstacle));
         }
         let (change, reason) = match direction {
@@ -191,12 +229,26 @@ pub(crate) fn waiting_for(kind: InterruptionKind) -> String {
     )
 }
 
-/// Explains why the previous state is not available any more.
-fn obstacle(record: &Record, missing: &BTreeSet<Oid>) -> Option<String> {
-    if now() - record.performed_at > OBJECT_LIFETIME {
+/// Explains that the list of operations changed after the user saw it.
+pub(crate) fn other_operation(title: &str, role: &str) -> Error {
+    let difference = Difference {
+        explanation: format!("“{title}” is {role} now"),
+        subject: "the list of operations",
+    };
+    difference.into_error()
+}
+
+/// Explains why the previous state is not available any more. `objects` contain the state
+/// before the operation and the state after it.
+pub(crate) fn obstacle(
+    performed_at: i64,
+    objects: &BTreeSet<Oid>,
+    missing: &BTreeSet<Oid>,
+) -> Option<String> {
+    if now() - performed_at > OBJECT_LIFETIME {
         return Some("The operation is more than 14 days old".to_owned());
     }
-    (!record.change.objects().is_disjoint(missing)).then(|| OBJECTS_ARE_MISSING.to_owned())
+    (!objects.is_disjoint(missing)).then(|| OBJECTS_ARE_MISSING.to_owned())
 }
 
 #[cfg(test)]

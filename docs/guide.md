@@ -31,7 +31,7 @@ If an operation still runs, Nenrin stops the transfers, waits for the end of the
 This applies to every way to quit. A logout of macOS stops too, so log out again afterwards.
 If an operation fails in the meantime, the window stays open and shows the reason.
 
-If you quit again, the app does not wait. You then cannot undo the running operation.
+If you quit again, the app does not wait. At the next start, you can [restore the state before the operation](#restore-the-state-after-a-forced-quit).
 
 If Nenrin cannot save the message of the next commit, it does not quit, and shows the reason.
 Copy the message, or quit again to discard it.
@@ -93,6 +93,7 @@ Each row has one of these buttons:
 | **Undo** | Reverses the newest operation |
 | **Undo until here** | Reverses this operation and all newer ones. The command stops if another operation starts in the meantime. |
 | **Redo** | Repeats the operation that you undid last |
+| **Restore…** | Returns to the state before an operation that [the app did not finish](#restore-the-state-after-a-forced-quit) |
 
 If you start a new operation, you cannot repeat the undone ones any more.
 
@@ -144,7 +145,21 @@ An undo does not restore these parts:
 - Changes that you discard or reset during an interrupted merge, rebase, cherry-pick, or revert. Nenrin asks first.
 - Changes that you save in an editor while Nenrin still changes the same file
 
-If you force the app to quit during an operation, the list does not contain this operation.
+### Restore the state after a forced quit
+
+If you force the app to quit during an operation, the operation can be half done.
+When you open the repository again, a message with the button **Restore…** appears.
+The page **Undo history** shows the operation with the label **Unfinished**.
+
+1. Click **Restore…** in the message or on the page.
+2. Read the explanation, and click **Restore**.
+
+To return to the state after the forced quit, press <kbd>⇧⌘Z</kbd>.
+If you keep the state, the operation stays in the list.
+
+- **Later work:** The restore refuses to remove later commits, branches, and stashes. The section [How an undo works](#how-an-undo-works) contains the messages.
+- **Later changes of the same files:** A merge, a rebase, a cherry-pick, a revert, and discarded lines write combined content. Nenrin cannot tell your changes from the combined content, so the restore replaces both.
+- **Git continues:** Git can still run after the forced quit. Nenrin starts no operation in the repository until Git ends.
 
 ## See the Git commands
 
@@ -620,6 +635,7 @@ The window uses the light or the dark appearance of macOS.
 | The messages that you wrote, but that no commit contains yet | `~/Library/Application Support/Nenrin/drafts.json` |
 | The undo records of a repository | `.git/nenrin/journal.json` in the repository |
 | The undo records of another worktree | `.git/worktrees/<name>/nenrin/journal.json` in the repository |
+| The number of the Git process that runs an operation | The file `git-process` beside `journal.json` |
 | The previous content of changed files, for the undo | The object database of Git in the folder `.git` |
 
 If Nenrin cannot read its settings, it starts with the default ones.
@@ -674,6 +690,8 @@ If an operation fails, a message appears at the bottom right. Click **Show detai
 | **Nenrin found no terminal**, **Nenrin found no editor** | Select another app in the [settings](#change-the-settings). |
 | **Nenrin cannot create a repository in …** | Read the reason below the message, and select another folder. |
 | **Git cannot …** | Read the reason below the message, and press <kbd>⌘R</kbd>. If the message stays, run `git status` in a terminal. |
+| **Git still runs the operation. Wait until the process … ends** | The app stopped during the operation, but Git continues. Wait, and press <kbd>⌘R</kbd>. If the process does not end, stop it in the app **Activity Monitor**. |
+| **Nenrin stopped in the middle of …. Abort it to restore the state before it** | The app stopped during **Continue**, **Skip**, or **Abort**. Click **Abort** on the page **Changes**. |
 | An undo does not start | [See the reasons](#how-an-undo-works). |
 
 If the solution does not help, [report the problem](https://github.com/seijikohara/nenrin/issues) with the text of the message.

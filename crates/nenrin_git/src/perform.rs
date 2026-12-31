@@ -4,10 +4,12 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use crate::{
     Control, Error, JournalEntry, Oid, Operation, Repository, ResetMode,
-    change::{Change, Rename, Transition},
+    change::{Change, Rename},
     interruption::Interruption,
+    invocation::Invocation,
     journal::{Attempt, Journal, Pending, Record, now},
-    snapshot::{FileFootprint, Snapshot, branch_ref},
+    recovery::{Running, StepStart},
+    snapshot::{FileFootprint, Snapshot, conflicts},
     undo::waiting_for,
 };
 
@@ -93,8 +95,21 @@ impl Repository {
         let _lock = self.lock_journal()?;
         self.check_seen(operation)?;
         let mut journal = self.read_journal()?;
+        self.make_room(&mut journal)?;
         let interruption = self.interruption()?;
         operation.check_step(interruption.as_ref())?;
+        if let Some(running) = journal.running.as_ref().filter(|_| operation.is_step()) {
+            if !matches!(operation, Operation::Abort { .. }) {
+                return Err(Error::NotPossible(format!(
+                    "Nenrin stopped in the middle of “{}”. Abort it to restore the state before it",
+                    running.attempt.title
+                )));
+            }
+            // Git itself would abort only from a complete step.
+            let id = running.attempt.id;
+            self.undo_in(journal, id, &self.head()?)?;
+            return Ok(Outcome::Done(String::new()));
+        }
         journal.pending = journal.pending.filter(|pending| {
             interruption
                 .as_ref()
@@ -105,7 +120,10 @@ impl Repository {
         // The journal contains such an operation as a whole.
         let is_step = interruption.is_some() && !plan.is_independent();
         let mut attempt = match plan.footprint.clone() {
-            _ if is_step => journal.pending.take().map(|pending| pending.attempt),
+            _ if is_step => {
+                let running = journal.running.take().map(|running| running.attempt);
+                running.or_else(|| Some(journal.pending.as_ref()?.attempt.clone()))
+            }
             Some(footprint) => {
                 let before = self.capture(&footprint.files, &plan.untracked, None)?;
                 Some(Attempt {
@@ -132,9 +150,36 @@ impl Repository {
             interruption,
         };
 
+        // The app can end before the operation does. The file then contains everything that
+        // the way back needs.
+        let process_file = self.process_file();
+        if let Some(attempt) = attempt.clone().filter(|_| !plan.invocations.is_empty()) {
+            let planned = plan.invocations.iter().map(Invocation::display);
+            let commands = [&attempt.commands, &commands]
+                .into_iter()
+                .flatten()
+                .cloned();
+            let running = Running::new(
+                operation,
+                &plan,
+                Attempt {
+                    commands: commands.chain(planned).collect(),
+                    ..attempt
+                },
+                StepStart {
+                    head: self.head()?.into(),
+                    newest_entry: self.newest_reflog_entry()?,
+                    interruption: start.interruption.as_ref().filter(|_| is_step),
+                    autostash: start.autostash,
+                    files: start.files.as_ref(),
+                },
+            );
+            self.announce(&mut journal, running)?;
+        }
         let result = plan.invocations.iter().try_for_each(|invocation| {
             commands.push(invocation.display());
-            messages.push(invocation.run(self, control)?);
+            let call = invocation.call(self).process_file(process_file.clone());
+            messages.push(call.run(control)?);
             Ok(())
         });
 
@@ -178,6 +223,10 @@ impl Repository {
         // the first of two branches, or the change of some files. The user can undo
         // these parts, too.
         let is_partial = result.is_err() && !waits;
+        journal.running = None;
+        if is_step {
+            journal.pending = None;
+        }
         let recorded = attempt.map_or(Ok(Recorded::default()), |attempt| {
             let end = end.clone().filter(|_| can_interrupt);
             self.record(
@@ -260,37 +309,49 @@ impl Repository {
             return Ok(false);
         };
         match attempt {
-            Some(attempt) if error.is_some() => self.can_continue(start, end, attempt),
+            Some(attempt) if error.is_some() => {
+                let before = start.files.as_ref().unwrap_or(&attempt.before);
+                self.can_continue(before, end, &attempt.created)
+            }
             _ => Ok(true),
         }
     }
 
     /// Returns whether the user can complete an operation that failed without a
     /// conflict, for example because a hook refused a commit.
-    fn can_continue(
+    ///
+    /// `before` is the state before the run, and `created` contains the files that the run
+    /// can create.
+    pub(crate) fn can_continue(
         &self,
-        start: &Start,
+        before: &Snapshot,
         end: &Interruption,
-        attempt: &Attempt,
+        created: &[PathBuf],
     ) -> Result<bool, Error> {
-        let before = start.files.as_ref().unwrap_or(&attempt.before);
         // Git can refuse the first commit of a sequence, and nevertheless wait. An
         // abort would then delete the staged changes.
         let is_refused = !end.has_commit && end.head == before.head.commit;
-        if !end.is_usable || is_refused || !self.is_reversible(end)? {
+        if !end.is_usable || is_refused || !self.is_reversible(end, before.head.commit)? {
             return Ok(false);
         }
-        // Git writes the index after the files. A difference means that Git ended in
-        // the middle of a commit. An abort would then keep the changed files.
-        let after = self.capture(&FileFootprint::Checkout, &attempt.created, Some(before))?;
-        let (Some(files_before), Some(files), Some(index)) =
-            (before.files, after.files, after.index)
+        // Git writes the index after the files. A new difference means that Git ended in
+        // the middle of a commit. An abort would then keep the changed files, or fail.
+        let after = self.capture(&FileFootprint::Checkout, created, Some(before))?;
+        let (Some(index_before), Some(files_before), Some(index), Some(files)) =
+            (&before.index, before.files, after.index, after.files)
         else {
             return Ok(true);
         };
-        let unstaged = self.changes_between(index.tree, files)?;
+        let mut unstaged = self.changes_between(index.tree, files)?;
+        // The user resolves the conflicts in the files.
+        for path in conflicts(&index.unmerged).keys() {
+            unstaged.remove(path);
+        }
+        let unstaged_before = self.changes_between(index_before.tree, files_before)?;
         let changes = self.changes_between(files_before, files)?;
-        Ok(!changes.keys().any(|path| unstaged.contains_key(path)))
+        Ok(unstaged
+            .keys()
+            .all(|path| unstaged_before.contains_key(path) && !changes.contains_key(path)))
     }
 
     /// Returns whether an operation that ended early left the interrupted operation
@@ -386,30 +447,12 @@ impl Repository {
             } = attempt;
             let mut untracked = untracked.to_vec();
             if is_partial {
-                // Git writes the index after the files. So the index cannot show
-                // which files Git changed before it ended.
                 untracked.extend(created);
-                if footprint.files == FileFootprint::Checkout {
-                    footprint.files = FileFootprint::All;
-                }
+                footprint.files = footprint.files.after_early_end();
             }
             let after = self.capture(&footprint.files, &untracked, Some(&before))?;
-            let renamed_branch = match operation {
-                Operation::RenameBranch { from, to }
-                    if before.has_branch(from)
-                        && !after.has_branch(from)
-                        && after.has_branch(to) =>
-                {
-                    Some(Rename {
-                        names: Transition {
-                            before: from.clone(),
-                            after: to.clone(),
-                        },
-                        tip: after.refs.get(&branch_ref(to)).copied(),
-                    })
-                }
-                _ => None,
-            };
+            let names = operation.rename();
+            let renamed_branch = names.and_then(|names| Rename::between(&before, &after, &names));
             let changes = if is_partial {
                 self.explain_changes(operation, &before, &after)?
             } else {
@@ -514,8 +557,16 @@ impl Operation {
         )
     }
 
+    /// Returns the old and the new name of a branch.
+    pub(crate) fn rename(&self) -> Option<(String, String)> {
+        match self {
+            Self::RenameBranch { from, to } => Some((from.clone(), to.clone())),
+            _ => None,
+        }
+    }
+
     /// Returns whether Git can interrupt the operation because of a conflict.
-    fn can_wait(&self) -> bool {
+    pub(crate) fn can_wait(&self) -> bool {
         matches!(
             self,
             Self::Merge { .. }

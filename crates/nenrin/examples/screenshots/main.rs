@@ -32,7 +32,9 @@ use nenrin::{
     theme,
     ui::{Shell, dialogs},
 };
-use nenrin_git::{Operation, PullMode, RemoteBranchName, Repository, testing::TestRepository};
+use nenrin_git::{
+    Control, MergeMode, Operation, PullMode, RemoteBranchName, Repository, testing::TestRepository,
+};
 
 use crate::demo::Demo;
 
@@ -173,6 +175,31 @@ impl Scene<'_> {
         self.other = Some(test);
         self.show(Destination::Repository(folder))?;
         self.show(Destination::Page(Page::History))
+    }
+
+    /// Opens a repository in which the app ended during a merge.
+    fn open_unfinished_repository(&mut self) -> Result<()> {
+        let test = TestRepository::new();
+        test.commit_file("src/tide.rs", "//! The tides.\n", "feat: start");
+        test.git(&["switch", "--quiet", "--create", "feat/moon-phases"]);
+        test.commit_file("src/moon.rs", "//! The moon.\n", "feat: add the moon");
+        test.git(&["switch", "--quiet", "main"]);
+        let repository = test.repository();
+        let create = Operation::CreateBranch {
+            name: "feat/moon-rise".to_owned(),
+            start: "HEAD".to_owned(),
+            switches: false,
+        };
+        repository.perform(&create, &Control::default()).result?;
+        test.perform_unrecorded(&Operation::Merge {
+            source: "feat/moon-phases".to_owned(),
+            mode: MergeMode::Automatic,
+            head: repository.head()?,
+        });
+        let folder = repository.root().to_owned();
+        self.other = Some(test);
+        self.show(Destination::Repository(folder))?;
+        self.show(Destination::Page(Page::Undo))
     }
 
     fn update(&mut self, act: impl FnOnce(&mut Window, &mut gpui_kit::App)) -> Result<()> {
@@ -418,6 +445,13 @@ const OTHER: &[(&str, Act)] = &[
     }),
     ("other-undo-interrupted", |scene| {
         scene.show_unusual(Some(demo::INTERRUPTED_WORKTREE), Page::Undo)
+    }),
+    ("other-undo-unfinished", |scene| {
+        scene.open_unfinished_repository()
+    }),
+    ("other-undo-restore", |scene| {
+        scene.open_unfinished_repository()?;
+        scene.press("cmd-z")
     }),
     ("other-empty-worktrees", |scene| {
         scene.show_unusual(Some(demo::NEW_REPOSITORY), Page::Worktrees)

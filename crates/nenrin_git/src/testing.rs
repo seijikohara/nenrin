@@ -3,6 +3,7 @@
 use std::{
     cell::Cell,
     fs,
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
 };
 
@@ -182,6 +183,54 @@ impl TestRepository {
             .unwrap_or_else(|error| panic!("git {arguments:?}: {error}"))
     }
 
+    /// Performs an operation, and returns the list of operations that the file contained
+    /// while Git ran. Git must call a hook during the operation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operation fails.
+    pub fn perform_and_copy_list(&self, operation: &Operation) -> Vec<u8> {
+        let copy = self.beside("list.json");
+        let _ = fs::remove_file(&copy);
+        let folder = self.repository.git_folder();
+        // A pull calls hooks before the list contains it.
+        let script = format!(
+            "#!/bin/sh\n\
+             test -e '{copy}' || ! grep -q '\"running\"' '{list}' || cp '{list}' '{copy}'\n",
+            copy = copy.display(),
+            list = folder.join("nenrin/journal.json").display()
+        );
+        let hooks = [
+            "post-checkout",
+            "post-index-change",
+            "reference-transaction",
+        ];
+        let hooks = hooks.map(|hook| folder.join("hooks").join(hook));
+        fs::create_dir_all(folder.join("hooks")).expect("a folder for the hooks");
+        for hook in &hooks {
+            fs::write(hook, &script).expect("a new hook");
+            let permissions = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(hook, permissions).expect("an executable hook");
+        }
+        let execution = self.repository.perform(operation, &Control::default());
+        execution.result.expect("a successful operation");
+        for hook in &hooks {
+            fs::remove_file(hook).expect("the hook exists");
+        }
+        fs::read(copy).expect("a list with the operation")
+    }
+
+    /// Performs an operation as if the app ended before it recorded the result.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operation fails.
+    pub fn perform_unrecorded(&self, operation: &Operation) {
+        let list = self.perform_and_copy_list(operation);
+        let file = self.repository.git_folder().join("nenrin/journal.json");
+        fs::write(file, list).expect("the list is writable");
+    }
+
     /// Writes a file in the working tree.
     ///
     /// # Panics
@@ -250,8 +299,6 @@ impl TestRepository {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
     use crate::{DiffOptions, DiffTarget, Error, Head};
 

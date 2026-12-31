@@ -78,6 +78,15 @@ impl FileFootprint {
     pub fn has_index(&self) -> bool {
         matches!(self, Self::Index | Self::Checkout | Self::All)
     }
+
+    /// Returns the files that a run can have changed if it ended early. Git writes the
+    /// index after the files. So the index cannot show which files Git changed.
+    pub fn after_early_end(&self) -> Self {
+        match self {
+            Self::Checkout => Self::All,
+            _ => self.clone(),
+        }
+    }
 }
 
 /// The state of a repository at one moment.

@@ -9,6 +9,7 @@ pub mod branches;
 pub mod commits;
 mod divergence;
 mod merges;
+pub mod recovery;
 pub mod remotes;
 pub mod repositories;
 pub mod settings;

@@ -56,6 +56,7 @@ These modules contain the undo:
 | `nenrin_git/src/snapshot.rs` | Records the state of the branches, the index, and the files |
 | `nenrin_git/src/change.rs` | Compares the states before and after an operation |
 | `nenrin_git/src/journal.rs` | Reads and writes the file with the operations |
+| `nenrin_git/src/recovery.rs` | Finds the state that an operation left if the app ended too early |
 | `nenrin_git/src/undo.rs` | Checks the operation to undo or to repeat, and explains obstacles |
 | `nenrin_git/src/restore.rs` | Changes the repository back, and refuses to remove later work |
 
