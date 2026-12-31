@@ -1,33 +1,37 @@
 <div align="center">
 
-<img src="docs/images/icon.png" alt="" width="112">
+<img src="docs/images/icon.png" alt="Icon of Nenrin" width="112">
 
 # Nenrin
 
-**A Git client that shows its commands and can undo your mistakes**
+**Nenrin is a Git client that shows its commands and can undo your mistakes**
 
 [![CI](https://github.com/seijikohara/nenrin/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/seijikohara/nenrin/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/seijikohara/nenrin?label=release)](https://github.com/seijikohara/nenrin/releases/latest)
 [![License](https://img.shields.io/github/license/seijikohara/nenrin)](LICENSE)
 
-[Install](#install) | [User guide](docs/guide.md) | [Contribute](CONTRIBUTING.md)
+[Install](#install) | [First steps](#first-steps) | [Performance](#performance) | [Limits](#limits) | [User guide](docs/guide.md) | [Contribute](CONTRIBUTING.md)
 
 </div>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/changes-dark.png">
-  <img src="docs/images/changes-light.png" alt="The page Changes with staged files, the difference of a file, a commit message, and the latest Git command at the bottom">
+  <img src="docs/images/changes-light.png" alt="The page Changes with two staged files and four other changed files. The right side shows the difference of the file moon.rs. The field at the lower left contains a commit message. The bar at the bottom shows the latest Git command.">
 </picture>
 
-Nenrin is a Git client for Macs with Apple silicon. Its name is the Japanese word 年輪, the rings that record the history of a tree.
-It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the window on the GPU.
+Nenrin is a Git client for Macs with Apple silicon.
 
-- **Undo:** <kbd>⌘Z</kbd> reverses a commit, a merge, a rebase, a reset, a deleted branch, or discarded changes. A page lists the last 100 operations. The guide shows [what Nenrin can undo](docs/guide.md#what-nenrin-can-undo).
-- **Visible commands:** The bottom of the window shows the Git commands of the latest operation. You can copy each command and run it in a terminal.
-- **All worktrees in one window:** One page shows the changes, the conflicts, and the unpushed commits of each worktree. It also marks the worktrees whose work is complete.
-- **Precise commits:** Stage, unstage, or discard files, hunks, or single lines. Hide the changes of spaces to find the real changes.
-- **History:** A graph shows all branches. Search the messages, the paths, or the changed text, and see who changed each line.
-- **Your own Git:** Nenrin runs the Git of your Mac with your configuration, hooks, and credential helpers. It stores no password and contains no telemetry.
+- **Undo:** <kbd>⌘Z</kbd> reverses a commit, a merge, a rebase, a reset, a deleted branch, or discarded changes. A page lists the last 100 operations, and the guide shows [what Nenrin can undo](docs/guide.md#what-nenrin-can-undo).
+- **Restore after a forced quit:** If the app stops during an operation, Nenrin can restore the state before the operation when you open the repository again.
+- **Visible commands:** The bottom of the window shows the Git commands of the latest operation. You can copy each command and run the command in a terminal.
+- **All worktrees in one window:** One page shows the changes, the conflicts, and the unpushed commits of each worktree. The page also marks the worktrees whose work is complete.
+- **Commits of single lines:** Stage, unstage, or discard files, hunks, or single lines. To find the other changes, hide the changes of spaces.
+- **Conflicts:** Select a version for each conflict, or write the result in the window.
+- **History:** A graph shows all branches. You can search the messages, the paths, or the changed text, and see who changed each line.
+- **Your own Git:** Nenrin runs the Git of your Mac with your configuration, hooks, and credential helpers.
+- **Privacy:** Nenrin stores no password and contains no telemetry.
+
+The name is the Japanese word 年輪, the rings that record the history of a tree.
 
 ## Install
 
@@ -108,74 +112,87 @@ gh attestation verify Nenrin-arm64.zip --repo seijikohara/nenrin
 
 ## First steps
 
-Click **Open…** and select the folder of a repository, or drop the folder on the window.
-You can then use these commands:
+To open a repository, click **Open…** and select its folder, or drop the folder on the window.
 
 | Goal | Action |
 | --- | --- |
-| Commit your changes | Press <kbd>⌘1</kbd>, stage the files with <kbd>Space</kbd>, write a message, and press <kbd>⌘↩</kbd> |
-| Commit a part of a file | Select the lines in the difference, and click **Stage lines** |
-| Undo the latest operation | Press <kbd>⌘Z</kbd> |
-| Switch to another branch | Press <kbd>⌘B</kbd>, and enter a part of its name |
-| Get and send commits | Click **Pull** or **Push** |
-| Find a commit | Press <kbd>⌘2</kbd> and <kbd>⌘F</kbd>, and enter a word |
-| See the state of all worktrees | Press <kbd>⌘3</kbd> |
-| Find a command | Press <kbd>⌘K</kbd> |
+| Commit your changes | Press <kbd>⌘1</kbd>, stage the files with <kbd>Space</kbd>, write a message, and press <kbd>⌘↩</kbd>. |
+| Commit a part of a file | Select the lines in the difference, and click **Stage lines**. |
+| Undo the latest operation | Press <kbd>⌘Z</kbd>. |
+| Switch to another branch | Press <kbd>⌘B</kbd>, and enter a part of its name. |
+| Get and send commits | Click **Pull** or **Push**. |
+| Find a commit | Press <kbd>⌘2</kbd> and <kbd>⌘F</kbd>, and enter a word. |
+| See the state of all worktrees | Press <kbd>⌘3</kbd>. |
+| Find a command | Press <kbd>⌘K</kbd>. |
 
-macOS can ask whether Nenrin may use the folder of a repository, such as **Documents**. Select **Allow**.
-
-The [user guide](docs/guide.md) explains all pages, the settings, and all keyboard shortcuts.
+> [!NOTE]
+> macOS can ask whether Nenrin may use the folder of a repository, such as **Documents**. Select **Allow**.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/worktrees-dark.png">
-  <img src="docs/images/worktrees-light.png" alt="The page Worktrees with five worktrees, two of which are finished">
+  <img src="docs/images/worktrees-light.png" alt="The page Worktrees with five worktrees. Two of the worktrees have the text “All changes are in origin/main”. The button “Remove 2 finished worktrees…” is above the list.">
 </picture>
+
+The [user guide](docs/guide.md) explains all pages, the settings, and all keyboard shortcuts.
 
 ## Performance
 
-| Measurement | Value |
-| --- | --- |
-| Memory with an open repository | 27 MB |
-| CPU time in 10 minutes without use | 0.01 seconds |
-| Size of the app | 29 MB |
+| Subject | Measurement | Value |
+| --- | --- | --- |
+| App with an open repository | Memory | 27 MB |
+| App with an open repository | CPU time in 10 minutes without use | 0.01 s |
+| App on the disk | Size | 29 MB |
+| Repository with 55,062 commits | Time to read the complete history | 0.6 s |
+| Repository with 55,062 commits | Time to calculate the graph of the history | 9 ms |
+| Repository with 55,062 commits | Time to read the status of the files | 0.1 s |
 
-The values come from a release build on December 31, 2026. These conditions apply:
+<details>
+<summary>Conditions of the measurement</summary>
 
-- **Mac:** Apple M2 Pro with 32 GB of memory and macOS 26.7.5.
-- **Memory:** The physical footprint that the command `footprint` reports.
-- **Repository:** The repository of Homebrew with 55,062 commits. The display slept during the measurement.
+- **Build:** A release build on December 31, 2026
+- **Mac:** Apple M2 Pro with 32 GB of memory and macOS 26.7.5
+- **Repository:** The repository of Homebrew with 55,062 commits, for all values
+- **Memory:** The physical footprint that the command `footprint` reports
+- **Display:** The display slept during the measurement of the app.
+- **Times:** A test program without a window measured the three times.
 
-These times come from the same repository. The test program contains no window:
-
-| Measurement | Time |
-| --- | --- |
-| Read the complete history | 0.6 s |
-| Calculate the graph of this history | 9 ms |
-| Read the status of the files | 0.1 s |
+</details>
 
 ## Limits
 
-- **Operations without undo:** Nenrin cannot undo a push, a change of a remote or a worktree, or the steps **Continue**, **Skip**, and **Abort**. The [guide](docs/guide.md#what-nenrin-can-undo) contains the complete list.
+### Undo
+
+- **Operations without undo:** Nenrin cannot undo a push, a change of a remote or a worktree, or the steps **Continue**, **Skip**, and **Abort**. The guide contains [the complete list](docs/guide.md#what-nenrin-can-undo).
 - **Content without undo:** An undo does not restore the content of submodules, the reflog, or the extended attributes of files.
-- **Merges with conflicts:** An undo cannot restore what you discard or reset during an interrupted merge or rebase. Nenrin asks first. Merges and rebases from other apps have no undo.
+- **Interrupted operations:** An undo cannot restore what you discard or reset during an interrupted merge or rebase. Nenrin asks first.
+- **Operations of other apps:** You cannot undo a merge or a rebase that another app started.
 - **Forced quit:** Nenrin can restore the state before an operation that the app did not finish. The restore can also replace changes that you make to the same files before Nenrin starts again.
-- **Ignored files:** Git can move a new file into a folder that the other branch renamed. If an ignored file is already there, Git replaces it. An undo does not restore this ignored file.
-- **Large files:** Lines have no syntax colors in files over 1 MiB. Nenrin does not show changes over 20,000 lines or 8 MiB. You can edit the result of a conflict in files up to 1 MiB.
-- **Trust:** Open only repositories that you trust. Git runs the programs that the settings of a repository name, such as filters and hooks.
-- **Submodules:** Nenrin does not update submodules by itself. Use the command **Update submodules**. With the setting `submodule.recurse=true`, a push also sends the commits of the submodules.
+- **Ignored files:** Git can move an added file into a folder that the other branch renamed. If the folder contains an ignored file with the same name, Git replaces the ignored file, and an undo does not restore the ignored file.
+
+### Files
+
+- **Syntax colors:** **Blame** shows a file over 1 MiB without syntax colors, because the analysis of a larger file needs several seconds.
+- **Large changes:** Nenrin does not show changes over 20,000 lines or 8 MiB, because each line needs memory.
+- **Large files with conflicts:** You can edit the result of a conflict in files up to 1 MiB, because Nenrin saves the text again after each pause.
 - **Git LFS:** Nenrin shows the size of a file in Git LFS instead of its lines, and stages only the whole file. After `git lfs prune`, an undo cannot restore the discarded content of the file.
+
+### Repositories and servers
+
+- **Trust:** Open only repositories that you trust. Git runs the programs that the settings of a repository name, such as filters and hooks.
+- **Submodules:** Nenrin does not update submodules by itself. Use the command **Update submodules**.
+- **Push with submodules:** With the setting `submodule.recurse=true`, a push also sends the commits of the submodules.
 - **Own servers:** Links to GitLab, Bitbucket, and GitHub Enterprise on your own server are untested.
+- **Pull requests and issues:** Nenrin does not show or manage pull requests and issues. Nenrin can open the web page for a new pull request.
 - **Languages:** The app is available only in English.
-- **Not included:** Nenrin does not show or manage pull requests and issues. It can open the web page for a new pull request.
 
 ## Prior art
 
 | Project | Idea |
 | --- | --- |
-| [Fork](https://git-fork.com) | A fast native window with the graph, the changes, and an editor for a rebase |
+| [Fork](https://git-fork.com) | A native window with the graph, the changes, and an editor for a rebase |
 | [Sourcetree](https://www.sourcetreeapp.com) | A sidebar with branches, remotes, tags, and stashes, and staging of single lines |
 
-Nenrin is an independent project. It contains no code from these products.
+Nenrin is an independent project and contains no code from the listed products.
 
 ## License
 
