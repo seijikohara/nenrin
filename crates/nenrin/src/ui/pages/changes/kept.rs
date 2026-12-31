@@ -5,11 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, Styled as _, Window,
-    component::{ActiveTheme as _, Sizable as _, button::Button, h_flex},
-    div,
-};
 use super::{ChangesPage, DraftChanged};
 use crate::{
     assets::IconName,
@@ -20,6 +15,11 @@ use crate::{
         dialogs::{self, Style},
         elements::{banner, caption, copy},
     },
+};
+use gpui_kit::{
+    App, Context, IntoElement, ParentElement as _, Styled as _, Window,
+    component::{ActiveTheme as _, Sizable as _, button::Button, h_flex},
+    div,
 };
 
 /// Returns whether the file has no conflict or another one. `conflict` is `None` if the
