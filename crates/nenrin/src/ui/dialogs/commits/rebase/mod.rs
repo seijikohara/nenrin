@@ -35,7 +35,7 @@ use crate::{
     ui::{
         dialogs::{Form, Style, hint, open_form},
         elements::{alert, code, list_item, quiet_icon},
-        held_keys, notices,
+        notices,
     },
 };
 
@@ -565,9 +565,7 @@ impl Rebase {
             .h(px(EDITOR_HEIGHT))
             .gap_2()
             .child(hint(explanation, cx))
-            .children(field.map(|field| {
-                held_keys::long_text(Textarea::new(field).aria_label("Message").text_size(BODY))
-            }))
+            .children(field.map(|field| Textarea::new(field).aria_label("Message").text_size(BODY)))
             .into_any_element()
     }
 

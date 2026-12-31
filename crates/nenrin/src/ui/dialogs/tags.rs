@@ -20,7 +20,6 @@ use super::{
 use crate::{
     assets::IconName,
     model::{RepositoryModel, Snapshot},
-    ui::held_keys,
 };
 
 /// The rows of the message without text, and the most rows before it scrolls.
@@ -136,7 +135,7 @@ impl Render for CreateTag {
             .child(
                 field(
                     "Message",
-                    held_keys::long_text(Textarea::new(&self.message).aria_label("Message")),
+                    Textarea::new(&self.message).aria_label("Message"),
                 )
                 .description("A tag with a message also records its author and its date."),
             )

@@ -27,7 +27,7 @@ use crate::{
     ui::{
         Shell,
         elements::{alert, caption},
-        held_keys, notices,
+        notices,
     },
 };
 
@@ -61,7 +61,7 @@ pub fn clone(git: &Git, shell: &Entity<Shell>, window: &mut Window, cx: &mut Con
                 .entrance(DialogEntrance::FadeSlide)
                 // A click beside the dialog must not stop a long transfer.
                 .overlay_closable(!is_running)
-                .child(held_keys::ignore_in_dialog(div()).child(form.clone()))
+                .child(form.clone())
                 .on_ok(move |_, window, cx| {
                     start_with_key.update(cx, |form, cx| form.start(window, cx));
                     false
@@ -72,7 +72,7 @@ pub fn clone(git: &Git, shell: &Entity<Shell>, window: &mut Window, cx: &mut Con
                 .footer(
                     DialogFooter::new()
                         .child(
-                            held_keys::ignore_in_button(Button::new("cancel"))
+                            Button::new("cancel")
                                 .outline()
                                 .label(if is_running { "Stop" } else { "Cancel" })
                                 .on_click(move |_, window, cx| {
@@ -82,7 +82,7 @@ pub fn clone(git: &Git, shell: &Entity<Shell>, window: &mut Window, cx: &mut Con
                                 }),
                         )
                         .child(
-                            held_keys::ignore_in_button(Button::new("clone"))
+                            Button::new("clone")
                                 .primary()
                                 .label("Clone")
                                 .loading(is_running)

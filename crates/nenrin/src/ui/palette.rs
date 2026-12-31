@@ -3,9 +3,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    Action, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, Render, SharedString, Styled as _, WeakEntity, Window,
-    base::actions::Confirm,
+    Action, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Rems, Render,
+    SharedString, Styled as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, WindowExt as _,
         command::{Command, CommandGroup, CommandItem, CommandState},
@@ -18,7 +17,7 @@ use gpui_kit::{
     px, rems,
 };
 
-use super::{elements::caption, held_keys};
+use super::elements::caption;
 use crate::{actions::WINDOW_CONTEXT, assets::IconName, theme::BODY};
 
 /// The library measures every row of a palette, so a list with thousands of
@@ -285,7 +284,7 @@ impl Render for Palette {
             });
             CommandGroup::new().label(label).items(items)
         });
-        let list = groups
+        groups
             .fold(Command::new(&self.state), Command::group)
             .large()
             .bordered(false)
@@ -309,16 +308,7 @@ impl Render for Palette {
             })
             .on_confirm(move |path, window, cx| {
                 let _ = this.update(cx, |this, cx| this.confirm(path, window, cx));
-            });
-        held_keys::ignore_in_dialog(div())
-            // The field above the list has no binding for the Return key.
-            .on_key_down(|event, window, cx| {
-                if held_keys::is_return(event) {
-                    cx.stop_propagation();
-                    window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
-                }
             })
-            .child(list)
     }
 }
 

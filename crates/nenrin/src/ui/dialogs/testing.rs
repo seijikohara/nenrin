@@ -6,13 +6,13 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    AppContext as _, ElementId, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
-    PlatformInput, TestAppContext, VisualTestContext, Window,
+    AppContext as _, ElementId, Entity, KeyDownEvent, Keystroke, Modifiers, PlatformInput,
+    TestAppContext, VisualTestContext, Window,
     base::{
         Root,
         test_support::{ElementSnapshot, snapshots},
     },
-    test::TestWindowExt as _,
+    test::{TestEventExt as _, TestWindowExt as _},
 };
 use nenrin_git::{Repository, testing};
 
@@ -21,11 +21,14 @@ use crate::{
     model::{RepositoryModel, Snapshot},
     settings::{Settings, Values},
     theme,
-    ui::Shell,
+    ui::{Shell, held_keys::HeldKey},
 };
 
 /// More than the time of a transition.
 const TRANSITION: Duration = Duration::from_millis(400);
+
+/// The number of events that macOS sends while a test holds a key.
+const REPEATS: usize = 3;
 
 /// More than the number of controls in a dialog.
 const FOCUS_STEPS: usize = 20;
@@ -195,17 +198,35 @@ impl TestWindow {
     }
 
     /// Sends the repeats of a key that went down before, and releases it.
-    pub fn hold(&mut self, key: &'static str) {
-        let keystroke = Keystroke::parse(key).unwrap();
-        let down = PlatformInput::KeyDown(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: true,
-            prefer_character_input: false,
-        });
-        let up = PlatformInput::KeyUp(KeyUpEvent { keystroke });
-        for event in [down.clone(), down, up] {
-            self.update(|window, cx| window.dispatch_event(event, cx));
+    pub fn repeat(&mut self, key: &'static str) {
+        self.cx.update(|_, cx| cx.set_global(HeldKey(|| true)));
+        let keystroke = Keystroke::parse(key).unwrap().with_simulated_ime();
+        // macOS writes no text while the user holds the Command key.
+        let types = !keystroke.modifiers.platform;
+        let character = keystroke.key_char.clone().filter(|_| types);
+        for _ in 0..REPEATS {
+            let event = PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+            let character = character.clone();
+            self.update(|window, cx| {
+                let result = window.dispatch_event(event, cx);
+                // macOS writes the character if no part of the window uses the key.
+                if let Some(character) = character.filter(|_| result.propagate) {
+                    window.input(&character, cx);
+                }
+            });
         }
+        self.cx.update(|_, cx| cx.set_global(HeldKey(|| false)));
+        self.update(|window, cx| window.key_up(key, cx));
+    }
+
+    /// Presses a key, holds it, and releases it.
+    pub fn hold(&mut self, key: &'static str) {
+        self.update(|window, cx| window.key_down(key, false, cx));
+        self.repeat(key);
     }
 
     /// Replaces the text in the focused field.

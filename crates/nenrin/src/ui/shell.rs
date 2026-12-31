@@ -21,7 +21,7 @@ use gpui_kit::{
 use nenrin_git::{Error, Git, JournalEntry, Operation, Repository};
 
 use super::{
-    dialogs, notices,
+    dialogs, held_keys, notices,
     pages::{ChangesPage, DraftChanged, HistoryPage, StashesPage, UndoPage, WorktreesPage},
     sidebar::Sidebar,
 };
@@ -714,6 +714,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The repeats of the undo keys change only the text of a field.
+        if held_keys::is_repeat(cx) {
+            return;
+        }
         let Some(model) = self.model().cloned() else {
             return;
         };
