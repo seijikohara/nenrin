@@ -9,7 +9,8 @@
 //!
 //! A name after the folder renders only the scenes whose names contain it. With
 //! `--all`, the example also renders the states that the documentation does not
-//! show.
+//! show. With `--smallest`, every scene uses the smallest window and the largest
+//! text.
 
 mod demo;
 
@@ -17,8 +18,9 @@ use std::{fs::File, io::BufWriter, path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result, ensure};
 use gpui_kit::{
-    Action, AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, Keystroke, Pixels, Size,
-    Window, WindowAppearance, base::Root, px, size, test::TestWindowExt as _,
+    Action, AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, Keystroke, Pixels,
+    ScrollDelta, Size, Window, WindowAppearance, base::Root, point, px, size,
+    test::TestWindowExt as _,
 };
 use image::{
     DynamicImage, RgbaImage,
@@ -32,7 +34,9 @@ use nenrin::{
     theme,
     ui::{Shell, dialogs},
 };
-use nenrin_git::{Operation, PullMode, RemoteBranchName, Repository, testing::TestRepository};
+use nenrin_git::{
+    Control, MergeMode, Operation, PullMode, RemoteBranchName, Repository, testing::TestRepository,
+};
 
 use crate::demo::Demo;
 
@@ -41,6 +45,13 @@ const WINDOW: Size<Pixels> = size(px(1_280.), px(800.));
 /// it.
 const SMALLEST_WINDOW: Size<Pixels> = size(px(960.), px(600.));
 const SMALL: &str = "-small";
+/// The largest size of the text in the settings.
+const LARGEST_TEXT: u8 = 22;
+
+/// The first row of the sidebar that moves.
+const FIRST_ROW: usize = 5;
+/// The distance to the other rows of the sidebar in a small window.
+const SCROLLED: f32 = 300.;
 
 /// Changes the window before the picture.
 type Act = fn(&mut Scene<'_>) -> Result<()>;
@@ -113,6 +124,13 @@ impl Scene<'_> {
 
     /// Opens the menu of a row in the sidebar.
     fn open_menu(&mut self, row: usize) -> Result<()> {
+        // A small window shows only the first rows.
+        self.update(|window, cx| {
+            if window.try_find(("row", row)).is_none() {
+                let distance = ScrollDelta::Pixels(point(px(0.), px(-SCROLLED)));
+                window.scroll(("row", FIRST_ROW), distance, cx);
+            }
+        })?;
         self.update(|window, cx| window.right_click(("row", row), cx))
     }
 
@@ -150,15 +168,18 @@ impl Scene<'_> {
     /// Opens the menu of a commit in the history.
     fn open_commit_menu(&mut self, index: usize) -> Result<()> {
         self.show(Destination::Page(Page::History))?;
+        // A small window shows the commit only after the selection reaches it.
+        for _ in 0..index {
+            self.press("down")?;
+        }
         self.update(|window, cx| window.right_click(("commit", index), cx))
     }
 
     /// Opens a repository with many branches and long names.
-    fn open_crowded_repository(&mut self) -> Result<()> {
-        const BRANCHES: usize = 14;
+    fn open_crowded_repository(&mut self, branches: usize) -> Result<()> {
         let test = TestRepository::new();
         let start = test.commit("feat: start").to_string();
-        for number in 1..=BRANCHES {
+        for number in 1..=branches {
             let branch = format!("feature/a-very-long-name-of-a-branch-that-never-ends-{number}");
             test.git(&["switch", "--quiet", "--create", &branch, &start]);
             test.commit(&format!(
@@ -173,6 +194,144 @@ impl Scene<'_> {
         self.other = Some(test);
         self.show(Destination::Repository(folder))?;
         self.show(Destination::Page(Page::History))
+    }
+
+    /// Opens a repository in which the app ended during a merge.
+    fn open_unfinished_repository(&mut self) -> Result<()> {
+        let test = TestRepository::new();
+        test.commit_file("src/tide.rs", "//! The tides.\n", "feat: start");
+        test.git(&["switch", "--quiet", "--create", "feat/moon-phases"]);
+        test.commit_file("src/moon.rs", "//! The moon.\n", "feat: add the moon");
+        test.git(&["switch", "--quiet", "main"]);
+        let repository = test.repository();
+        let create = Operation::CreateBranch {
+            name: "feat/moon-rise".to_owned(),
+            start: "HEAD".to_owned(),
+            switches: false,
+        };
+        repository.perform(&create, &Control::default()).result?;
+        test.perform_unrecorded(&Operation::Merge {
+            source: "feat/moon-phases".to_owned(),
+            mode: MergeMode::Automatic,
+            head: repository.head()?,
+        });
+        let folder = repository.root().to_owned();
+        self.other = Some(test);
+        self.show(Destination::Repository(folder))?;
+        self.show(Destination::Page(Page::Undo))
+    }
+
+    /// Opens a repository with a changed file in Git LFS.
+    fn open_lfs_repository(&mut self) -> Result<()> {
+        let test = TestRepository::new();
+        let pointer = |digit: &str, size: u32| {
+            let hash = digit.repeat(64);
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {size}\n")
+        };
+        test.commit_file("maps/moon.tiff", &pointer("1", 18_400_000), "feat: start");
+        test.write("maps/moon.tiff", pointer("2", 24_100_000));
+        let folder = test.repository().root().to_owned();
+        self.other = Some(test);
+        self.show(Destination::Repository(folder))
+    }
+
+    /// Opens a repository with a conflict.
+    fn open_conflict(&mut self) -> Result<()> {
+        self.open_conflict_of("main", "feat/ten-samples")
+    }
+
+    /// Opens a repository with a conflict between branches whose names are too long for the
+    /// buttons.
+    fn open_conflict_with_long_names(&mut self) -> Result<()> {
+        self.open_conflict_of(
+            "release/2026.12-tide-tables-for-all-northern-harbors",
+            "feat/calculate-ten-samples-in-each-hour-for-the-graph",
+        )
+    }
+
+    /// Opens a repository with a conflict between two branches.
+    fn open_conflict_of(&mut self, current: &str, incoming: &str) -> Result<()> {
+        let test = TestRepository::new();
+        let content = |step: &str| {
+            format!(
+                "//! The tide of a harbor.\n\n{}/// Returns the times of the samples.\n\
+                 pub fn samples(hours: u32) -> impl Iterator<Item = f64> {{\n    \
+                 let step = {step};\n    (0..).map(move |index| f64::from(index) * step)\n        \
+                 .take_while(move |&time| time < f64::from(hours))\n}}\n",
+                "/// The names of the harbors.\npub mod names {}\n\n".repeat(10),
+            )
+        };
+        test.commit_file("src/tide.rs", &content("0.5"), "feat: start");
+        test.git(&["switch", "--quiet", "--create", incoming]);
+        test.commit_file("src/tide.rs", &content("0.1"), "fix: add samples");
+        test.git(&["switch", "--quiet", "main"]);
+        if current != "main" {
+            test.git(&["switch", "--quiet", "--create", current]);
+        }
+        test.commit_file("src/tide.rs", &content("0.25"), "fix: add some samples");
+        let merge = Operation::Merge {
+            source: incoming.to_owned(),
+            mode: MergeMode::Automatic,
+            head: test.repository().head()?,
+        };
+        test.repository()
+            .perform(&merge, &Control::default())
+            .result?;
+        self.show(Destination::Repository(test.repository().root().to_owned()))?;
+        self.other = Some(test);
+        Ok(())
+    }
+
+    /// Opens a repository with a conflict, and changes the text of its result.
+    fn edit_conflict(&mut self) -> Result<()> {
+        self.open_conflict()?;
+        self.update(|window, cx| window.click("edit-result", cx))?;
+        self.write("    // Four samples in each hour are sufficient.\n")
+    }
+
+    /// Opens a repository with patches from emails, the first of which has a conflict.
+    fn open_patched_repository(&mut self) -> Result<TestRepository> {
+        let test = TestRepository::new();
+        test.commit_file("src/tide.rs", "const STEP: f64 = 0.5;\n", "feat: start");
+        test.git(&["switch", "--quiet", "--create", "patches"]);
+        test.commit_file(
+            "src/tide.rs",
+            "const STEP: f64 = 0.1;\n",
+            "fix: calculate ten samples in each hour",
+        );
+        test.commit_file("src/moon.rs", "//! The moon.\n", "feat: add the moon");
+        test.git(&["switch", "--quiet", "main"]);
+        test.commit_file(
+            "src/tide.rs",
+            "const STEP: f64 = 0.25;\n",
+            "fix: calculate four samples in each hour",
+        );
+        test.start_patches("main..patches");
+        self.show(Destination::Repository(test.repository().root().to_owned()))?;
+        Ok(test)
+    }
+
+    /// Copies two commits. An untracked file prevents the second one.
+    fn refuse_commit(&mut self) -> Result<()> {
+        let test = TestRepository::new();
+        test.commit_file("src/tide.rs", "//! The tide.\n", "feat: start");
+        test.git(&["switch", "--quiet", "--create", "feat/moon"]);
+        test.commit_file("src/sun.rs", "//! The sun.\n", "feat: add the sun");
+        test.commit_file("src/moon.rs", "//! The moon.\n", "feat: add the moon");
+        test.git(&["switch", "--quiet", "main"]);
+        test.write("src/moon.rs", "//! My moon.\n");
+        self.show(Destination::Repository(test.repository().root().to_owned()))?;
+        let copy = Operation::CherryPick {
+            ids: ["feat/moon~1", "feat/moon"]
+                .map(|name| test.tip(name))
+                .into(),
+            head: test.repository().head()?,
+        };
+        let model = self.shell.read(&self.cx.app.borrow()).model().cloned();
+        let model = model.context("The window shows a repository")?;
+        self.update(|_, cx| model.update(cx, |model, cx| model.perform(copy, cx)))?;
+        self.other = Some(test);
+        Ok(())
     }
 
     fn update(&mut self, act: impl FnOnce(&mut Window, &mut gpui_kit::App)) -> Result<()> {
@@ -241,6 +400,41 @@ const OTHER: &[(&str, Act)] = &[
     ("other-changes-deleted", |scene| {
         scene.show_copy(demo::REBASE_FOLDER)
     }),
+    ("other-changes-lfs", |scene| scene.open_lfs_repository()),
+    ("other-changes-patch-conflict", |scene| {
+        scene.other = Some(scene.open_patched_repository()?);
+        Ok(())
+    }),
+    ("other-changes-conflict-small", |scene| {
+        scene.open_conflict()
+    }),
+    ("other-changes-conflict-names-small", |scene| {
+        scene.open_conflict_with_long_names()
+    }),
+    ("other-changes-conflict-edit", |scene| scene.edit_conflict()),
+    ("other-changes-conflict-save-small", |scene| {
+        scene.edit_conflict()?;
+        scene.press("cmd-s")
+    }),
+    ("other-changes-conflict-names", |scene| {
+        scene.open_conflict_with_long_names()
+    }),
+    ("other-changes-conflict-kept-small", |scene| {
+        scene.edit_conflict()?;
+        // Another app resolves the conflict.
+        let test = scene.other.as_ref().context("The repository is open")?;
+        test.git(&["add", "src/tide.rs"]);
+        scene.press("cmd-r")
+    }),
+    ("other-changes-commit-refused-small", |scene| {
+        scene.refuse_commit()
+    }),
+    ("other-changes-patch-refused", |scene| {
+        let test = scene.open_patched_repository()?;
+        test.git(&["checkout", "HEAD", "--", "src/tide.rs"]);
+        scene.other = Some(test);
+        scene.press("cmd-r")
+    }),
     ("other-changes-clean", |scene| {
         scene.show_copy(demo::CLEAN_FOLDER)
     }),
@@ -294,8 +488,12 @@ const OTHER: &[(&str, Act)] = &[
         scene.press("home s")
     }),
     ("other-history-crowded-small", |scene| {
-        scene.open_crowded_repository()?;
+        scene.open_crowded_repository(14)?;
         scene.press("down")
+    }),
+    ("other-history-lanes", |scene| {
+        scene.open_crowded_repository(40)?;
+        scene.press("end up")
     }),
     ("other-history-blame-small", |scene| {
         scene.show(Destination::Blame("src/tide.rs".into(), None))?;
@@ -358,28 +556,49 @@ const OTHER: &[(&str, Act)] = &[
         })
     }),
     ("other-settings", |scene| scene.press("cmd-,")),
+    ("other-settings-git", |scene| {
+        scene.press("cmd-, tab down enter")
+    }),
+    ("other-settings-differences", |scene| {
+        scene.press("cmd-, tab down down enter")
+    }),
+    ("other-settings-search", |scene| {
+        scene.press("cmd-,")?;
+        scene.write("space")
+    }),
+    ("other-settings-text-small", |scene| {
+        scene.press("cmd-= cmd-= cmd-= cmd-= cmd-= cmd-= cmd-, tab down enter")
+    }),
     ("other-about", |scene| scene.run(About)),
-    ("other-menu-branch", |scene| scene.open_menu(8)),
+    ("other-sidebar-keys", |scene| {
+        scene.show(Destination::Page(Page::History))?;
+        // The fields of the page and the buttons of the sections come before the pages.
+        for _ in 0..8 {
+            scene.press("shift-tab")?;
+        }
+        scene.press("down")
+    }),
+    ("other-menu-branch", |scene| scene.open_menu(12)),
     ("other-branch-rename", |scene| {
-        scene.open_menu(8)?;
+        scene.open_menu(12)?;
         scene.press("down down down down down down down enter")
     }),
     ("other-branch-upstream", |scene| {
-        scene.open_menu(8)?;
+        scene.open_menu(12)?;
         scene.press("down down down down down down down down enter")
     }),
     ("other-branch-delete-remote", |scene| {
-        scene.open_menu(17)?;
+        scene.open_menu(19)?;
         scene.press("up enter")
     }),
-    ("other-menu-remote", |scene| scene.open_menu(15)),
-    ("other-menu-remote-branch", |scene| scene.open_menu(17)),
+    ("other-menu-remote", |scene| scene.open_menu(17)),
+    ("other-menu-remote-branch", |scene| scene.open_menu(19)),
     ("other-menu-tag", |scene| {
         // Closes the branches and the remotes, and opens the tags.
-        for section in [4_usize, 5, 6] {
+        for section in [6_usize, 7, 8] {
             scene.update(|window, cx| window.click(("row", section), cx))?;
         }
-        scene.open_menu(7)
+        scene.open_menu(9)
     }),
     ("other-large-text-rejection", |scene| {
         scene.press("cmd-= cmd-= cmd-=")?;
@@ -419,6 +638,13 @@ const OTHER: &[(&str, Act)] = &[
     ("other-undo-interrupted", |scene| {
         scene.show_unusual(Some(demo::INTERRUPTED_WORKTREE), Page::Undo)
     }),
+    ("other-undo-unfinished", |scene| {
+        scene.open_unfinished_repository()
+    }),
+    ("other-undo-restore", |scene| {
+        scene.open_unfinished_repository()?;
+        scene.press("cmd-z")
+    }),
     ("other-empty-worktrees", |scene| {
         scene.show_unusual(Some(demo::NEW_REPOSITORY), Page::Worktrees)
     }),
@@ -450,6 +676,7 @@ fn main() -> Result<()> {
         .into_iter()
         .partition(|argument| argument.starts_with("--"));
     let has_all = options.iter().any(|option| option == "--all");
+    let is_smallest = options.iter().any(|option| option == "--smallest");
 
     let home = tempfile::tempdir()?;
     let home = home.path().canonicalize()?;
@@ -469,20 +696,21 @@ fn main() -> Result<()> {
             ("light", WindowAppearance::Light),
             ("dark", WindowAppearance::Dark),
         ] {
-            let size = if name.contains(SMALL) {
+            let size = if is_smallest || name.contains(SMALL) {
                 SMALLEST_WINDOW
             } else {
                 WINDOW
             };
+            let text_size = is_smallest.then_some(LARGEST_TEXT);
             let name = format!("{name}-{suffix}");
-            let image = render(Some(&demo), size, appearance, *act)
+            let image = render(Some(&demo), size, text_size, appearance, *act)
                 .with_context(|| format!("Failed to render {name}"))?;
             save(Path::new(&folder), &name, image)?;
             count += 1;
         }
     }
     if has_all {
-        let image = render(None, WINDOW, WindowAppearance::Light, |_| Ok(()))?;
+        let image = render(None, WINDOW, None, WindowAppearance::Light, |_| Ok(()))?;
         save(Path::new(&folder), "other-welcome-light", image)?;
     }
     ensure!(count > 0, "No scene has this name");
@@ -493,6 +721,7 @@ fn main() -> Result<()> {
 fn render(
     demo: Option<&Demo>,
     size: Size<Pixels>,
+    text_size: Option<u8>,
     appearance: WindowAppearance,
     act: Act,
 ) -> Result<RgbaImage> {
@@ -511,10 +740,11 @@ fn render(
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
-        let values = Values {
+        let mut values = Values {
             repositories: demo.map(repositories).unwrap_or_default(),
             ..Values::default()
         };
+        values.text_size = text_size.unwrap_or(values.text_size);
         Settings::temporary(values, cx);
         actions::init(cx);
         cx.set_reduce_motion(true);

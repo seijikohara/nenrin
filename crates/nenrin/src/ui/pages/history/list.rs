@@ -4,22 +4,23 @@ use std::{collections::HashMap, ops::Range};
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Rems,
-    Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window,
+    InteractiveElement as _, IntoElement, Modifiers, MouseButton, OngoingScroll,
+    ParentElement as _, Pixels, Rems, Render, Role, ScrollEvent, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
+    bounds,
     component::{
-        ActiveTheme as _, button::Button, h_flex, list::ListItem, menu::ContextMenuExt as _,
-        scroll::Scrollbar, tooltip::Tooltip,
+        ActiveTheme as _, button::Button, h_flex, menu::ContextMenuExt as _, scroll::Scrollbar,
+        tooltip::Tooltip,
     },
-    div,
+    div, point,
     prelude::FluentBuilder as _,
-    px, rems, uniform_list,
+    px, rems, size, uniform_list,
 };
 use nenrin_git::{Commit, Error, Filter, GraphRow, Half, LogQuery, Oid, Scope};
 
 use super::{
     details::Subject,
-    graph::{self, Node, graph},
+    graph::{self, GraphScroll, Node, graph},
     labels::{self, Label},
     rows::{Reading, Rows},
 };
@@ -34,7 +35,10 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::commits::commit_menu,
-        elements::{Placeholder, caption, code, copy, reading},
+        elements::{
+            caption, code, copy, empty_actions, explained, item_row, list_item, one_line,
+            one_line_caption, reading,
+        },
         selection::Selection,
     },
 };
@@ -49,6 +53,12 @@ const WIDTH_FOR_AUTHOR: Rems = rems(33.);
 const WIDTH_FOR_ID: Rems = rems(46.);
 /// The largest part of the list that the lines of the history can take.
 const GRAPH_SHARE: f32 = 0.3;
+/// The largest width of the lines until the width of the list is known.
+const FIRST_GRAPH_WIDTH: Pixels = px(140.);
+/// The space before the lines of the history.
+const GRAPH_MARGIN: Pixels = px(8.);
+/// The space before the text of a row without lines.
+const TEXT_MARGIN: Pixels = px(16.);
 /// The number of names beside a commit in a narrow and in a wide list.
 const LABEL_LIMITS: (usize, usize) = (1, 2);
 
@@ -93,6 +103,10 @@ pub struct CommitList {
     /// The rows that the last frame contained.
     visible: Range<usize>,
     scroll: UniformListScrollHandle,
+    /// The visible lanes of a graph that needs more space than the list has.
+    pub(super) graph_scroll: GraphScroll,
+    /// The direction of the running gesture on the trackpad.
+    gesture: OngoingScroll,
     focus: FocusHandle,
     _refresh: Subscription,
 }
@@ -145,6 +159,8 @@ impl CommitList {
             wanted: None,
             visible: 0..0,
             scroll: UniformListScrollHandle::new(),
+            graph_scroll: GraphScroll::default(),
+            gesture: OngoingScroll::default(),
             focus: cx.focus_handle().tab_stop(true),
             _refresh: refresh,
         }
@@ -174,6 +190,7 @@ impl CommitList {
         self.selection.clear();
         self.wanted = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.graph_scroll.reset();
         self.read(false, cx);
         cx.emit(ListEvent::Selected);
     }
@@ -297,7 +314,8 @@ impl CommitList {
         if let Some(previous) = self.previous.take() {
             let before = self.selection.clone();
             self.selection.update(&previous, &self.rows.ids);
-            if self.selection.is_empty() {
+            // The user can select a commit before the list contains it.
+            if previous.is_empty() && self.selection.is_empty() {
                 self.select_first(cx);
             } else if self.selection != before {
                 cx.emit(ListEvent::Selected);
@@ -326,6 +344,40 @@ impl CommitList {
         self.wanted = None;
         let row = position + usize::from(self.has_changes_row());
         self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        self.show_lane(position);
+    }
+
+    /// Moves the graph so that it shows the circle of a commit.
+    fn show_lane(&self, position: usize) {
+        if let Some(row) = self.rows.graph.get(position) {
+            self.update_graph_scroll();
+            self.graph_scroll.show(row.lane);
+        }
+    }
+
+    /// Tells the graph the number of its lanes and its place in the window.
+    fn update_graph_scroll(&self) {
+        let Some(width) = self.graph_width() else {
+            return;
+        };
+        let list = self.scroll.0.borrow().base_handle.bounds();
+        let origin = point(list.left() + GRAPH_MARGIN, list.top());
+        let column = bounds(origin, size(width, list.size.height));
+        self.graph_scroll.set_size(self.rows.lanes, column);
+    }
+
+    /// Moves the graph during a horizontal gesture. The list handles the other gestures.
+    fn scroll_graph(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let mut delta = event.delta.pixel_delta(window.line_height());
+        self.gesture.filter(&mut delta, event.touch_phase);
+        if delta.x == px(0.) {
+            return;
+        }
+        // The list would interpret the movement as a vertical one.
+        cx.stop_propagation();
+        if self.graph_scroll.move_by(delta.x) {
+            cx.notify();
+        }
     }
 
     /// Returns whether the first row stands for the changes without a commit.
@@ -359,6 +411,10 @@ impl CommitList {
 
     fn change_selection(&mut self, cx: &mut Context<Self>) {
         self.wanted = None;
+        let cursor = self.selection.cursor();
+        if let Some(position) = cursor.and_then(|id| self.rows.position(*id)) {
+            self.show_lane(position);
+        }
         cx.emit(ListEvent::Selected);
         cx.notify();
     }
@@ -404,11 +460,10 @@ impl CommitList {
     fn graph_width(&self) -> Option<Pixels> {
         (self.query.filter == Filter::None).then(|| {
             let width = self.width();
-            // The width of the list is unknown before the first frame.
             let limit = if width > px(0.) {
                 width * GRAPH_SHARE
             } else {
-                Pixels::MAX
+                FIRST_GRAPH_WIDTH
             };
             graph::width(self.rows.lanes, limit)
         })
@@ -416,6 +471,12 @@ impl CommitList {
 
     fn width(&self) -> Pixels {
         self.scroll.0.borrow().base_handle.bounds().size.width
+    }
+
+    /// Returns the number of the first visible row.
+    #[cfg(test)]
+    pub fn first_row(&self) -> usize {
+        self.visible.start
     }
 
     /// Returns whether a line connects the changes with the first commit.
@@ -426,16 +487,14 @@ impl CommitList {
     fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let connection = self.connects_changes().then_some(Half::Lower);
         let files = format::count(self.changes, "file");
-        ListItem::new("changes")
-            .role(Role::ListItem)
-            .accessibility_label(format!("Uncommitted changes in {files}"))
+        list_item("changes", format!("Uncommitted changes in {files}"), false)
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()
             .pl(if self.graph_width().is_some() {
-                px(8.)
+                GRAPH_MARGIN
             } else {
-                px(16.)
+                TEXT_MARGIN
             })
             // The scrollbar covers the end of the row.
             .pr_4()
@@ -448,10 +507,16 @@ impl CommitList {
                             .h_full()
                             .w(width)
                             .overflow_hidden()
-                            .child(graph(&GraphRow::default(), Node::Changes, connection, cx))
+                            .child(graph(
+                                &GraphRow::default(),
+                                Node::Changes,
+                                connection,
+                                &self.graph_scroll,
+                                cx,
+                            ))
                     }))
                     .child(div().flex_none().child("Uncommitted changes"))
-                    .child(caption(files, cx)),
+                    .child(one_line_caption("files", files, cx)),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 let page = Destination::Page(Page::Changes);
@@ -460,11 +525,14 @@ impl CommitList {
             .into_any_element()
     }
 
+    /// Shows a commit. No component of GPUI Kit draws a graph beside its rows, and a uniform list
+    /// draws only the visible rows of a long history.
     fn render_commit(
         &self,
         index: usize,
         columns: Columns,
         now: i64,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let commit = &self.rows.commits[index];
@@ -494,25 +562,18 @@ impl CommitList {
                             .h_full()
                             .w(width)
                             .overflow_hidden()
-                            .child(graph(row, node, connection, cx))
+                            .child(graph(row, node, connection, &self.graph_scroll, cx))
                     }),
             )
             .when(!labels.is_empty(), |this| {
-                this.child(labels::row(labels, limit, cx))
+                this.child(labels::row(labels, limit))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(commit.subject.clone())),
-            )
+            .child(one_line("subject", SharedString::from(commit.subject.clone())).flex_1())
             .when(columns.author, |this| {
                 this.child(
-                    caption(author.clone(), cx)
+                    one_line_caption("author", author.clone(), cx)
                         .flex_none()
-                        .w(AUTHOR_WIDTH)
-                        .truncate(),
+                        .w(AUTHOR_WIDTH),
                 )
             })
             .when(columns.age, |this| {
@@ -536,17 +597,18 @@ impl CommitList {
                 )
             });
         let this = cx.weak_entity();
-        ListItem::new(("commit", index))
-            .role(Role::ListItem)
-            .accessibility_label(format!("{}, {author}, {age}", commit.subject))
-            .selected(self.selection.contains(&id))
+        let label = format!("{}, {author}, {age}", commit.subject);
+        // VoiceOver follows only one of the selected rows.
+        let is_current = self.focus.is_focused(window) && self.selection.cursor() == Some(&id);
+        let row = list_item(("commit", index), label, self.selection.contains(&id))
+            .when(is_current, |this| this.aria_active_descendant())
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()
             .pl(if self.graph_width().is_some() {
-                px(8.)
+                GRAPH_MARGIN
             } else {
-                px(16.)
+                TEXT_MARGIN
             })
             // The scrollbar covers the end of the row.
             .pr_4()
@@ -561,7 +623,8 @@ impl CommitList {
                     this.selection.select_for_menu(id);
                     this.change_selection(cx);
                 }),
-            )
+            );
+        item_row(index, id, row)
             .context_menu(move |menu, _, cx| {
                 let Some(this) = this.upgrade() else {
                     return menu;
@@ -601,7 +664,7 @@ impl CommitList {
         let now = format::now();
         range
             .map(|row| match row.checked_sub(offset) {
-                Some(index) => self.render_commit(index, columns, now, cx),
+                Some(index) => self.render_commit(index, columns, now, window, cx),
                 None => self.render_changes(cx),
             })
             .collect()
@@ -616,40 +679,48 @@ impl CommitList {
             };
             return reading(text, cx).into_any_element();
         }
-        let placeholder = match (&self.end, &self.query.filter) {
+        let content = match (&self.end, &self.query.filter) {
             (End::Failed(error), _) => {
-                Placeholder::new(IconName::CircleAlert, "Git cannot show the commits")
-                    .explanation(error.clone())
+                let title = "Git cannot show the commits";
+                explained(IconName::CircleAlert, title, error.clone())
             }
-            (End::Stopped, _) => Placeholder::new(IconName::Search, "You stopped the search")
-                .explanation("Nenrin found no commit until then."),
+            (End::Stopped, _) => explained(
+                IconName::Search,
+                "You stopped the search",
+                "Nenrin found no commit until then.",
+            ),
             (End::Complete, Filter::None) => {
-                Placeholder::new(IconName::GitGraph, "There are no commits")
-                    .explanation("The first commit of your changes starts the history.")
-                    .action(
-                        Button::new("show-changes")
-                            .label("Show the changes")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let page = Destination::Page(Page::Changes);
-                                this.model.update(cx, |model, cx| model.show(page, cx));
-                            })),
-                    )
-            }
-            (End::Complete, Filter::Text(_)) => {
-                Placeholder::new(IconName::Search, "No commit matches").explanation(
-                    "The search compares the message, the author, and the start of the ID.",
+                let show = Button::new("show-changes")
+                    .outline()
+                    .label("Show the changes")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let page = Destination::Page(Page::Changes);
+                        this.model.update(cx, |model, cx| model.show(page, cx));
+                    }));
+                explained(
+                    IconName::GitGraph,
+                    "There are no commits",
+                    "The first commit of your changes starts the history.",
                 )
+                .content(empty_actions([show]))
             }
-            (End::Complete, Filter::Path(_)) => {
-                Placeholder::new(IconName::Search, "No commit changes this file")
-                    .explanation("Write the complete path from the folder of the repository.")
-            }
-            (End::Complete, Filter::Content(_)) => {
-                Placeholder::new(IconName::Search, "No commit adds or removes this text")
-                    .explanation("The search distinguishes upper case and lower case.")
-            }
+            (End::Complete, Filter::Text(_)) => explained(
+                IconName::Search,
+                "No commit matches",
+                "The search compares the message, the author, and the start of the ID.",
+            ),
+            (End::Complete, Filter::Path(_)) => explained(
+                IconName::Search,
+                "No commit changes this file",
+                "Write the complete path from the folder of the repository.",
+            ),
+            (End::Complete, Filter::Content(_)) => explained(
+                IconName::Search,
+                "No commit adds or removes this text",
+                "The search distinguishes upper case and lower case.",
+            ),
         };
-        placeholder.render(cx).into_any_element()
+        content.into_any_element()
     }
 }
 
@@ -713,11 +784,20 @@ impl Render for CommitList {
         if count == 0 {
             return list.child(self.render_empty(cx)).into_any_element();
         }
+        self.update_graph_scroll();
+        let scrolls = self.graph_width().is_some() && self.graph_scroll.is_needed();
         list.child(
             uniform_list("rows", count, cx.processor(Self::render_rows))
                 .size_full()
                 .track_scroll(&self.scroll),
         )
+        .when(scrolls, |this| {
+            let events = div().absolute().inset_0();
+            this.child(events.on_scroll(cx.listener(|this, event, window, cx| {
+                this.scroll_graph(event, window, cx);
+            })))
+            .child(Scrollbar::horizontal(&self.graph_scroll))
+        })
         .child(Scrollbar::vertical(&self.scroll))
         .into_any_element()
     }

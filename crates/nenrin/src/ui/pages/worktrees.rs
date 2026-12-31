@@ -1,6 +1,11 @@
 //! The page with the state of all worktrees.
 
-use std::{cmp::Reverse, collections::VecDeque, ops::Range, path::PathBuf};
+use std::{
+    cmp::Reverse,
+    collections::VecDeque,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
@@ -11,11 +16,11 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        list::ListItem,
         menu::ContextMenuExt as _,
+        radio::{Radio, RadioGroup},
         scroll::Scrollbar,
         spinner::Spinner,
-        tab::{Tab, TabBar},
+        tag::Tag,
         tooltip::Tooltip,
         v_flex,
     },
@@ -38,7 +43,10 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::worktrees as commands,
-        elements::{Placeholder, badge, caption, copy, header, icon_button, quiet_icon, reading},
+        elements::{
+            caption, copy, empty_actions, explained, header, icon_button, item_row, list_item,
+            one_line, one_line_caption, quiet_icon, reading, state_tag,
+        },
         notices,
         selection::Selection,
         sidebar::{distance, worktree_name},
@@ -219,27 +227,35 @@ impl WorktreesPage {
     }
 
     /// Reads all worktrees in the background.
-    fn read(&mut self, cx: &mut Context<Self>) {
+    fn read(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.is_outdated = false;
         self.is_reading = true;
         let repository = self.model.read(cx).repository().clone();
         let reading = cx.background_spawn(async move { repository.worktree_overview() });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = reading.await;
             // The window can show another repository.
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.is_reading = false;
-                this.install(result, cx);
+                this.install(result, window, cx);
             });
         })
         .detach();
     }
 
-    fn install(&mut self, result: Result<Vec<WorktreeOverview>, Error>, cx: &mut Context<Self>) {
+    fn install(
+        &mut self,
+        result: Result<Vec<WorktreeOverview>, Error>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(worktrees) => {
+                // The list is also empty after an error.
+                let was_empty = self.worktrees().is_empty();
                 self.set_worktrees(worktrees, cx);
-                if self.selection.is_empty()
+                if was_empty
+                    && self.selection.is_free(&self.focus, window)
                     && let Some(first) = self.paths().first()
                 {
                     self.selection.select(first.clone());
@@ -271,10 +287,13 @@ impl WorktreesPage {
         cx.notify();
     }
 
-    fn selected(&self) -> Option<&WorktreeOverview> {
-        let cursor = self.selection.cursor()?;
+    fn find(&self, path: &Path) -> Option<&WorktreeOverview> {
         let mut worktrees = self.worktrees().iter();
-        worktrees.find(|overview| overview.worktree.path == *cursor)
+        worktrees.find(|overview| overview.worktree.path == path)
+    }
+
+    fn selected(&self) -> Option<&WorktreeOverview> {
+        self.find(self.selection.cursor()?)
     }
 
     /// Shows a worktree in this window.
@@ -449,6 +468,7 @@ fn progress(operation: &InProgress) -> String {
         InProgress::Rebase { step, total, .. } => format!("Rebase at step {step} of {total}"),
         InProgress::CherryPick => "Cherry-pick in progress".to_owned(),
         InProgress::Revert => "Revert in progress".to_owned(),
+        InProgress::Patches { step, total } => format!("Patch {step} of {total}"),
         InProgress::Bisect => "Bisect in progress".to_owned(),
     }
 }
@@ -462,12 +482,18 @@ impl WorktreesPage {
             .child(div().flex_1())
             .when(finished > 1 || is_removing, |this| {
                 let count = format::count(finished, "finished worktree");
+                let label = SharedString::from(format!("Remove {count}…"));
                 this.child(
                     Button::new("remove-finished")
                         .ghost()
                         .small()
                         .icon(IconName::Trash)
-                        .label(format!("Remove {count}…"))
+                        // A narrow window cuts the text and keeps the other controls.
+                        .min_w_0()
+                        .flex_shrink(1.)
+                        .accessibility_label(label.clone())
+                        .tooltip(label.clone())
+                        .child(div().min_w_0().truncate().child(label))
                         .loading(is_removing)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.remove_finished(window, cx);
@@ -476,12 +502,12 @@ impl WorktreesPage {
             })
             .when(self.worktrees().len() > 1, |this| {
                 this.child(
-                    TabBar::new("order")
-                        .segmented()
-                        .xsmall()
-                        .selected_index(selected.unwrap_or_default())
-                        .children(Order::ALL.map(|order| Tab::new().label(order.label())))
-                        .on_click(cx.listener(|this, index: &usize, _, cx| {
+                    RadioGroup::horizontal("order")
+                        .flex_none()
+                        .px_1()
+                        .selected_index(selected)
+                        .children(Order::ALL.map(|order| Radio::from(order.label()).xsmall()))
+                        .on_change(cx.listener(|this, index: &usize, _, cx| {
                             this.set_order(Order::ALL[*index], cx);
                         })),
                 )
@@ -496,7 +522,9 @@ impl WorktreesPage {
             )
     }
 
-    fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// Shows a worktree. The list of GPUI Kit knows its selected row only by its position, so a
+    /// uniform list draws only the visible rows, and [`Selection`] keeps the selected worktree.
+    fn render_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(overview) = self.worktrees().get(index) else {
             return div().into_any_element();
         };
@@ -519,6 +547,7 @@ impl WorktreesPage {
             .chain(texts)
             .collect();
         let is_selected = self.selection.contains(&worktree.path);
+        let is_current = self.focus.is_focused(window) && is_selected;
         let (_, location) = format::name_and_location(&worktree.path);
 
         let icon = if is_open {
@@ -533,26 +562,26 @@ impl WorktreesPage {
         let title = h_flex()
             .min_w_0()
             .gap_2()
-            .child(div().min_w_0().truncate().font_semibold().child(name))
+            .child(one_line("name", name).font_semibold())
             .child(
                 h_flex()
                     .min_w_0()
                     .gap_1()
                     .text_color(theme.muted_foreground)
                     .child(quiet_icon(head_icon, cx).xsmall())
-                    .child(div().min_w_0().truncate().child(worktree.head.label())),
+                    .child(one_line("head", worktree.head.label())),
             )
             .when(is_open, |this| {
-                this.child(badge("In this window", theme.primary))
+                this.child(state_tag(Tag::primary().outline(), "In this window"))
             });
         let facts = h_flex()
             .min_w_0()
             .gap_4()
             .overflow_hidden()
             .text_size(CAPTION)
-            .children(states.into_iter().map(|state| {
+            .children(states.into_iter().enumerate().map(|(index, state)| {
                 h_flex()
-                    .flex_none()
+                    .min_w_0()
                     .gap_1()
                     .text_color(state.color)
                     .children(
@@ -560,12 +589,12 @@ impl WorktreesPage {
                             .icon
                             .map(|icon| Icon::new(icon).xsmall().text_color(state.color)),
                     )
-                    .child(state.text)
+                    .child(one_line(("state", index), state.text))
             }));
         let commit = h_flex()
             .min_w_0()
             .gap_2()
-            .child(caption(overview.subject.clone(), cx).min_w_0().truncate())
+            .child(one_line_caption("subject", overview.subject.clone(), cx))
             .children(overview.committed_at.map(|time| {
                 caption(format::age(time, format::now()), cx)
                     .id("age")
@@ -575,15 +604,14 @@ impl WorktreesPage {
                     })
             }));
 
-        ListItem::new(("worktree", index))
+        let row = list_item(("worktree", index), label.join(", "), is_selected)
+            .when(is_current, |this| this.aria_active_descendant())
             .group(ROW_GROUP)
             .w_full()
             .h(ROW_HEIGHT)
             .px_4()
             .py_0()
             .text_size(BODY)
-            .selected(is_selected)
-            .accessibility_label(label.join(", "))
             .child(
                 h_flex()
                     .h(ROW_HEIGHT)
@@ -614,23 +642,28 @@ impl WorktreesPage {
                                     .child(Spinner::new().xsmall())
                                     .child(caption("Removing…", cx))
                             } else {
-                                self.render_commands(index, is_open, is_selected, cx)
+                                self.render_commands(overview, is_open, is_selected, cx)
                             })
-                            .child(caption(location, cx).truncate()),
+                            .child(one_line_caption("location", location, cx).max_w_full()),
                     ),
             )
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.click(index, window, cx);
-                if event.click_count() > 1
-                    && let Some(overview) = this.selected()
-                {
-                    this.open(&overview.worktree.clone(), cx);
+            .on_click(cx.listener({
+                let worktree = worktree.clone();
+                move |this, event: &ClickEvent, window, cx| {
+                    this.click(&worktree.path, window, cx);
+                    if event.click_count() > 1 {
+                        this.open(&worktree, cx);
+                    }
                 }
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, window, cx| this.click(index, window, cx)),
-            )
+                cx.listener({
+                    let path = worktree.path.clone();
+                    move |this, _, window, cx| this.click(&path, window, cx)
+                }),
+            );
+        item_row(index, worktree.path.display(), row)
             .context_menu({
                 let (model, worktree) = (self.model.clone(), worktree.clone());
                 move |menu, _, _| commands::worktree_menu(menu, &model, &worktree)
@@ -638,10 +671,11 @@ impl WorktreesPage {
             .into_any_element()
     }
 
-    fn click(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Selects a worktree. It can be gone since the latest drawing.
+    fn click(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        if let Some(overview) = self.worktrees().get(index) {
-            self.selection.select(overview.worktree.path.clone());
+        if self.find(path).is_some() {
+            self.selection.select(path.to_owned());
         }
         cx.notify();
     }
@@ -650,24 +684,28 @@ impl WorktreesPage {
     /// selected row.
     fn render_commands(
         &self,
-        index: usize,
+        overview: &WorktreeOverview,
         is_open: bool,
         is_selected: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let Some(overview) = self.worktrees().get(index) else {
-            return div();
-        };
         let worktree = &overview.worktree;
         let is_missing = worktree.is_missing;
         let root = self.model.read(cx).repository().root();
         let obstacle = commands::removal_obstacle(worktree, root);
         let path = || worktree.path.clone();
-        let remove = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            if let Some(overview) = this.worktrees().get(index).cloned() {
-                this.remove(&overview, window, cx);
-            }
-        });
+        let remove = {
+            let path = path();
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if let Some(overview) = this.find(&path).cloned() {
+                    this.remove(&overview, window, cx);
+                }
+            })
+        };
+        let open = {
+            let worktree = worktree.clone();
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.open(&worktree, cx))
+        };
         let buttons = h_flex()
             .id("commands")
             .gap_0p5()
@@ -729,11 +767,7 @@ impl WorktreesPage {
                         .label("Open")
                         .tab_stop(false)
                         .tooltip("Show this worktree in the window")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(overview) = this.worktrees().get(index) {
-                                this.open(&overview.worktree.clone(), cx);
-                            }
-                        })),
+                        .on_click(open),
                 )
             });
         div()
@@ -778,9 +812,9 @@ impl WorktreesPage {
                 uniform_list(
                     "rows",
                     self.worktrees().len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
+                    cx.processor(|this, range: Range<usize>, window, cx| {
                         range
-                            .map(|index| this.render_row(index, cx))
+                            .map(|index| this.render_row(index, window, cx))
                             .collect::<Vec<_>>()
                     }),
                 )
@@ -793,33 +827,30 @@ impl WorktreesPage {
 }
 
 impl Render for WorktreesPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The window calls this function only while the page is visible.
         if self.is_outdated && !self.is_reading {
-            self.read(cx);
+            self.read(window, cx);
         }
         let content = match &self.content {
             Content::Reading => reading("Reading the worktrees…", cx).into_any_element(),
             Content::Failed(error) => {
-                Placeholder::new(IconName::CircleAlert, "Git cannot read the worktrees")
-                    .explanation(error.clone())
-                    .render(cx)
-                    .into_any_element()
+                let title = "Git cannot read the worktrees";
+                explained(IconName::CircleAlert, title, error.clone()).into_any_element()
             }
             Content::Worktrees(worktrees) if worktrees.len() < 2 => {
-                Placeholder::new(IconName::FolderGit2, "There is one worktree")
-                    .explanation(
-                        "A worktree is another folder with its own branch. You can work on \
-                         several branches at the same time, and this page shows the state of all.",
-                    )
-                    .action(
-                        Button::new("add-first")
-                            .primary()
-                            .label("New worktree…")
-                            .on_click(dispatch(AddWorktree)),
-                    )
-                    .render(cx)
-                    .into_any_element()
+                let add = Button::new("add-first")
+                    .primary()
+                    .label("New worktree…")
+                    .on_click(dispatch(AddWorktree));
+                explained(
+                    IconName::FolderGit2,
+                    "There is one worktree",
+                    "A worktree is another folder with its own branch. You can work on several \
+                     branches at the same time, and this page shows the state of all.",
+                )
+                .content(empty_actions([add]))
+                .into_any_element()
             }
             Content::Worktrees(_) => self.render_list(cx),
         };

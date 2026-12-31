@@ -5,11 +5,21 @@
 
 use std::{ffi::OsString, os::unix::ffi::OsStrExt as _, path::PathBuf};
 
-use crate::{Control, Error, Repository, git::display_command};
+use crate::{
+    Control, Error, Repository,
+    git::{Call, display_command},
+};
 
 /// The number of paths in the text of a command. More paths are not readable, and
 /// they would fill the list of operations.
 const MAX_DISPLAYED_PATHS: usize = 20;
+
+/// The option that keeps the content of submodules. With the setting `submodule.recurse`,
+/// Git would replace the content, and an undo could not restore it.
+pub(crate) const KEEP_SUBMODULES: &str = "--no-recurse-submodules";
+/// The arguments with the effect of [`KEEP_SUBMODULES`] for commands without the option.
+/// These commands run `git reset` or `git checkout`.
+pub(crate) const KEEP_SUBMODULES_IN_STEPS: &[&str] = &["-c", "submodule.recurse=false"];
 
 /// A run of Git.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +108,11 @@ impl Invocation {
 
     /// Runs Git, and returns everything that it printed.
     pub fn run(&self, repository: &Repository, control: &Control) -> Result<String, Error> {
+        self.call(repository).run(control)
+    }
+
+    /// Prepares the run in a repository.
+    pub fn call<'a>(&self, repository: &'a Repository) -> Call<'a> {
         let mut call = repository.call(&self.arguments);
         if self.paths.is_empty() {
             call = call.input(self.input.clone());
@@ -111,7 +126,7 @@ impl Invocation {
         for (name, value) in &self.environment {
             call = call.env(name, value);
         }
-        call.run(control)
+        call
     }
 }
 

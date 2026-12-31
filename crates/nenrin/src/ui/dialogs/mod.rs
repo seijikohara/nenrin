@@ -9,6 +9,7 @@ pub mod branches;
 pub mod commits;
 mod divergence;
 mod merges;
+pub mod recovery;
 pub mod remotes;
 pub mod repositories;
 pub mod settings;
@@ -27,16 +28,17 @@ use gpui_kit::{
     App, Div, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, RenderOnce,
     SharedString, Styled as _, Window,
     component::{
-        ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::{Dialog, DialogEntrance, DialogFooter},
+        form::{self, Field},
         v_flex,
     },
     div, px, relative,
 };
 use nenrin_git::Operation;
 
-use super::{elements::code, held_keys};
+use super::elements::code;
 use crate::{
     model::RepositoryModel,
     theme::{BODY, CAPTION},
@@ -237,7 +239,7 @@ fn open(
         let on_key = perform.clone();
         let own_focus = own_focus.clone();
         let is_dangerous = style.is_dangerous;
-        let button = held_keys::ignore_in_button(Button::new("perform"))
+        let button = Button::new("perform")
             .label(style.button)
             .track_focus(&perform_focus)
             .disabled(operations.is_err())
@@ -256,15 +258,14 @@ fn open(
             .w(px(style.width))
             .entrance(DialogEntrance::FadeSlide)
             .child(
-                held_keys::ignore_in_dialog(v_flex())
+                v_flex()
                     .gap_4()
                     .child(content.clone())
                     .children(outcome(&operations, cx)),
             )
             // The library calls this for the Return key while no button has the focus.
             // An operation without an undo needs its button. The dialog itself has the
-            // focus after its focused element disappeared. The user then sees no focus,
-            // and `held_keys` cannot remove the repeats of the key.
+            // focus after its focused element disappeared. The user then sees no focus.
             .on_ok(move |_, window, cx| {
                 let is_lost = own_focus
                     .get()
@@ -296,12 +297,13 @@ fn open(
 /// Returns a button that closes the dialog. The wrappers of the library ignore the
 /// keyboard, so the Return key on Cancel would perform the operation.
 fn close_button(id: &'static str, label: &'static str) -> Button {
-    held_keys::ignore_in_button(Button::new(id))
+    Button::new(id)
         .label(label)
         .on_click(|_, window, cx| window.close_dialog(cx))
 }
 
 /// Shows the commands that will run, or the reason why no command can run.
+/// A reason can concern several fields, so the error of one `Field` does not fit.
 fn outcome(
     operations: &Result<Vec<Operation>, SharedString>,
     cx: &App,
@@ -332,12 +334,20 @@ fn outcome(
     }
 }
 
-/// Shows a field with its label.
-pub fn field(label: impl Into<SharedString>, input: impl IntoElement) -> impl IntoElement {
-    v_flex()
-        .gap_1p5()
-        .child(div().text_size(BODY).font_medium().child(label.into()))
-        .child(input)
+/// Returns the container for the fields of a dialog.
+pub fn fields() -> form::Form {
+    // The size sets only the space between a field, its label, and its description.
+    form::Form::vertical().large().gap_4().label_text_size(BODY)
+}
+
+/// Returns a field with its label. VoiceOver reads the name of the control inside.
+pub fn field(label: impl Into<SharedString>, input: impl IntoElement) -> Field {
+    Field::new().label(label.into()).child(input)
+}
+
+/// Returns a field for a control that shows its own label.
+pub fn unlabeled(input: impl IntoElement) -> Field {
+    Field::new().label_indent(false).child(input)
 }
 
 /// Shows the explanation of an option below it.
@@ -469,7 +479,7 @@ mod tests {
         ] {
             for key in ["enter", "space"] {
                 window.open(open);
-                window.hold(key);
+                window.repeat(key);
                 assert!(window.has("Cancel"), "{key} keeps the dialog with {button}");
                 assert!(window.snapshot().journal.is_empty(), "{key} runs {button}");
                 window.click("Cancel");
@@ -493,7 +503,7 @@ mod tests {
         // The focused element disappears, and the dialog itself gets the focus.
         window.update(|window, cx| window.blur(cx));
         window.settle();
-        window.hold("enter");
+        window.repeat("enter");
         window.press("enter");
         assert!(window.has("Cancel"));
         assert!(window.snapshot().journal.is_empty());

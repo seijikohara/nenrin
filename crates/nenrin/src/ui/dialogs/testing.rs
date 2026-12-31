@@ -6,29 +6,48 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    AppContext as _, ElementId, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
-    PlatformInput, TestAppContext, VisualTestContext, Window,
+    AppContext as _, Bounds, ElementId, Entity, KeyDownEvent, Keystroke, Modifiers, Pixels,
+    PlatformInput, Role, TestAppContext, VisualTestContext, Window,
     base::{
         Root,
         test_support::{ElementSnapshot, snapshots},
     },
-    test::TestWindowExt as _,
+    px,
+    test::{TestEventExt as _, TestWindowExt as _},
 };
 use nenrin_git::{Repository, testing};
 
 use crate::{
-    actions,
+    MIN_WINDOW_SIZE, actions,
     model::{RepositoryModel, Snapshot},
     settings::{Settings, Values},
     theme,
-    ui::Shell,
+    ui::{Shell, held_keys::HeldKey},
 };
 
 /// More than the time of a transition.
 const TRANSITION: Duration = Duration::from_millis(400);
 
+/// The number of events that macOS sends while a test holds a key.
+const REPEATS: usize = 3;
+
 /// More than the number of controls in a dialog.
 const FOCUS_STEPS: usize = 20;
+
+/// The controls that a small window must not cut.
+const CONTROLS: [Role; 6] = [
+    Role::Button,
+    Role::CheckBox,
+    Role::RadioButton,
+    Role::Switch,
+    Role::TextInput,
+    Role::MultilineTextInput,
+];
+/// The buttons in the last line of a dialog.
+const CANCEL: &str = "cancel";
+const PERFORM: &str = "perform";
+/// Less than the space between two controls.
+const TOLERANCE: Pixels = px(1.);
 
 /// The window of the app. The tests find the controls by their accessible names.
 pub struct TestWindow {
@@ -108,6 +127,60 @@ impl TestWindow {
         Snapshot::read(&repository).unwrap()
     }
 
+    /// Uses the smallest size of the window, and a size that is larger than the largest text.
+    pub fn shrink(&mut self) {
+        self.cx.simulate_resize(MIN_WINDOW_SIZE);
+        self.update(|_, cx| Settings::update(cx, |values| values.text_size = u8::MAX));
+    }
+
+    /// Returns the controls that the user cannot reach: a part is outside the window, or
+    /// another control covers the same place. A page below a dialog does not count, and the
+    /// rows of a conflict have a scrollbar.
+    pub fn unreachable(&mut self) -> Vec<String> {
+        let (dialog, places) = (ElementId::from("dialog"), ElementId::from("places"));
+        self.settle();
+        let mut controls = self.cx.update(|window, _| snapshots(window));
+        controls.retain(|control| {
+            control.role().is_some_and(|role| CONTROLS.contains(&role))
+                && !control.path().contains(&places)
+        });
+        let has_dialog = controls.iter().any(|it| it.path().contains(&dialog));
+        if has_dialog {
+            controls.retain(|control| control.path().contains(&dialog));
+        }
+        let size = self.cx.update(|window, _| window.viewport_size());
+        let name = |control: &ElementSnapshot| control.label().unwrap_or("?").to_owned();
+        let mut problems = Vec::new();
+        for (index, control) in controls.iter().enumerate() {
+            let bounds = control.bounds();
+            // The other parts of a dialog scroll, but its last line with the buttons does not.
+            let is_below = [CANCEL, PERFORM]
+                .iter()
+                .any(|id| control.path().ends_with(&[(*id).into()]))
+                && bounds.bottom() > size.height;
+            if bounds.left() < px(0.) || bounds.right() > size.width + TOLERANCE || is_below {
+                problems.push(format!("{} is outside", name(control)));
+            }
+            for other in controls[index + 1..].iter().filter(|it| it.visible()) {
+                // A field contains its own buttons.
+                let is_part = [control, other]
+                    .iter()
+                    .any(|it| it.role() == Some(Role::TextInput));
+                let common = bounds.intersect(&other.bounds()).size;
+                // The content of a dialog scrolls behind its last line.
+                if control.visible()
+                    && !has_dialog
+                    && !is_part
+                    && common.width > TOLERANCE
+                    && common.height > TOLERANCE
+                {
+                    problems.push(format!("{} covers {}", name(other), name(control)));
+                }
+            }
+        }
+        problems
+    }
+
     /// Returns the controls that the user can see.
     fn controls(&mut self) -> Vec<ElementSnapshot> {
         self.settle();
@@ -148,6 +221,14 @@ impl TestWindow {
             let labels: Vec<_> = controls.iter().filter_map(ElementSnapshot::label).collect();
             panic!("{label:?} is not visible: {labels:?}")
         })
+    }
+
+    /// Returns the place of a control, also if the user must scroll to it.
+    pub fn place(&mut self, label: &str) -> Bounds<Pixels> {
+        let controls = self.update(|window, _| snapshots(window));
+        let mut controls = controls.into_iter();
+        let control = controls.find(|control| control.label() == Some(label));
+        control.unwrap().bounds()
     }
 
     /// Clicks the control with an accessible name.
@@ -195,17 +276,35 @@ impl TestWindow {
     }
 
     /// Sends the repeats of a key that went down before, and releases it.
-    pub fn hold(&mut self, key: &'static str) {
-        let keystroke = Keystroke::parse(key).unwrap();
-        let down = PlatformInput::KeyDown(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: true,
-            prefer_character_input: false,
-        });
-        let up = PlatformInput::KeyUp(KeyUpEvent { keystroke });
-        for event in [down.clone(), down, up] {
-            self.update(|window, cx| window.dispatch_event(event, cx));
+    pub fn repeat(&mut self, key: &'static str) {
+        self.cx.update(|_, cx| cx.set_global(HeldKey(|| true)));
+        let keystroke = Keystroke::parse(key).unwrap().with_simulated_ime();
+        // macOS writes no text while the user holds the Command key.
+        let types = !keystroke.modifiers.platform;
+        let character = keystroke.key_char.clone().filter(|_| types);
+        for _ in 0..REPEATS {
+            let event = PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+            let character = character.clone();
+            self.update(|window, cx| {
+                let result = window.dispatch_event(event, cx);
+                // macOS writes the character if no part of the window uses the key.
+                if let Some(character) = character.filter(|_| result.propagate) {
+                    window.input(&character, cx);
+                }
+            });
         }
+        self.cx.update(|_, cx| cx.set_global(HeldKey(|| false)));
+        self.update(|window, cx| window.key_up(key, cx));
+    }
+
+    /// Presses a key, holds it, and releases it.
+    pub fn hold(&mut self, key: &'static str) {
+        self.update(|window, cx| window.key_down(key, false, cx));
+        self.repeat(key);
     }
 
     /// Replaces the text in the focused field.

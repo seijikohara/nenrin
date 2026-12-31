@@ -1,31 +1,62 @@
-//! The messages that the user wrote, but that no commit contains yet.
+//! The texts that the user wrote, but that no commit and no file contains yet.
 //!
 //! The app has at most one draft for each worktree. A file keeps the drafts until the
 //! next start.
 
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    io::{self, BufWriter, Write},
     os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
 };
 
-use nenrin_git::Oid;
+use nenrin_git::{Oid, Operation};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 /// The path of the file in the home folder.
 const FILE: &str = "Library/Application Support/Nenrin/drafts.json";
-/// A message can contain confidential text, so other users have no access.
+/// A text can be confidential, so other users have no access.
 const FOLDER_MODE: u32 = 0o700;
 
-/// The messages that the user wrote in a worktree.
+/// The versions of a file with a conflict in the index: the common ancestor, "ours", and
+/// "theirs". Another conflict in the same file has other versions.
+pub type ConflictId = [Option<Oid>; 3];
+
+/// The texts that the user wrote in a worktree.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     /// The message for the next new commit.
     pub message: String,
     /// The changed message of an existing commit.
     pub amended: Option<AmendedMessage>,
+    /// The edited texts for files with conflicts. An older version of the app wrote none.
+    #[serde(default)]
+    pub results: BTreeMap<PathBuf, EditedResult>,
+    /// The edited texts whose conflicts ended. The user copies or discards them.
+    #[serde(default)]
+    pub kept: Vec<KeptText>,
+}
+
+/// A text that replaces the content of a file with conflicts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditedResult {
+    /// The conflict that the text resolves. An older version of the app did not write it.
+    #[serde(default)]
+    pub conflict: Option<ConflictId>,
+    /// The content of the file on the disk when the user started.
+    pub original: String,
+    /// The text in the editor, which has neither a byte order mark nor carriage returns.
+    pub text: String,
+}
+
+/// An edited text that no conflict needs any more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptText {
+    /// The file that had the conflict.
+    pub path: PathBuf,
+    pub text: String,
 }
 
 /// A message that replaces the message of a commit.
@@ -34,6 +65,14 @@ pub struct AmendedMessage {
     /// The commit before the change. The message does not fit another commit.
     pub id: Oid,
     pub message: String,
+}
+
+/// Returns whether the operation discards the edited results. The user agreed to the loss.
+///
+/// The end of a search for a faulty commit has no step. It asks nothing and keeps the
+/// conflicts, so the results stay.
+pub fn discards_results(operation: &Operation) -> bool {
+    matches!(operation, Operation::Abort { step: Some(_) })
 }
 
 /// The drafts for the folders of the worktrees.
@@ -57,7 +96,10 @@ pub fn file() -> Option<PathBuf> {
 impl Draft {
     /// Returns whether the user wrote no text.
     fn is_empty(&self) -> bool {
-        self.message.trim().is_empty() && self.amended.is_none()
+        self.message.trim().is_empty()
+            && self.amended.is_none()
+            && self.results.is_empty()
+            && self.kept.is_empty()
     }
 }
 
@@ -70,7 +112,7 @@ impl Drafts {
         let mut is_unreadable = false;
         let drafts = read(&file).unwrap_or_else(|error| {
             let path = file.display();
-            log::error!("the messages in {path} are not readable: {error}");
+            log::error!("the texts in {path} are not readable: {error}");
             if let Err(error) = set_aside(&file) {
                 log::error!("the file {path} keeps its name: {error}");
                 is_unreadable = true;
@@ -138,10 +180,19 @@ impl Drafts {
             .create(folder)?;
         // Only the user can read the new file. The rename keeps this permission.
         let new = NamedTempFile::new_in(folder)?;
-        serde_json::to_writer(&new, &self.drafts)?;
+        write_to(&new, &self.drafts)?;
         new.persist(file)?;
         Ok(())
     }
+}
+
+/// Writes the drafts with few calls. The library writes each part of a text on its own,
+/// and the window waits for the end.
+fn write_to(output: impl Write, drafts: &BTreeMap<PathBuf, Draft>) -> io::Result<()> {
+    let mut output = BufWriter::new(output);
+    serde_json::to_writer(&mut output, drafts)?;
+    // Without this call, a failure would stay unknown.
+    output.flush()
 }
 
 fn read(file: &Path) -> io::Result<BTreeMap<PathBuf, Draft>> {
@@ -177,7 +228,7 @@ mod tests {
     fn draft(message: &str) -> Draft {
         Draft {
             message: message.to_owned(),
-            amended: None,
+            ..Draft::default()
         }
     }
 
@@ -195,6 +246,18 @@ mod tests {
                 id: "1".repeat(40).parse().unwrap(),
                 message: "Better".to_owned(),
             }),
+            results: BTreeMap::from([(
+                PathBuf::from("src/é.rs"),
+                EditedResult {
+                    conflict: Some([None, Some("2".repeat(40).parse().unwrap()), None]),
+                    original: "\u{feff}one\r\n".to_owned(),
+                    text: "two\n".to_owned(),
+                },
+            )]),
+            kept: vec![KeptText {
+                path: PathBuf::from("a.txt"),
+                text: "three\n".to_owned(),
+            }],
         };
         drafts.set(first, both.clone()).unwrap();
         drafts.set(second, draft("Add a file")).unwrap();
@@ -208,6 +271,65 @@ mod tests {
         assert_eq!(mode(file.parent().unwrap()), FOLDER_MODE);
         // No temporary file stays.
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    /// Counts the calls that a file would receive.
+    #[derive(Default)]
+    struct Output {
+        calls: usize,
+        bytes: usize,
+        /// The size of the disk.
+        limit: Option<usize>,
+    }
+
+    impl Write for &mut Output {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self
+                .limit
+                .is_some_and(|limit| self.bytes + bytes.len() > limit)
+            {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.calls += 1;
+            self.bytes += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_long_text_needs_few_calls() {
+        // JSON writes each end of a line in two characters.
+        let text = "a line with \"quotes\"\n".repeat(10_000);
+        let drafts = BTreeMap::from([(PathBuf::from("/work"), draft(&text))]);
+        let mut output = Output::default();
+        write_to(&mut output, &drafts).unwrap();
+        assert!(output.bytes > text.len());
+        assert!(output.calls < 100, "{} calls", output.calls);
+    }
+
+    #[test]
+    fn a_full_disk_is_an_error() {
+        let drafts = BTreeMap::from([(PathBuf::from("/work"), draft("Add a file"))]);
+        let mut output = Output {
+            limit: Some(1),
+            ..Output::default()
+        };
+        // The text is shorter than a buffer, so only the last call can fail.
+        let error = write_to(&mut output, &drafts).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    }
+
+    #[test]
+    fn a_file_of_an_older_version_is_readable() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("drafts.json");
+        fs::write(&file, r#"{"/work":{"message":"Text","amended":null}}"#).unwrap();
+        let drafts = Drafts::open(file);
+        assert_eq!(drafts.get(Path::new("/work")), Some(&draft("Text")));
     }
 
     #[test]

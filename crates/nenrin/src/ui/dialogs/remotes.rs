@@ -21,14 +21,14 @@ use gpui_kit::{
 use nenrin_git::{Error, Operation, Remote, RemoteBranchName};
 
 pub use super::divergence::{resolve_pull, resolve_push};
-use super::{Form, Style, WIDTH, check_name, close_button, confirm, field, hint, open_form};
+use super::{Form, Style, WIDTH, check_name, close_button, confirm, field, fields, open_form};
 use crate::{
     assets::IconName,
     format,
     model::{RepositoryModel, Snapshot},
     theme::BODY,
     ui::{
-        elements::{caption, icon_button},
+        elements::{icon_button, one_line, one_line_caption},
         notices,
     },
 };
@@ -171,9 +171,8 @@ impl Form for PushBranch {
 }
 
 impl Render for PushBranch {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_4()
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fields()
             .child(field(
                 "Remote",
                 Select::new(&self.remote)
@@ -181,13 +180,11 @@ impl Render for PushBranch {
                     .accessibility_label("Remote"),
             ))
             .child(
-                v_flex()
-                    .gap_1p5()
-                    .child(field(
-                        "Branch on the remote",
-                        Input::new(&self.name).aria_label("Branch on the remote"),
-                    ))
-                    .child(hint("The next push uses the same branch.", cx)),
+                field(
+                    "Branch on the remote",
+                    Input::new(&self.name).aria_label("Branch on the remote"),
+                )
+                .description("The next push uses the same branch."),
             )
     }
 }
@@ -267,13 +264,11 @@ impl Render for RemoteList {
                         .min_w_0()
                         .gap_0p5()
                         .child(
-                            div()
+                            one_line("name", remote.name.clone())
                                 .text_size(BODY)
-                                .font_medium()
-                                .truncate()
-                                .child(remote.name.clone()),
+                                .font_medium(),
                         )
-                        .child(caption(address, cx).font_family(mono.clone()).truncate()),
+                        .child(one_line_caption("address", address, cx).font_family(mono.clone())),
                 )
                 .child(icon_button("edit", IconName::Pencil, "Change the address").on_click(edit))
                 .child(icon_button("remove", IconName::Trash, "Remove").on_click(remove));
@@ -468,24 +463,16 @@ impl Form for EditRemote {
 }
 
 impl Render for EditRemote {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let is_new = self.previous.is_none();
-        v_flex()
-            .gap_4()
+        let address = field("Address", Input::new(&self.url).aria_label("Address"));
+        fields()
             .children(is_new.then(|| field("Name", Input::new(&self.name).aria_label("Name"))))
-            .child(
-                v_flex()
-                    .gap_1p5()
-                    .child(field(
-                        "Address",
-                        Input::new(&self.url).aria_label("Address"),
-                    ))
-                    .children(
-                        is_new.then(|| {
-                            hint("Fetch afterwards to see the branches of the remote.", cx)
-                        }),
-                    ),
-            )
+            .child(if is_new {
+                address.description("Fetch afterwards to see the branches of the remote.")
+            } else {
+                address
+            })
     }
 }
 

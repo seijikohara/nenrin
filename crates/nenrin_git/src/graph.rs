@@ -11,11 +11,37 @@ pub struct GraphRow {
     pub lane: u16,
     /// The number of the color of the commit. The number has no upper limit.
     pub color: u16,
-    /// The lines in this row.
-    pub edges: Vec<Edge>,
+    /// The vertical lines in the upper half, from the left to the right.
+    pub upper: Vec<Lane>,
+    /// The vertical lines in the lower half, from the left to the right.
+    pub lower: Vec<Lane>,
+    /// The lines that change the lane. The lines of each half are in the order of their
+    /// outer lanes.
+    pub bends: Vec<Edge>,
 }
 
-/// A line that connects the middle of a row with its upper or its lower border.
+/// A vertical line in a half of a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lane {
+    /// The number of the lane.
+    pub lane: u16,
+    /// The number of the color.
+    pub color: u16,
+}
+
+impl GraphRow {
+    /// Returns the number of lanes that the row needs.
+    pub fn lanes(&self) -> u16 {
+        // The last lines are the rightmost ones.
+        let straight = [self.upper.last(), self.lower.last()];
+        let straight = straight.into_iter().flatten().map(|line| line.lane);
+        let bends = self.bends.iter().map(|edge| edge.outer.max(edge.inner));
+        let last = straight.chain(bends).fold(self.lane, u16::max);
+        last.saturating_add(1)
+    }
+}
+
+/// A line that connects the lane of a commit with another lane at a border of the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
     /// The half of the row that contains the line.
@@ -66,18 +92,25 @@ impl GraphBuilder {
             Some(line) => line.color,
             None => self.new_color(),
         };
-        let mut edges = Vec::new();
+        let (mut upper, mut bends) = (Vec::new(), Vec::new());
         for (index, slot) in self.lanes.iter_mut().enumerate() {
             let Some(line) = *slot else { continue };
             let ends = line.parent == commit.id;
-            edges.push(Edge {
-                half: Half::Upper,
-                outer: number(index),
-                inner: number(if ends { lane } else { index }),
-                color: line.color,
-            });
             if ends {
                 *slot = None;
+            }
+            if ends && index != lane {
+                bends.push(Edge {
+                    half: Half::Upper,
+                    outer: number(index),
+                    inner: number(lane),
+                    color: line.color,
+                });
+            } else {
+                upper.push(Lane {
+                    lane: number(index),
+                    color: line.color,
+                });
             }
         }
 
@@ -87,16 +120,16 @@ impl GraphBuilder {
         if let Some(parent) = parents.next() {
             self.set(lane, Line { parent, color });
         }
-        for (index, line) in self.lanes.iter().enumerate() {
-            if let Some(line) = line {
-                edges.push(Edge {
-                    half: Half::Lower,
-                    outer: number(index),
-                    inner: number(index),
-                    color: line.color,
-                });
-            }
-        }
+        let lines = self.lanes.iter().enumerate();
+        let lower = lines
+            .filter_map(|(index, line)| {
+                Some(Lane {
+                    lane: number(index),
+                    color: (*line)?.color,
+                })
+            })
+            .collect();
+        let start = bends.len();
         for parent in parents {
             let index = self.lane_to(parent).unwrap_or_else(|| {
                 let index = self.free_lane();
@@ -105,7 +138,7 @@ impl GraphBuilder {
                 index
             });
             if let Some(line) = self.lanes[index] {
-                edges.push(Edge {
+                bends.push(Edge {
                     half: Half::Lower,
                     outer: number(index),
                     inner: number(lane),
@@ -113,13 +146,16 @@ impl GraphBuilder {
                 });
             }
         }
+        bends[start..].sort_by_key(|edge| edge.outer);
         while self.lanes.last().is_some_and(Option::is_none) {
             self.lanes.pop();
         }
         GraphRow {
             lane: number(lane),
             color,
-            edges,
+            upper,
+            lower,
+            bends,
         }
     }
 
@@ -195,10 +231,15 @@ mod tests {
 
     /// Returns the outer lanes, the inner lanes, and the colors of a half.
     fn half(row: &GraphRow, half: Half) -> Vec<(u16, u16, u16)> {
-        row.edges
-            .iter()
-            .filter(|edge| edge.half == half)
-            .map(|edge| (edge.outer, edge.inner, edge.color))
+        let straight = match half {
+            Half::Upper => &row.upper,
+            Half::Lower => &row.lower,
+        };
+        let straight = straight.iter();
+        let bends = row.bends.iter().filter(|edge| edge.half == half);
+        straight
+            .map(|line| (line.lane, line.lane, line.color))
+            .chain(bends.map(|edge| (edge.outer, edge.inner, edge.color)))
             .collect()
     }
 
@@ -250,6 +291,30 @@ mod tests {
         ]);
         assert_eq!(lanes(&rows), [0, 1, 2, 1, 1, 0, 2, 1]);
         assert_eq!(rows[4].color, 3);
+    }
+
+    #[test]
+    fn the_lines_are_in_the_order_of_their_lanes() {
+        for seed in 0..200 {
+            for row in arrange(&random_history(seed, 60)) {
+                assert!(row.upper.is_sorted_by_key(|line| line.lane));
+                assert!(row.lower.is_sorted_by_key(|line| line.lane));
+                for half in [Half::Upper, Half::Lower] {
+                    let bends = row.bends.iter().filter(|edge| edge.half == half);
+                    assert!(bends.clone().is_sorted_by_key(|edge| edge.outer));
+                    assert!(bends.clone().all(|edge| edge.inner == row.lane));
+                    assert!(bends.clone().all(|edge| edge.outer != edge.inner));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_needs_the_lanes_of_its_lines() {
+        assert_eq!(GraphRow::default().lanes(), 1);
+        let rows = arrange(&[vec![1, 2, 3], vec![], vec![], vec![]]);
+        let lanes: Vec<_> = rows.iter().map(GraphRow::lanes).collect();
+        assert_eq!(lanes, [3, 3, 3, 3]);
     }
 
     #[test]

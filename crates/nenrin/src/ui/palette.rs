@@ -3,9 +3,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    Action, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, Render, SharedString, Styled as _, WeakEntity, Window,
-    base::actions::Confirm,
+    Action, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Rems, Render,
+    SharedString, Styled as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, WindowExt as _,
         command::{Command, CommandGroup, CommandItem, CommandState},
@@ -13,12 +12,11 @@ use gpui_kit::{
         h_flex,
         kbd::Kbd,
     },
-    div,
     prelude::FluentBuilder as _,
     px, rems,
 };
 
-use super::{elements::caption, held_keys};
+use super::elements::{caption, one_line, one_line_caption};
 use crate::{actions::WINDOW_CONTEXT, assets::IconName, theme::BODY};
 
 /// The library measures every row of a palette, so a list with thousands of
@@ -250,18 +248,11 @@ fn row(entry: &Entry, window: &Window, cx: &App) -> impl IntoElement + use<> {
                 .text_color(cx.theme().muted_foreground),
         )
         .child(
-            div()
+            one_line("label", entry.label.clone())
                 .flex_none()
-                .max_w_3_5()
-                .truncate()
-                .child(entry.label.clone()),
+                .max_w_3_5(),
         )
-        .child(
-            caption(entry.detail.clone(), cx)
-                .flex_1()
-                .min_w_0()
-                .truncate(),
-        )
+        .child(one_line_caption("detail", entry.detail.clone(), cx).flex_1())
         .when(entry.is_checked, |this| {
             this.child(
                 Icon::new(IconName::Check)
@@ -285,7 +276,7 @@ impl Render for Palette {
             });
             CommandGroup::new().label(label).items(items)
         });
-        let list = groups
+        groups
             .fold(Command::new(&self.state), Command::group)
             .large()
             .bordered(false)
@@ -309,16 +300,7 @@ impl Render for Palette {
             })
             .on_confirm(move |path, window, cx| {
                 let _ = this.update(cx, |this, cx| this.confirm(path, window, cx));
-            });
-        held_keys::ignore_in_dialog(div())
-            // The field above the list has no binding for the Return key.
-            .on_key_down(|event, window, cx| {
-                if held_keys::is_return(event) {
-                    cx.stop_propagation();
-                    window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
-                }
             })
-            .child(list)
     }
 }
 

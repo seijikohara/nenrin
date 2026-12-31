@@ -4,8 +4,8 @@ use std::{collections::HashMap, ops::Range, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Rems, Render, Role,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Rems, Render,
+    Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 use nenrin_git::{DiffOptions, DiffTarget, Error, FileSummary, Oid, Operation, Repository, Stash};
 
+use super::{CONTENT_WIDTH, LIST_WIDTH, LIST_WIDTHS};
 use crate::{
     actions::{
         Confirm, CopyRow, LIST_CONTEXT, Remove, SaveStash, SelectFirst, SelectLast, SelectNext,
@@ -35,13 +36,14 @@ use crate::{
     theme::{BODY, CAPTION, change_color},
     ui::{
         diff_view::DiffView,
-        elements::{Placeholder, caption, code, copy, header, reading},
+        elements::{
+            caption, code, copy, empty_actions, explained, header, item_row, list_item, one_line,
+            one_line_caption, reading,
+        },
         selection::Selection,
     },
 };
 
-const LIST_WIDTH: f32 = 340.;
-const LIST_WIDTHS: (f32, f32) = (260., 520.);
 /// Shows about 5 files.
 const FILES_HEIGHT: f32 = 150.;
 const FILES_HEIGHTS: (f32, f32) = (60., 480.);
@@ -133,9 +135,9 @@ impl StashesPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = [
-            cx.subscribe(&model, |this, _, event, cx| {
+            cx.subscribe_in(&model, window, |this, _, event, window, cx| {
                 if matches!(event, RepositoryEvent::Refreshed) {
-                    this.update_stashes(cx);
+                    this.synchronize(window, cx);
                 }
             }),
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -156,8 +158,20 @@ impl StashesPage {
             diff_request: 0,
             _subscriptions: subscriptions,
         };
-        page.update_stashes(cx);
+        page.synchronize(window, cx);
         page
+    }
+
+    /// Shows the latest stashes, and the content of the first one after an empty list.
+    fn synchronize(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let was_empty = self.stashes.is_empty();
+        self.update_stashes(cx);
+        if was_empty
+            && self.selection.is_free(&self.focus, window)
+            && let Some(first) = self.stashes.first()
+        {
+            self.select(first.id, cx);
+        }
     }
 
     fn update_stashes(&mut self, cx: &mut Context<Self>) {
@@ -173,11 +187,6 @@ impl StashesPage {
         self.files.retain(|id, _| order.contains(id));
         let selected = self.selection.cursor().copied();
         self.selection.update(&previous, &order);
-        if self.selection.is_empty()
-            && let Some(&first) = order.first()
-        {
-            self.selection.select(first);
-        }
         if self.selection.cursor().copied() != selected {
             self.show_files(cx);
         }
@@ -331,11 +340,18 @@ impl StashesPage {
         .detach();
     }
 
-    fn perform(&self, build: impl FnOnce(Oid) -> Operation, cx: &mut Context<Self>) {
-        let id = self.selected().map(|stash| stash.id);
-        if let Some(id) = id.filter(|id| !self.is_changing(*id, cx)) {
+    /// Performs an operation with a stash that the list still contains.
+    fn perform(&self, id: Oid, build: fn(Oid) -> Operation, cx: &mut Context<Self>) {
+        let exists = self.stashes.iter().any(|stash| stash.id == id);
+        if exists && !self.is_changing(id, cx) {
             self.model
                 .update(cx, |model, cx| model.perform(build(id), cx));
+        }
+    }
+
+    fn perform_with_selected(&self, build: fn(Oid) -> Operation, cx: &mut Context<Self>) {
+        if let Some(&id) = self.selection.cursor() {
+            self.perform(id, build, cx);
         }
     }
 
@@ -369,7 +385,9 @@ const fn delete(id: Oid) -> Operation {
 }
 
 impl StashesPage {
-    fn render_stash(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// Shows a stash. The list of GPUI Kit knows its selected row only by its position, so a
+    /// uniform list draws only the visible rows, and [`Selection`] keeps the selected stash.
+    fn render_stash(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(stash) = self.stashes.get(index) else {
             return div().into_any_element();
         };
@@ -386,13 +404,14 @@ impl StashesPage {
             .chain(files)
             .collect();
         let label = [&[title.to_string(), age.clone()], facts.as_slice()].concat();
-        ListItem::new(("stash", index))
+        let is_selected = self.selection.contains(&id);
+        let is_current = self.focus.is_focused(window) && is_selected;
+        let row = list_item(("stash", index), label.join(", "), is_selected)
+            .when(is_current, |this| this.aria_active_descendant())
             .w_full()
             .h(STASH_HEIGHT)
             .px_4()
             .text_size(BODY)
-            .selected(self.selection.contains(&id))
-            .accessibility_label(label.join(", "))
             .child(
                 v_flex()
                     .size_full()
@@ -403,14 +422,15 @@ impl StashesPage {
                         h_flex()
                             .min_w_0()
                             .gap_3()
-                            .child(div().flex_1().min_w_0().truncate().child(title))
+                            .child(one_line("title", title).flex_1())
                             .child(caption(age, cx).flex_none()),
                     )
                     .child(
                         h_flex().min_w_0().gap_3().children(
                             facts
                                 .into_iter()
-                                .map(|fact| caption(fact, cx).min_w_0().truncate()),
+                                .enumerate()
+                                .map(|(index, fact)| one_line_caption(("fact", index), fact, cx)),
                         ),
                     ),
             )
@@ -424,7 +444,8 @@ impl StashesPage {
                     this.focus.focus(window, cx);
                     this.select(id, cx);
                 }),
-            )
+            );
+        item_row(index, id, row)
             .context_menu({
                 let page = cx.weak_entity();
                 move |menu, _, _| {
@@ -434,7 +455,7 @@ impl StashesPage {
                             .icon(icon)
                             .on_click(move |_, _, cx| {
                                 // The window can show another repository.
-                                let _ = page.update(cx, |page, cx| page.perform(build, cx));
+                                let _ = page.update(cx, |page, cx| page.perform(id, build, cx));
                             })
                     };
                     menu.item(item("Apply", IconName::ArchiveRestore, apply))
@@ -459,8 +480,12 @@ impl StashesPage {
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.step(isize::MIN, cx)))
             .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.step(isize::MAX, cx)))
-            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.perform(apply, cx)))
-            .on_action(cx.listener(|this, _: &Remove, _, cx| this.perform(delete, cx)))
+            .on_action(
+                cx.listener(|this, _: &Confirm, _, cx| this.perform_with_selected(apply, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Remove, _, cx| this.perform_with_selected(delete, cx)),
+            )
             .on_action(cx.listener(|this, _: &CopyRow, window, cx| {
                 if let Some(stash) = this.selected() {
                     copy(describe(&stash.message).0, "the message", window, cx);
@@ -470,9 +495,9 @@ impl StashesPage {
                 uniform_list(
                     "stash-rows",
                     self.stashes.len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
+                    cx.processor(|this, range: Range<usize>, window, cx| {
                         range
-                            .map(|index| this.render_stash(index, cx))
+                            .map(|index| this.render_stash(index, window, cx))
                             .collect::<Vec<_>>()
                     }),
                 )
@@ -485,14 +510,15 @@ impl StashesPage {
 
     /// Shows the selected stash with its commands.
     fn render_summary(&self, stash: &Stash, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let is_changing = self.is_changing(stash.id, cx);
+        let id = stash.id;
+        let is_changing = self.is_changing(id, cx);
         let (title, _) = describe(&stash.message);
-        let button = |id: &'static str, label: &'static str, build: fn(Oid) -> Operation| {
-            Button::new(id)
+        let button = |name: &'static str, label: &'static str, build: fn(Oid) -> Operation| {
+            Button::new(name)
                 .small()
                 .label(label)
                 .disabled(is_changing)
-                .on_click(cx.listener(move |this, _, _, cx| this.perform(build, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.perform(id, build, cx)))
         };
         h_flex()
             .flex_none()
@@ -509,8 +535,8 @@ impl StashesPage {
                     .flex_1()
                     .min_w(px(MESSAGE_WIDTH))
                     .text_size(BODY)
-                    .child(div().truncate().font_semibold().child(title))
-                    .child(caption(format::date_time(stash.created_at), cx).truncate()),
+                    .child(one_line("title", title).font_semibold())
+                    .child(caption(format::date_time(stash.created_at), cx)),
             )
             .child(
                 h_flex()
@@ -534,6 +560,7 @@ impl StashesPage {
             )
     }
 
+    /// Shows a file of the stash. A uniform list draws only the visible rows of a large stash.
     fn render_file(file: &StashFile, index: usize, is_selected: bool, cx: &App) -> ListItem {
         let summary = &file.summary;
         let kind = format::change_name(summary.kind);
@@ -544,13 +571,11 @@ impl StashesPage {
         };
         let label = format!("{folder}{name}, {kind}, {lines}");
         let theme = cx.theme();
-        ListItem::new(("file", index))
+        list_item(("file", index), label, is_selected)
             .w_full()
             .h(FILE_HEIGHT)
             .px_4()
             .text_size(BODY)
-            .selected(is_selected)
-            .accessibility_label(label)
             .child(
                 h_flex()
                     .size_full()
@@ -563,8 +588,8 @@ impl StashesPage {
                             .text_size(CAPTION)
                             .text_color(change_color(summary.kind, cx)),
                     )
-                    .child(div().flex_none().max_w_2_3().truncate().child(name))
-                    .child(caption(folder, cx).flex_1().min_w_0().truncate())
+                    .child(one_line("name", name).flex_none().max_w_2_3())
+                    .child(one_line_caption("folder", folder, cx).flex_1())
                     .map(|this| match summary.lines {
                         Some((added, removed)) => {
                             let count =
@@ -585,10 +610,8 @@ impl StashesPage {
         let files = match self.selected_files() {
             Some(Ok(files)) => files.clone(),
             Some(Err(error)) => {
-                return Placeholder::new(IconName::CircleAlert, "Git cannot read the stash")
-                    .explanation(error.clone())
-                    .render(cx)
-                    .into_any_element();
+                let title = "Git cannot read the stash";
+                return explained(IconName::CircleAlert, title, error.clone()).into_any_element();
             }
             None => return reading("Reading the files…", cx).into_any_element(),
         };
@@ -613,17 +636,20 @@ impl StashesPage {
                 uniform_list(
                     "file-rows",
                     files.len(),
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                    cx.processor(move |this, range: Range<usize>, window, cx| {
                         range
                             .map(|index| {
                                 let path = files[index].summary.path.clone();
                                 let is_selected = this.file_selection.contains(&path);
-                                Self::render_file(&files[index], index, is_selected, cx).on_click(
-                                    cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        this.files_focus.focus(window, cx);
-                                        this.select_file(path.clone(), cx);
-                                    }),
-                                )
+                                let is_current = this.files_focus.is_focused(window) && is_selected;
+                                Self::render_file(&files[index], index, is_selected, cx)
+                                    .when(is_current, |this| this.aria_active_descendant())
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.files_focus.focus(window, cx);
+                                            this.select_file(path.clone(), cx);
+                                        },
+                                    ))
                             })
                             .collect::<Vec<_>>()
                     }),
@@ -635,22 +661,22 @@ impl StashesPage {
             .into_any_element()
     }
 
-    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(stash) = self.selected() else {
+    fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.stashes.is_empty() {
             let explanation = "A stash keeps changes for later, and gives you a clean working tree. \
                                You can apply it on every branch.";
-            return Placeholder::new(IconName::Archive, "There are no stashes")
-                .explanation(explanation)
-                .action(
-                    Button::new("save-first")
-                        .primary()
-                        .label("Stash the changes…")
-                        .on_click(dispatch(SaveStash)),
-                )
-                .render(cx)
+            let save = Button::new("save-first")
+                .primary()
+                .label("Stash the changes…")
+                .on_click(dispatch(SaveStash));
+            return explained(IconName::Archive, "There are no stashes", explanation)
+                .content(empty_actions([save]))
                 .into_any_element();
+        }
+        let details = match self.selected() {
+            Some(stash) => self.render_details(stash, cx),
+            None => self.diff.clone().into_any_element(),
         };
-        let summary = self.render_summary(stash, cx).into_any_element();
         h_resizable("stash-columns")
             .child(
                 resizable_panel()
@@ -659,27 +685,34 @@ impl StashesPage {
                     .child(self.render_stashes(cx)),
             )
             .child(
-                resizable_panel().child(
-                    v_flex().size_full().min_w_0().child(summary).child(
-                        div().flex_1().min_h_0().child(
-                            v_resizable("stash-parts")
-                                .child(
-                                    resizable_panel()
-                                        .size(px(FILES_HEIGHT))
-                                        .size_range(px(FILES_HEIGHTS.0)..px(FILES_HEIGHTS.1))
-                                        .child(self.render_files(cx)),
-                                )
-                                .child(resizable_panel().child(self.diff.clone())),
-                        ),
-                    ),
-                ),
+                resizable_panel()
+                    .size_range(CONTENT_WIDTH.to_pixels(window.rem_size())..Pixels::MAX)
+                    .child(details),
             )
+            .into_any_element()
+    }
+
+    /// Shows the content of the selected stash.
+    fn render_details(&self, stash: &Stash, cx: &mut Context<Self>) -> AnyElement {
+        let parts = v_resizable("stash-parts")
+            .child(
+                resizable_panel()
+                    .size(px(FILES_HEIGHT))
+                    .size_range(px(FILES_HEIGHTS.0)..px(FILES_HEIGHTS.1))
+                    .child(self.render_files(cx)),
+            )
+            .child(resizable_panel().child(self.diff.clone()));
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .child(self.render_summary(stash, cx))
+            .child(div().flex_1().min_h_0().child(parts))
             .into_any_element()
     }
 }
 
 impl Render for StashesPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The window calls this function only while the page is visible.
         if !self.is_reading
             && let Some(id) = self.next_unknown()
@@ -705,7 +738,12 @@ impl Render for StashesPage {
                         )
                     }),
             )
-            .child(div().flex_1().min_h_0().child(self.render_content(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_content(window, cx)),
+            )
     }
 }
 

@@ -1,10 +1,19 @@
 use std::{fs, path::Path};
 
-use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+use gpui_kit::{
+    MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext,
+    test::TestWindowExt as _,
+};
 use nenrin_git::testing::TestRepository;
 
 use super::*;
-use crate::{model::Page, ui::pages::harness::TestWindow};
+use crate::{
+    model::Page,
+    ui::{
+        Shell,
+        pages::harness::{TestWindow, click},
+    },
+};
 
 /// Creates a repository with a remote and three other worktrees: the branch
 /// `done` is in the default branch, `idea` has its own commit, and `new` has no
@@ -73,6 +82,29 @@ fn the_rows_show_the_state(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_fast_forward_finishes_a_worktree(cx: &mut TestAppContext) {
+    let test = worktrees();
+    let fast = folder(&test, "new");
+    test.git_in(
+        &fast,
+        &["commit", "--quiet", "--allow-empty", "--message=Fast"],
+    );
+    test.git(&["merge", "--quiet", "--ff-only", "new"]);
+    test.git(&["push", "--quiet", "origin", "main"]);
+    let mut window = TestWindow::open(&test, Page::Worktrees, cx);
+    let index = row(&mut window, "new");
+    assert_eq!(
+        window.rows("worktree")[index],
+        "project-new, new, No changes, All changes are in origin/main"
+    );
+    window.click("remove-finished");
+    window.click("perform");
+    assert!(!fast.exists());
+    assert!(!folder(&test, "done").exists());
+    assert!(folder(&test, "idea").exists());
+}
+
+#[gpui_kit::test]
 fn the_list_has_two_orders(cx: &mut TestAppContext) {
     let test = worktrees();
     let mut window = TestWindow::open(&test, Page::Worktrees, cx);
@@ -85,12 +117,63 @@ fn the_list_has_two_orders(cx: &mut TestAppContext) {
         names(&mut window),
         ["project", "project-new", "project-idea", "project-done"]
     );
-    // The second tab.
-    window.update(|window, cx| window.click(1_usize, cx));
+    window.click("By name");
     assert_eq!(
         names(&mut window),
         ["project", "project-done", "project-idea", "project-new"]
     );
+    let is_selected =
+        |window: &mut TestWindow<'_>, id| window.read(|window, _| window.find(id).checked());
+    assert_eq!(is_selected(&mut window, "By name"), Some(true));
+    assert_eq!(is_selected(&mut window, "Newest first"), Some(false));
+}
+
+#[gpui_kit::test]
+fn the_selection_stays_with_its_worktree(cx: &mut TestAppContext) {
+    let test = worktrees();
+    let mut window = TestWindow::open(&test, Page::Worktrees, cx);
+    select(&mut window, "idea");
+    let selected = |window: &mut TestWindow<'_>| {
+        let rows = window.rows("worktree");
+        let mut selected = rows.into_iter().enumerate().filter(|(index, _)| {
+            window.read(|window, _| window.find(("worktree", *index)).selected()) == Some(true)
+        });
+        selected.next().map(|(_, row)| row)
+    };
+    // Another app adds and removes worktrees.
+    test.git(&["branch", "other"]);
+    add(&test, "other", "other");
+    test.git(&["worktree", "remove", "../project-new"]);
+    window.press("cmd-r");
+    assert!(selected(&mut window).unwrap().starts_with("project-idea,"));
+
+    // The selected worktree disappears, and the keys have no target.
+    test.git(&["worktree", "remove", "../project-idea"]);
+    window.press("cmd-r");
+    assert_eq!(selected(&mut window), None);
+    window.press("backspace enter cmd-c");
+    assert_eq!(window.rows("worktree").len(), 3);
+    assert_eq!(window.copied(), "");
+    window.press("down");
+    assert!(selected(&mut window).is_some());
+}
+
+#[gpui_kit::test]
+fn the_selection_survives_an_error(cx: &mut TestAppContext) {
+    let test = worktrees();
+    let mut window = TestWindow::open(&test, Page::Worktrees, cx);
+    let index = select(&mut window, "idea");
+    let shell = window.shell().clone();
+    window.update(|window, cx| {
+        let page = shell.read(cx).worktrees();
+        page.update(cx, |page, cx| {
+            page.install(Err(Error::Canceled), window, cx);
+        });
+    });
+    assert!(window.rows("worktree").is_empty());
+    window.press("cmd-r");
+    let is_selected = window.read(|window, _| window.find(("worktree", index)).selected());
+    assert_eq!(is_selected, Some(true));
 }
 
 #[gpui_kit::test]
@@ -306,4 +389,77 @@ fn a_name_with_a_mistake_adds_nothing(cx: &mut TestAppContext) {
     window.press("enter");
     assert!(window.has("perform"));
     assert_eq!(window.snapshot().worktrees.len(), 4);
+}
+
+#[gpui_kit::test]
+fn a_click_reaches_the_worktree_that_the_user_sees(cx: &mut TestAppContext) {
+    let test = worktrees();
+    let mut window = TestWindow::open(&test, Page::Worktrees, cx);
+    let set_order = |order: Order| {
+        move |cx: &mut App, shell: &Entity<Shell>| {
+            let page = shell.read(cx).worktrees();
+            page.update(cx, |page, cx| page.set_order(order, cx));
+        }
+    };
+    let index = row(&mut window, "done");
+    window.click_before_drawing(
+        ("worktree", index),
+        MouseButton::Right,
+        set_order(Order::Name),
+    );
+    window.press("escape");
+    let index = row(&mut window, "done");
+    let selected = window.read(|window, _| window.find(("worktree", index)).selected());
+    assert_eq!(selected, Some(true));
+
+    // The selected row shows its buttons.
+    let position = window.read(|window, _| {
+        let row = window.within(("worktree", index));
+        row.find("remove").bounds().center()
+    });
+    let shell = window.shell().clone();
+    window.update(|window, cx| {
+        set_order(Order::LatestCommit)(cx, &shell);
+        click(position, MouseButton::Left, window, cx);
+    });
+    assert!(!folder(&test, "done").exists());
+    assert!(folder(&test, "idea").exists() && folder(&test, "new").exists());
+}
+
+#[gpui_kit::test]
+fn a_release_does_not_click_another_worktree(cx: &mut TestAppContext) {
+    let test = worktrees();
+    let mut window = TestWindow::open(&test, Page::Worktrees, cx);
+    window.click("By name");
+    let is_selected = |window: &mut TestWindow<'_>, name: &str| {
+        let index = row(window, name);
+        window.read(|window, _| window.find(("worktree", index)).selected()) == Some(true)
+    };
+    select(&mut window, "idea");
+    let index = row(&mut window, "done");
+    let position = window.read(|window, _| window.find(("worktree", index)).bounds().center());
+    window.update(|window, cx| {
+        let press = MouseDownEvent {
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        window.dispatch_event(PlatformInput::MouseDown(press), cx);
+    });
+    // Another worktree moves to the place of the press.
+    let page = window.shell().clone();
+    window.update(|_, cx| {
+        let page = page.read(cx).worktrees();
+        page.update(cx, |page, cx| page.set_order(Order::LatestCommit, cx));
+    });
+    assert_ne!(row(&mut window, "done"), index);
+    window.update(|window, cx| {
+        let release = MouseUpEvent {
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        };
+        window.dispatch_event(PlatformInput::MouseUp(release), cx);
+    });
+    assert!(is_selected(&mut window, "idea"));
 }

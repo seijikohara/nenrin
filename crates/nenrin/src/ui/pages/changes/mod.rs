@@ -4,24 +4,28 @@ mod banner;
 mod commands;
 mod conflict;
 mod detail;
+mod kept;
 mod list;
 mod message;
+mod result;
 mod rows;
+mod stop;
 #[cfg(test)]
 mod tests;
 mod versions;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollStrategy,
-    Styled as _, Subscription, UniformListScrollHandle, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
+    ScrollStrategy, Styled as _, Subscription, UniformListScrollHandle, Window,
     component::{
         input::{InputEvent, InputState},
         resizable::{h_resizable, resizable_panel},
@@ -29,31 +33,36 @@ use gpui_kit::{
     },
     div, px,
 };
-use nenrin_git::{DiffOptions, DiffTarget, Error, FileDiff, Operation, PatchTarget};
+use nenrin_git::{
+    DiffOptions, DiffTarget, Error, FileDiff, Operation, Outcome, PatchTarget, StepId,
+};
 
 use self::{
-    conflict::ConflictView,
+    conflict::{CONFLICT_WIDTH, ConflictEvent, ConflictView},
     message::CommitForm,
-    rows::{FileRow, Key, Mark, Row, Section, rows, successor},
+    rows::{FileRow, Key, Mark, Row, Section, moved_files, present_keys, rows, successor},
+    stop::Progress,
     versions::Versions,
 };
+use super::{CONTENT_WIDTH, LIST_WIDTH, LIST_WIDTHS};
 use crate::{
     assets::IconName,
-    drafts::Draft,
-    model::{RepositoryModel, Request, Snapshot},
+    drafts::{Draft, EditedResult, KeptText},
+    model::{Report, RepositoryEvent, RepositoryModel, Request, Snapshot},
     settings::Settings,
     ui::{
         diff_view::{DiffView, DiffViewEvent},
-        elements::{Placeholder, reading},
+        elements::{explained, reading},
         selection::Selection,
     },
 };
 
-const LIST_WIDTH: f32 = 340.;
-const LIST_WIDTHS: (f32, f32) = (260., 520.);
 /// The previous file stays visible during this time, so a fast selection of
 /// files does not flicker.
 const READING_DELAY: Duration = Duration::from_millis(150);
+
+/// A reading can already run when an operation ends. The next one contains the result.
+const READINGS_AFTER_OPERATION: u64 = 2;
 
 /// The page with the changed files.
 pub struct ChangesPage {
@@ -61,10 +70,14 @@ pub struct ChangesPage {
     /// The focus of the list.
     focus: FocusHandle,
     filter: Entity<InputState>,
-    rows: Vec<Row>,
+    rows: Rc<[Row]>,
     /// The files of `rows`, which the keyboard moves between.
     order: Vec<Key>,
     selection: Selection<Key>,
+    /// The files that the user moved to another section with the latest operation. They
+    /// apply until the list has the revision `moved_until`.
+    moved: Vec<Key>,
+    moved_until: u64,
     /// The position of the row below the pointer, which shows its buttons. The
     /// pointer can stay at the same position while the files change.
     hovered: Option<usize>,
@@ -77,18 +90,33 @@ pub struct ChangesPage {
     conflict: Option<Entity<ConflictView>>,
     /// The views of all conflicts that the page showed. They contain the choices of the
     /// user until Git reports no conflict in the file any more.
-    conflicts: HashMap<PathBuf, Entity<ConflictView>>,
+    conflicts: HashMap<PathBuf, (Entity<ConflictView>, Subscription)>,
+    /// The edited texts from an earlier page. Each one waits for the view of its file.
+    results: BTreeMap<PathBuf, EditedResult>,
+    /// The edited texts whose conflicts ended.
+    kept: Vec<KeptText>,
     /// The names of both sides of a conflict. The page reads them only while an
     /// operation waits for the user.
     versions: Option<Versions>,
+    /// The state of an operation that waits for the user.
+    progress: Option<Progress>,
+    /// The message of Git at the latest step that the app performed. An operation can stop
+    /// without a conflict there.
+    reason: Option<(StepId, String)>,
     /// The number of the latest reading of a difference. Older results are
     /// outdated.
     request: u64,
     /// The reading of the repository that the page shows.
     revision: u64,
     ignores_spaces: bool,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 7],
 }
+
+/// The user changed a text that belongs to the draft. The form for the commit informs
+/// its own observers.
+pub struct DraftChanged;
+
+impl EventEmitter<DraftChanged> for ChangesPage {}
 
 impl Focusable for ChangesPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -111,10 +139,19 @@ impl ChangesPage {
         let form = cx.new(|cx| CommitForm::new(model.clone(), window, cx));
         let diff = cx.new(|cx| DiffView::new("Select a file", cx));
         let subscriptions = [
-            cx.observe(&model, |this, _, cx| this.synchronize(cx)),
+            cx.observe_in(&model, window, |this, _, window, cx| {
+                this.synchronize(window, cx);
+            }),
+            cx.subscribe(&model, |this, _, event, cx| {
+                if let RepositoryEvent::Performed(report) = event {
+                    this.remember_moved_files(report, cx);
+                    this.finish_abort(report, cx);
+                    this.read_reason(report, cx);
+                }
+            }),
             cx.observe_global::<Settings>(|this, cx| this.apply_settings(cx)),
             cx.subscribe_in(&filter, window, |this, _, event, window, cx| match event {
-                InputEvent::Change => this.update_rows(cx),
+                InputEvent::Change => this.apply_filter(cx),
                 InputEvent::PressEnter {
                     secondary: false, ..
                 } => this.focus.focus(window, cx),
@@ -126,14 +163,23 @@ impl ChangesPage {
             }),
             // The header shows the number of changed lines.
             cx.observe(&diff, |_, _, cx| cx.notify()),
+            // The user continues in another app, so the next key does not mean a file that
+            // disappeared before.
+            cx.observe_window_activation(window, |this, window, _| {
+                if !window.is_window_active() && this.order.is_empty() {
+                    this.selection.clear();
+                }
+            }),
         ];
         let mut page = Self {
             model,
             focus: cx.focus_handle().tab_stop(true),
             filter,
-            rows: Vec::new(),
+            rows: Rc::default(),
             order: Vec::new(),
             selection: Selection::default(),
+            moved: Vec::new(),
+            moved_until: 0,
             hovered: None,
             scroll: UniformListScrollHandle::new(),
             form,
@@ -141,13 +187,17 @@ impl ChangesPage {
             shown: None,
             conflict: None,
             conflicts: HashMap::new(),
+            results: BTreeMap::new(),
+            kept: Vec::new(),
             versions: None,
+            progress: None,
+            reason: None,
             request: 0,
             revision: 0,
             ignores_spaces: Settings::get(cx).ignores_spaces,
             _subscriptions: subscriptions,
         };
-        page.synchronize(cx);
+        page.synchronize(window, cx);
         page
     }
 
@@ -162,13 +212,30 @@ impl ChangesPage {
         &self.form
     }
 
-    /// Returns the messages that no commit contains yet.
+    /// Returns the texts that no commit and no file contains yet.
     pub fn draft(&self, cx: &App) -> Draft {
-        self.form.read(cx).draft(cx)
+        let mut draft = self.form.read(cx).draft(cx);
+        draft.kept.clone_from(&self.kept);
+        draft.results.clone_from(&self.results);
+        for (path, (view, _)) in &self.conflicts {
+            if let Some(result) = view.read(cx).result(cx) {
+                draft.results.insert(path.clone(), result);
+            }
+        }
+        draft
     }
 
-    /// Shows the messages that the user wrote before.
-    pub fn restore_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the texts that the user wrote before.
+    pub fn restore_draft(&mut self, mut draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.kept.append(&mut draft.kept);
+        self.results.append(&mut draft.results);
+        // The texts that stay have an open conflict.
+        self.keep_texts_without_conflict(cx);
+        for (path, (view, _)) in &self.conflicts {
+            if let Some(result) = self.results.remove(path) {
+                view.update(cx, |view, cx| view.restore(result, cx));
+            }
+        }
         self.form
             .update(cx, |form, cx| form.restore(draft, window, cx));
     }
@@ -178,13 +245,26 @@ impl ChangesPage {
         self.filter.focus_handle(cx).focus(window, cx);
     }
 
+    /// Returns the smallest width for the list and the content of a file.
+    pub fn min_width(&self, window: &Window) -> Pixels {
+        px(LIST_WIDTHS.0) + self.min_content_width(window)
+    }
+
+    fn min_content_width(&self, window: &Window) -> Pixels {
+        if self.conflict.is_some() {
+            px(CONFLICT_WIDTH)
+        } else {
+            CONTENT_WIDTH.to_pixels(window.rem_size())
+        }
+    }
+
     fn snapshot(&self, cx: &App) -> Option<Arc<Snapshot>> {
         self.model.read(cx).snapshot().cloned()
     }
 
     /// Shows the latest state of the repository. The model also informs the page
     /// about the progress of operations, which changes no file.
-    fn synchronize(&mut self, cx: &mut Context<Self>) {
+    fn synchronize(&mut self, window: &Window, cx: &mut Context<Self>) {
         cx.notify();
         if self.is_changing_file(cx) {
             self.diff.update(cx, |diff, cx| diff.set_busy(true, cx));
@@ -194,23 +274,15 @@ impl ChangesPage {
             return;
         }
         self.revision = revision;
-        self.forget_resolved(cx);
+        self.keep_texts_without_conflict(cx);
         self.read_versions(cx);
+        let was_empty = self.order.is_empty();
         self.update_rows(cx);
+        if was_empty && self.selection.is_free(&self.focus, window) {
+            self.select_first(cx);
+        }
         // The content can be different although the list is the same.
         self.show_selection(cx);
-    }
-
-    /// Drops the choices in files without a conflict. Another operation can cause a
-    /// conflict in the same file later.
-    fn forget_resolved(&mut self, cx: &App) {
-        let Some(snapshot) = self.snapshot(cx) else {
-            return;
-        };
-        self.conflicts.retain(|path, _| {
-            let mut changes = snapshot.status.changes.iter();
-            changes.any(|change| change.conflict.is_some() && change.path == *path)
-        });
     }
 
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
@@ -222,24 +294,68 @@ impl ChangesPage {
         }
     }
 
-    /// Reads the names of both sides of a conflict in the background.
+    /// Remembers why Git stopped at a step. Only the output of the command has the reason.
+    fn read_reason(&mut self, report: &Report, cx: &mut Context<Self>) {
+        let is_step = matches!(
+            report.request,
+            Request::Perform(Operation::Continue { .. } | Operation::Skip { .. })
+        );
+        let message = match &report.result {
+            Ok(Outcome::Interrupted(message)) => message,
+            // Other operations fail without an effect on the step.
+            Err(Error::Command { message, .. }) if is_step => message,
+            _ => return,
+        };
+        let Some(reason) = stop::reason(message) else {
+            return;
+        };
+        let repository = self.model.read(cx).repository().clone();
+        let reading = cx.background_spawn(async move { repository.status() });
+        cx.spawn(async move |this, cx| {
+            // The page explains the state also without the reason.
+            let Some(step) = reading.await.ok().and_then(|status| status.step) else {
+                return;
+            };
+            // The page can be gone.
+            let _ = this.update(cx, |this, cx| {
+                this.reason = Some((step, reason));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the names of both sides of a conflict, and the state of the operation, in the
+    /// background.
     fn read_versions(&mut self, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot(cx) else {
             return;
         };
         if snapshot.status.in_progress.is_none() && snapshot.conflicts() == 0 {
             self.versions = None;
+            self.progress = None;
             return;
         }
         let revision = self.revision;
         let repository = self.model.read(cx).repository().clone();
-        let reading = cx.background_spawn(async move { Versions::read(&repository, &snapshot) });
+        let reading = cx.background_spawn(async move {
+            (
+                Versions::read(&repository, &snapshot),
+                Progress::read(&repository, &snapshot),
+            )
+        });
         cx.spawn(async move |this, cx| {
-            let versions = reading.await;
+            let (versions, progress) = reading.await;
             // The page can be gone.
             let _ = this.update(cx, |this, cx| {
-                let is_new = this.versions.as_ref() != Some(&versions);
-                if this.revision == revision && is_new {
+                if this.revision != revision {
+                    return;
+                }
+                if this.progress.as_ref() != Some(&progress) {
+                    this.progress = Some(progress);
+                    cx.notify();
+                }
+                if this.versions.as_ref() != Some(&versions) {
                     this.versions = Some(versions);
                     if this.has_conflict_selected() {
                         this.show_selection(cx);
@@ -251,13 +367,47 @@ impl ChangesPage {
         .detach();
     }
 
-    /// Builds the list again, and adapts the selection.
+    /// Remembers the files that the user moved to another section, until the list shows it.
+    fn remember_moved_files(&mut self, report: &Report, cx: &App) {
+        if let (Request::Perform(operation), Ok(_)) = (&report.request, &report.result) {
+            self.moved = moved_files(operation);
+            self.moved_until = self.model.read(cx).revision() + READINGS_AFTER_OPERATION;
+        }
+    }
+
+    /// Returns whether the user moved a file to another section with this window.
+    fn is_moved_by_user(&self, key: &Key, cx: &App) -> bool {
+        let is_moved = self.moved_until >= self.revision && self.moved.contains(key);
+        is_moved
+            || self.model.read(cx).is_performing(|request| match request {
+                Request::Perform(operation) => moved_files(operation).contains(key),
+                _ => false,
+            })
+    }
+
+    /// Shows the files that match the search field.
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        self.update_rows(cx);
+        if self.selection.is_empty() {
+            self.select_first(cx);
+        }
+    }
+
+    fn select_first(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.order.first().cloned() {
+            self.select(|selection, _| selection.select(first), cx);
+        }
+    }
+
+    /// Builds the list again. The selected files stay selected in their new sections. A file
+    /// that has no change any more is not selected. A new conflict replaces a missing selection.
     fn update_rows(&mut self, cx: &mut Context<Self>) {
         let filter = self.filter.read(cx).value();
         self.rows = self
             .snapshot(cx)
             .map(|snapshot| rows(&snapshot.status.changes, &filter))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into();
         let files = self.rows.iter().filter_map(Row::file);
         let order: Vec<Key> = files.map(|file| file.key.clone()).collect();
         let previous = std::mem::replace(&mut self.order, order);
@@ -266,14 +416,20 @@ impl ChangesPage {
         let cursor = self.selection.cursor().cloned();
         let is_empty = !self.order.iter().any(|key| self.selection.contains(key));
         let next = cursor
-            .filter(|_| is_empty)
+            .filter(|cursor| is_empty && self.is_moved_by_user(cursor, cx))
             .and_then(|cursor| successor(&previous, &self.order, &cursor));
         match next {
             Some(key) => self.selection.select(key),
-            None => self.selection.update(&previous, &self.order),
+            None => {
+                self.selection.rename(present_keys(&self.order));
+                self.selection.update(&previous, &self.order);
+            }
         }
+        // The keys of the list change no conflict, so a key for a missing file has no effect.
         if self.selection.is_empty()
             && let Some(first) = self.order.first()
+            && first.section == Section::Conflicts
+            && !previous.contains(first)
         {
             self.selection.select(first.clone());
         }
@@ -342,20 +498,30 @@ impl ChangesPage {
             let mut changes = snapshot.status.changes.iter();
             changes.find(|change| change.path == file.key.path).cloned()
         });
-        let (Some(change), Some(versions)) = (change, self.versions.clone()) else {
-            // The page comes back after it has the names.
+        let id = self.snapshot(cx).and_then(|snapshot| {
+            let id = snapshot.conflict_ids.get(&file.key.path);
+            id.copied()
+        });
+        let (Some(change), Some(id), Some(versions)) = (change, id, self.versions.clone()) else {
+            // The page comes back after it has the names and the versions.
             self.conflict = None;
             return;
         };
         let view = match self.conflicts.get(&change.path) {
-            Some(view) => {
+            Some((view, _)) => {
                 view.update(cx, |view, cx| view.update(&change, versions, cx));
                 view.clone()
             }
             None => {
-                let model = self.model.clone();
-                let view = cx.new(|cx| ConflictView::new(model, &change, versions, cx));
-                self.conflicts.insert(change.path, view.clone());
+                let (model, list) = (self.model.clone(), self.focus.clone());
+                let view = cx.new(|cx| ConflictView::new(model, &change, id, versions, list, cx));
+                if let Some(result) = self.results.remove(&change.path) {
+                    view.update(cx, |view, cx| view.restore(result, cx));
+                }
+                let events = cx.subscribe(&view, |_, _, _: &ConflictEvent, cx| {
+                    cx.emit(DraftChanged);
+                });
+                self.conflicts.insert(change.path, (view.clone(), events));
                 view
             }
         };
@@ -512,7 +678,11 @@ impl ChangesPage {
                     .size_range(px(LIST_WIDTHS.0)..px(LIST_WIDTHS.1))
                     .child(list),
             )
-            .child(resizable_panel().child(self.render_detail(cx)))
+            .child(
+                resizable_panel()
+                    .size_range(self.min_content_width(window)..Pixels::MAX)
+                    .child(self.render_detail(cx)),
+            )
             .into_any_element()
     }
 }
@@ -525,15 +695,15 @@ impl Render for ChangesPage {
             // The keys of the window need an element with the focus.
             return page.track_focus(&self.focus).child(match error {
                 Some(error) => {
-                    Placeholder::new(IconName::CircleAlert, "Nenrin cannot read the repository")
-                        .explanation(error)
-                        .render(cx)
+                    let title = "Nenrin cannot read the repository";
+                    explained(IconName::CircleAlert, title, error).into_any_element()
                 }
-                None => reading("Reading the repository…", cx),
+                None => reading("Reading the repository…", cx).into_any_element(),
             });
         };
         page.on_key_down(cx.listener(Self::leave_with_escape))
             .children(self.render_banner(&snapshot, cx))
+            .children(self.render_kept_text(cx))
             .child(
                 div()
                     .flex_1()

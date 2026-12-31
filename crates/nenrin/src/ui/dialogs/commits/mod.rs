@@ -104,8 +104,12 @@ fn one_commit(
         .as_ref()
         .filter(|_| status.step.is_some());
     let waiting = waiting.map(InProgress::name);
-    let can_rebase = snapshot.status.in_progress.is_none() && head.commit() != Some(id);
-    menu.separator()
+    let can_edit_all = status.in_progress.is_none() && head.commit().is_some();
+    let can_rebase = can_edit_all && head.commit() != Some(id);
+    let edit_all = format!("Edit all commits of {name}…");
+    let is_first = commit.parents.is_empty();
+    let menu = menu
+        .separator()
         .item(item(
             &format!("Reset {name} to here…"),
             model,
@@ -117,10 +121,20 @@ fn one_commit(
             item(
                 "Edit the commits after this one…",
                 model,
-                move |model, window, cx| rebase::open(model, id, window, cx),
+                move |model, window, cx| rebase::open(model, Some(id), window, cx),
             )
             .disabled(!can_rebase),
-        )
+        );
+    // No commit comes before the first one, so the other command cannot include it.
+    if !is_first {
+        return menu;
+    }
+    menu.item(
+        item(&edit_all, model, |model, window, cx| {
+            rebase::open(model, None, window, cx);
+        })
+        .disabled(!can_edit_all),
+    )
 }
 
 /// Adds the commands that create new commits from the selected commits.

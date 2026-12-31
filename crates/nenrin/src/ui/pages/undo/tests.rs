@@ -1,10 +1,13 @@
 use std::{fs, os::unix::fs::PermissionsExt as _, thread, time::Duration};
 
-use gpui_kit::TestAppContext;
-use nenrin_git::{Control, Operation, testing::TestRepository};
+use gpui_kit::{MouseButton, TestAppContext, test::TestWindowExt as _};
+use nenrin_git::{Control, Operation, ResetMode, testing::TestRepository};
 
 use super::*;
-use crate::{model::Page, ui::pages::harness::TestWindow};
+use crate::{
+    model::Page,
+    ui::pages::harness::{TestWindow, click},
+};
 
 /// Creates a repository with three operations.
 fn operations() -> TestRepository {
@@ -43,6 +46,7 @@ fn entry(id: u64, is_undone: bool, obstacle: Option<&str>) -> JournalEntry {
         commands: Vec::new(),
         performed_at: 0,
         is_undone,
+        is_unfinished: false,
         obstacle: obstacle.map(str::to_owned),
     }
 }
@@ -84,6 +88,78 @@ fn an_obstacle_blocks_the_older_operations() {
     ];
     assert_eq!(steps(&entries), [None, Some(Step::Undo), None, None]);
     assert_eq!(steps(&[]), []);
+}
+
+#[test]
+fn an_unfinished_operation_needs_a_question_first() {
+    let unfinished = |obstacle| JournalEntry {
+        is_unfinished: true,
+        ..entry(2, false, obstacle)
+    };
+    let older = entry(1, false, None);
+    let restore = [Some(Step::Restore), None];
+    assert_eq!(steps(&[unfinished(None), older.clone()]), restore);
+    // A series of undos ends before the unfinished operation.
+    assert_eq!(
+        steps(&[
+            entry(4, false, None),
+            entry(3, false, None),
+            unfinished(None),
+            older.clone(),
+        ]),
+        [Some(Step::Undo), Some(Step::UndoUntil(2)), None, None]
+    );
+    assert_eq!(
+        steps(&[unfinished(Some("Git still runs")), older]),
+        [None, None]
+    );
+}
+
+#[gpui_kit::test]
+fn an_unfinished_operation_has_its_own_command(cx: &mut TestAppContext) {
+    let test = operations();
+    test.git(&["switch", "--quiet", "--create", "other"]);
+    test.commit_file("a.txt", "two\n", "Change the file");
+    test.git(&["switch", "--quiet", "main"]);
+    test.perform_unrecorded(&Operation::SwitchBranch {
+        name: "other".to_owned(),
+    });
+    let mut window = TestWindow::open(&test, Page::Undo, cx);
+    assert_eq!(
+        window.rows("operation")[0],
+        "Switch to other, now, unfinished"
+    );
+    window.click_in("operation", 0, "step");
+    assert_eq!(test.read("a.txt").as_deref(), Some("two\n"));
+    window.press("escape");
+    window.press("enter");
+    assert_eq!(test.read("a.txt").as_deref(), Some("two\n"));
+    window.press("enter");
+    assert_eq!(test.read("a.txt").as_deref(), Some("one\n"));
+    assert_eq!(window.rows("operation")[0], "Switch to other, now, undone");
+}
+
+#[gpui_kit::test]
+fn a_row_explains_why_a_restore_is_not_possible(cx: &mut TestAppContext) {
+    let test = operations();
+    test.commit_file("a.txt", "two\n", "Change the file");
+    test.git(&["switch", "--quiet", "--create", "other"]);
+    test.perform_unrecorded(&Operation::Reset {
+        target: "HEAD~1".to_owned(),
+        mode: ResetMode::Mixed,
+        head: test.repository().head().unwrap(),
+        without_undo: false,
+    });
+    test.git(&["switch", "--quiet", "--force", "main"]);
+    let mut window = TestWindow::open(&test, Page::Undo, cx);
+    assert_eq!(
+        window.rows("operation")[0],
+        "Reset to HEAD~1, now, unfinished, The current commit is not the result of the operation, \
+         and Nenrin recorded no files. Find the previous commit with `git reflog`"
+    );
+    window.press("enter");
+    assert_eq!(test.read("a.txt").as_deref(), Some("two\n"));
+    assert_eq!(test.git(&["branch", "--show-current"]).trim(), "main");
 }
 
 #[gpui_kit::test]
@@ -181,6 +257,8 @@ fn an_interruption_blocks_all_rows(cx: &mut TestAppContext) {
         .unwrap();
     let mut window = TestWindow::open(&test, Page::Undo, cx);
     assert!(window.has("show-changes"));
+    let reason = window.read(|window, _| window.find("banner").label().map(str::to_owned));
+    assert!(reason.is_some_and(|reason| !reason.is_empty()));
     assert_eq!(window.rows("operation").len(), 4);
     window.press("enter");
     assert_eq!(branches(&mut window), ["first", "main", "second", "third"]);
@@ -200,6 +278,22 @@ fn a_new_repository_has_no_operations(cx: &mut TestAppContext) {
     assert!(!window.has("operations"));
     window.press("enter");
     assert!(window.snapshot().journal.is_empty());
+}
+
+#[gpui_kit::test]
+fn a_second_key_does_not_undo_a_new_operation(cx: &mut TestAppContext) {
+    let test = operations();
+    let mut window = TestWindow::open(&test, Page::Undo, cx);
+    // Another app deletes the history, and then a second window creates a branch.
+    fs::remove_file(test.repository().git_folder().join("nenrin/journal.json")).unwrap();
+    window.press("cmd-r");
+    assert!(window.snapshot().journal.is_empty());
+    create_branch(&test, "fourth");
+    window.press("cmd-r enter");
+    let all = ["first", "fourth", "main", "second", "third"];
+    assert_eq!(branches(&mut window), all);
+    window.press("down enter");
+    assert_eq!(branches(&mut window), ["first", "main", "second", "third"]);
 }
 
 #[gpui_kit::test]
@@ -240,4 +334,27 @@ fn a_stopped_operation_offers_an_undo(cx: &mut TestAppContext) {
     window.click("undo-operation");
     assert_eq!(test.read("a.txt").as_deref(), Some("one\n"));
     assert_eq!(window.rows("operation"), ["Switch to feature, now, undone"]);
+}
+
+#[gpui_kit::test]
+fn a_click_performs_only_what_the_button_says(cx: &mut TestAppContext) {
+    let test = operations();
+    let mut window = TestWindow::open(&test, Page::Undo, cx);
+    let step = window.read(|window, _| window.within(("operation", 0_usize)).find("step").bounds());
+    // Another window adds an operation, but this window does not show it yet.
+    create_branch(&test, "fourth");
+    let snapshot = window.read_again();
+    let shell = window.shell().clone();
+    window.update(|window, cx| {
+        let (page, model) = (shell.read(cx).undo_history(), shell.read(cx).model());
+        let model = model.unwrap().clone();
+        model.update(cx, |model, _| model.set_snapshot(snapshot));
+        page.update(cx, |page, cx| page.update_entries(cx));
+        click(step.center(), MouseButton::Left, window, cx);
+    });
+    // The button "Undo" would reverse two operations now.
+    assert_eq!(
+        branches(&mut window),
+        ["first", "fourth", "main", "second", "third"]
+    );
 }

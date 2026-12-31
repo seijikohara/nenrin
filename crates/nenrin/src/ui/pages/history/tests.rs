@@ -1,8 +1,10 @@
 use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Modifiers, TestAppContext, WindowHandle,
+    Modifiers, MouseButton, ScrollDelta, TestAppContext, WindowHandle,
     base::Root,
+    component::scroll::ScrollbarHandle as _,
+    point, px,
     test::{TestQueryExt as _, TestWindowExt as _},
 };
 use nenrin_git::{Control, MergeMode, Oid, Operation, Outcome, testing::TestRepository};
@@ -13,6 +15,7 @@ use crate::{
     model::{Page, RepositoryEvent},
     settings::{Settings, Values},
     theme,
+    ui::pages::harness::click,
 };
 
 /// The page in a window, and the pages that it asked for.
@@ -204,7 +207,7 @@ fn the_difference_can_take_the_page(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_selection_survives_a_refresh(cx: &mut TestAppContext) {
     let test = TestRepository::new();
-    let [_, second, _] = three_commits(&test);
+    let [third, second, _] = three_commits(&test);
     let fixture = Fixture::new(&test, cx);
     fixture.press("down", cx);
     let fourth = test.commit_file("c.txt", "four\n", "Add a third file");
@@ -213,10 +216,49 @@ fn the_selection_survives_a_refresh(cx: &mut TestAppContext) {
     fixture.press("up up", cx);
     assert_eq!(fixture.subject(cx), Subject::Commit(fourth));
 
-    // The commit disappears, so the list selects the commit at its place.
+    // The commit disappears, and no other commit replaces it.
     test.git(&["reset", "--quiet", "--hard", "HEAD~1"]);
     fixture.refresh(cx);
-    assert_ne!(fixture.subject(cx), Subject::Commit(fourth));
+    assert_eq!(fixture.subject(cx), Subject::Nothing);
+    // The arrow keys continue at the same place.
+    fixture.press("down", cx);
+    assert_eq!(fixture.subject(cx), Subject::Commit(third));
+}
+
+#[gpui_kit::test]
+fn a_commit_stays_selected_until_it_arrives(cx: &mut TestAppContext) {
+    let test = TestRepository::new();
+    let fixture = Fixture::new(&test, cx);
+    let [_, second, _] = three_commits(&test);
+    // The list is still empty.
+    fixture.show(Destination::Commit(second), cx);
+    fixture.refresh(cx);
+    assert_eq!(fixture.subject(cx), Subject::Commit(second));
+}
+
+#[gpui_kit::test]
+fn a_click_reaches_the_commit_that_the_user_sees(cx: &mut TestAppContext) {
+    let test = TestRepository::new();
+    let [_, second, first] = three_commits(&test);
+    let fixture = Fixture::new(&test, cx);
+    let list = cx.read(|cx| fixture.page.read(cx).list.clone());
+    let commits = [
+        (MouseButton::Left, 1_usize, second),
+        (MouseButton::Right, 1, first),
+    ];
+    for (button, index, id) in commits {
+        fixture.update(cx, |window, cx| {
+            let position = window.find(("commit", index)).bounds().center();
+            // The first row disappears, but the window still shows it.
+            list.update(cx, |list, _| {
+                list.rows.ids.remove(0);
+                list.rows.commits.remove(0);
+                list.rows.graph.remove(0);
+            });
+            click(position, button, window, cx);
+        });
+        assert_eq!(fixture.subject(cx), Subject::Commit(id));
+    }
 }
 
 #[gpui_kit::test]
@@ -538,6 +580,59 @@ fn a_rebase_changes_the_commits_after_another_one(cx: &mut TestAppContext) {
     fixture.update(cx, |window, cx| window.input("Better", cx));
     fixture.update(cx, |window, cx| window.click("perform", cx));
     assert_eq!(log(&test), ["Better", "d", "base"]);
+}
+
+#[gpui_kit::test]
+fn a_graph_with_many_branches_moves_sideways(cx: &mut TestAppContext) {
+    const BRANCHES: usize = 60;
+    let test = TestRepository::new();
+    let start = test.commit("Start").to_string();
+    for number in 0..BRANCHES {
+        test.git(&["switch", "--quiet", "--create", &number.to_string(), &start]);
+        test.commit(&format!("Commit {number}"));
+    }
+    let fixture = Fixture::new(&test, cx);
+    // Returns the lanes at the left of the graph, and the scroll position of the list.
+    let position = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let list = fixture.page.read(cx).list.read(cx);
+            (list.graph_scroll.offset().x, list.first_row())
+        })
+    };
+    assert_eq!(position(cx), (px(0.), 0));
+    let swipe = |x: f32, y: f32, cx: &mut TestAppContext| {
+        fixture.update(cx, |window, cx| {
+            let delta = ScrollDelta::Pixels(point(px(x), px(y)));
+            window.scroll(("commit", 3_usize), delta, cx);
+        });
+    };
+    swipe(-50., 2., cx);
+    assert_eq!(position(cx), (px(-50.), 0));
+    swipe(500., 0., cx);
+    assert_eq!(position(cx), (px(0.), 0));
+    // The list still handles a vertical gesture.
+    swipe(2., -90., cx);
+    assert_eq!(position(cx), (px(0.), 3));
+    swipe(0., 90., cx);
+
+    // The circle of the selected commit stays visible: the last branch, and the start.
+    fixture.press("end", cx);
+    assert_eq!(position(cx).0, px(0.));
+    fixture.press("up", cx);
+    let (offset, row) = position(cx);
+    assert!(offset < px(-100.) && row > 0, "{offset:?}, {row}");
+    fixture.press("home", cx);
+    assert_eq!(position(cx), (px(0.), 0));
+}
+
+#[gpui_kit::test]
+fn a_rebase_can_include_the_first_commit(cx: &mut TestAppContext) {
+    let test = TestRepository::new();
+    independent_commits(&test, &["base", "a", "b"]);
+    let fixture = Fixture::new(&test, cx);
+    fixture.choose(2, "Edit all commits of main…", cx);
+    fixture.press("home alt-down end f enter", cx);
+    assert_eq!(log(&test), ["base", "a"]);
 }
 
 #[gpui_kit::test]

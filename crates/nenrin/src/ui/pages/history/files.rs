@@ -12,7 +12,7 @@ use nenrin_git::FileSummary;
 use crate::{
     format,
     theme::{BODY, CAPTION, change_color},
-    ui::elements::{caption, code},
+    ui::elements::{code, one_line, one_line_caption},
 };
 
 /// Describes a file for VoiceOver.
@@ -50,8 +50,8 @@ pub fn row(file: &FileSummary, cx: &App) -> impl IntoElement + use<> {
                 .min_w_0()
                 .gap_2()
                 // The folder loses its space before the name does.
-                .child(div().min_w_0().truncate().child(name))
-                .child(caption(folder, cx).flex_1().min_w_0().truncate()),
+                .child(one_line("name", name))
+                .child(one_line_caption("folder", folder, cx).flex_1()),
         )
         .children(file.lines.map(|lines| changed_lines(lines, cx)))
 }
@@ -79,7 +79,7 @@ pub fn changed_lines((added, removed): (u32, u32), cx: &App) -> impl IntoElement
                 h_flex()
                     .w(px(24.))
                     .h(px(4.))
-                    .rounded_full()
+                    .rounded(theme.radius)
                     .overflow_hidden()
                     .child(div().h_full().w(share(added)).bg(green))
                     .child(div().h_full().w(share(removed)).bg(red)),

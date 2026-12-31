@@ -372,7 +372,7 @@ mod tests {
         let mut window = TestWindow::new(test.repository(), cx);
         window.press("cmd-b");
         window.insert("topic");
-        window.hold("enter");
+        window.repeat("enter");
         assert_eq!(test.git(&["branch", "--show-current"]).trim(), "main");
         window.press("enter");
         assert_eq!(test.git(&["branch", "--show-current"]).trim(), "topic");

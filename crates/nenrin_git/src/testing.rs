@@ -2,7 +2,10 @@
 
 use std::{
     cell::Cell,
+    env,
+    ffi::OsString,
     fs,
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
 };
 
@@ -15,14 +18,47 @@ pub const FIRST_COMMIT_TIME: i64 = 1_700_000_000;
 /// The time between two commits in seconds.
 pub const COMMIT_INTERVAL: i64 = 60;
 
+/// A folder of macOS that is always empty.
+const EMPTY_FOLDER: &str = "/var/empty";
+/// The folders in which the tests look for Git.
+const SEARCH_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+
 /// Returns Git without the configuration of the user. The configuration could
 /// sign commits or start hooks.
 pub fn git() -> Git {
-    let git = Git::with_search_path("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+    git_from(SEARCH_PATH.into())
+}
+
+/// Returns Git with Git LFS, like [`git`]. Returns `None` if the Mac has no Git LFS.
+///
+/// # Panics
+///
+/// Panics if a folder with programs has a colon in its name.
+pub fn git_with_lfs() -> Option<Git> {
+    let folders = env::var_os("PATH").unwrap_or_default();
+    let mut folders = env::split_paths(&folders).chain(env::split_paths(SEARCH_PATH));
+    let Some(folder) = folders.find(|folder| folder.join("git-lfs").is_file()) else {
+        println!("The Mac has no Git LFS, so the test has no result");
+        return None;
+    };
+    // The search finds the same Git as in the other tests.
+    let folders = env::split_paths(SEARCH_PATH).chain([folder]);
+    let search_path = env::join_paths(folders).expect("folders without a colon");
+    // Git LFS reads the names and the passwords of the user from the home folder.
+    Some(git_from(search_path).with_env("HOME", EMPTY_FOLDER))
+}
+
+/// Returns Git from the folders in `search_path`, like [`git`].
+///
+/// # Panics
+///
+/// Panics if the folders contain no Git.
+pub fn git_from(search_path: OsString) -> Git {
+    let git = Git::with_search_path(search_path);
     [
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_CONFIG_SYSTEM", "/dev/null"),
-        ("GIT_CONFIG_COUNT", "4"),
+        ("GIT_CONFIG_COUNT", "5"),
         ("GIT_CONFIG_KEY_0", "user.name"),
         ("GIT_CONFIG_VALUE_0", "Test Author"),
         ("GIT_CONFIG_KEY_1", "user.email"),
@@ -32,6 +68,9 @@ pub fn git() -> Git {
         // The tests use remotes and submodules in local folders.
         ("GIT_CONFIG_KEY_3", "protocol.file.allow"),
         ("GIT_CONFIG_VALUE_3", "always"),
+        // The repositories are small. Without the setting, each commit starts a cleanup.
+        ("GIT_CONFIG_KEY_4", "maintenance.auto"),
+        ("GIT_CONFIG_VALUE_4", "false"),
     ]
     .into_iter()
     .fold(git.expect("the tests need Git"), |git, (name, value)| {
@@ -134,10 +173,19 @@ impl TestRepository {
     ///
     /// Panics if Git cannot create the repository.
     pub fn new() -> Self {
+        Self::with_git(&git())
+    }
+
+    /// Creates an empty repository like [`Self::new`], and uses another Git.
+    ///
+    /// # Panics
+    ///
+    /// Panics if Git cannot create the repository.
+    pub fn with_git(git: &Git) -> Self {
         let folder = tempfile::tempdir().expect("a temporary folder");
         let root = folder.path().join("project");
         Self {
-            repository: Repository::create(&git(), &root).expect("a new repository"),
+            repository: Repository::create(git, &root).expect("a new repository"),
             folder,
             commits: Cell::new(0),
         }
@@ -180,6 +228,67 @@ impl TestRepository {
             .env("GIT_COMMITTER_DATE", &date)
             .run(&Control::default())
             .unwrap_or_else(|error| panic!("git {arguments:?}: {error}"))
+    }
+
+    /// Performs an operation, and returns the list of operations that the file contained
+    /// while Git ran. Git must call a hook during the operation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operation fails.
+    pub fn perform_and_copy_list(&self, operation: &Operation) -> Vec<u8> {
+        self.perform_and_copy_list_in(&self.repository, operation)
+    }
+
+    fn perform_and_copy_list_in(&self, repository: &Repository, operation: &Operation) -> Vec<u8> {
+        let copy = self.beside("list.json");
+        let _ = fs::remove_file(&copy);
+        let folder = repository.git_folder();
+        // A pull calls hooks before the list contains it.
+        let script = format!(
+            "#!/bin/sh\n\
+             test -e '{copy}' || ! grep -q '\"running\"' '{list}' || cp '{list}' '{copy}'\n",
+            copy = copy.display(),
+            list = folder.join("nenrin/journal.json").display()
+        );
+        let hooks = [
+            "post-checkout",
+            "post-index-change",
+            "reference-transaction",
+        ];
+        let hooks = hooks.map(|hook| folder.join("hooks").join(hook));
+        fs::create_dir_all(folder.join("hooks")).expect("a folder for the hooks");
+        for hook in &hooks {
+            fs::write(hook, &script).expect("a new hook");
+            let permissions = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(hook, permissions).expect("an executable hook");
+        }
+        let execution = repository.perform(operation, &Control::default());
+        execution.result.expect("a successful operation");
+        for hook in &hooks {
+            fs::remove_file(hook).expect("the hook exists");
+        }
+        fs::read(copy).expect("a list with the operation")
+    }
+
+    /// Performs an operation as if the app ended before it recorded the result.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operation fails.
+    pub fn perform_unrecorded(&self, operation: &Operation) {
+        self.perform_unrecorded_in(&self.repository, operation);
+    }
+
+    /// Performs an operation in another repository, like [`Self::perform_unrecorded`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operation fails.
+    pub fn perform_unrecorded_in(&self, repository: &Repository, operation: &Operation) {
+        let list = self.perform_and_copy_list_in(repository, operation);
+        let file = repository.git_folder().join("nenrin/journal.json");
+        fs::write(file, list).expect("the list is writable");
     }
 
     /// Writes a file in the working tree.
@@ -233,6 +342,22 @@ impl TestRepository {
             .expect("an existing commit")
     }
 
+    /// Applies the commits of a range as patches from emails, like a user in a terminal.
+    /// The first patch must have a conflict.
+    ///
+    /// # Panics
+    ///
+    /// Panics if Git reports an error, or if it applies all patches.
+    pub fn start_patches(&self, range: &str) {
+        let folder = tempfile::tempdir_in(self.folder.path()).expect("a new folder");
+        let option = format!("--output-directory={}", folder.path().display());
+        let patches = self.git(&["format-patch", &option, range]);
+        let call = self.repository.call(["am", "--3way"]).args(patches.lines());
+        call.output().expect_err("the first patch has a conflict");
+        let interruption = self.repository.interruption();
+        assert!(interruption.expect("a readable repository").is_some());
+    }
+
     /// Creates a bare repository next to this one, and adds it as the remote
     /// `origin`.
     ///
@@ -250,8 +375,6 @@ impl TestRepository {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
     use crate::{DiffOptions, DiffTarget, Error, Head};
 

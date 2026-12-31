@@ -1,7 +1,9 @@
 //! The state of a repository at one time.
 
 use std::{
+    collections::BTreeMap,
     panic,
+    path::PathBuf,
     thread::{self, ScopedJoinHandle},
 };
 
@@ -10,6 +12,8 @@ use nenrin_git::{
     Status, WebPages, Worktree,
 };
 
+use crate::drafts::ConflictId;
+
 /// Git keeps the addresses of the submodules in this file.
 const SUBMODULE_FILE: &str = ".gitmodules";
 
@@ -17,6 +21,9 @@ const SUBMODULE_FILE: &str = ".gitmodules";
 #[derive(Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub status: Status,
+    /// The versions of each file with a conflict. A file can be missing if its conflict
+    /// ended during the reading.
+    pub conflict_ids: BTreeMap<PathBuf, ConflictId>,
     pub refs: Refs,
     pub remotes: Vec<Remote>,
     pub worktrees: Vec<Worktree>,
@@ -40,7 +47,16 @@ impl Snapshot {
     /// Returns the first error of Git.
     pub fn read(repository: &Repository) -> Result<Self, Error> {
         thread::scope(|scope| {
-            let status = scope.spawn(|| repository.status());
+            let status = scope.spawn(|| -> Result<_, Error> {
+                let status = repository.status()?;
+                let has_conflict = status.changes.iter().any(|it| it.conflict.is_some());
+                let ids = if has_conflict {
+                    repository.conflict_versions()?
+                } else {
+                    BTreeMap::new()
+                };
+                Ok((status, ids))
+            });
             let refs = scope.spawn(|| repository.refs());
             let remotes = scope.spawn(|| repository.remotes());
             let worktrees = scope.spawn(|| repository.worktrees());
@@ -48,8 +64,10 @@ impl Snapshot {
             let journal = scope.spawn(|| repository.journal());
             let identity = scope.spawn(|| repository.identity());
             let default_branch = scope.spawn(|| repository.default_branch());
+            let (status, conflict_ids) = join(status)?;
             Ok(Self {
-                status: join(status)?,
+                status,
+                conflict_ids,
                 refs: join(refs)?,
                 remotes: join(remotes)?,
                 worktrees: join(worktrees)?,

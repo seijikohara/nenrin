@@ -5,14 +5,14 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     component::{
         ActiveTheme as _, Sizable as _, h_flex, progress::Progress, spinner::Spinner,
-        status_bar::StatusBar,
+        status_bar::StatusBar, tooltip::Tooltip,
     },
     div,
 };
 
 use super::{
     Shell,
-    elements::{code, copy, icon_button, quiet_icon},
+    elements::{code, copy, icon_button, one_line, quiet_icon},
 };
 use crate::{
     assets::IconName,
@@ -64,6 +64,7 @@ impl Shell {
             count => format!("{first} (+{} more)", count - 1),
         };
         let all = commands.join("\n");
+        let whole = all.clone();
         let model = model.clone();
         line.child(
             div()
@@ -72,6 +73,7 @@ impl Shell {
                 .cursor_pointer()
                 .hover(|this| this.text_color(cx.theme().foreground))
                 .child(code(text, cx).truncate())
+                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
                 .on_click(move |_, _, cx| {
                     model.update(cx, |model, cx| {
                         model.show(Destination::Page(Page::Undo), cx);
@@ -128,7 +130,7 @@ impl Shell {
                 h_flex()
                     .gap_1p5()
                     .child(Spinner::new().xsmall())
-                    .child(div().max_w_64().truncate().child(title))
+                    .child(one_line(("title", id), title).max_w_64())
                     .children(percent.map(|percent| {
                         Progress::new(("progress", id))
                             .w_20()

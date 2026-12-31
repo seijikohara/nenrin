@@ -108,6 +108,13 @@ pub enum InProgress {
     CherryPick,
     /// The reversal of one or more commits.
     Revert,
+    /// The application of patches from emails with `git am`.
+    Patches {
+        /// The number of the current patch. The first patch has the number 1.
+        step: usize,
+        /// The number of all patches.
+        total: usize,
+    },
     /// The search for the commit that introduced a fault.
     Bisect,
 }
@@ -145,12 +152,13 @@ impl Conflict {
 
 impl InProgress {
     /// Returns the name of the operation for the user.
-    pub const fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Self::Merge => "merge",
             Self::Rebase { .. } => "rebase",
             Self::CherryPick => "cherry-pick",
             Self::Revert => "revert",
+            Self::Patches { .. } => InterruptionKind::Patches.label(),
             Self::Bisect => "bisect",
         }
     }
@@ -162,8 +170,14 @@ impl InProgress {
             InterruptionKind::Merge => Self::Merge,
             InterruptionKind::CherryPick => Self::CherryPick,
             InterruptionKind::Revert => Self::Revert,
-            // Patches have the same files as one of both methods.
-            InterruptionKind::Rebase | InterruptionKind::Patches => {
+            InterruptionKind::Patches => {
+                let number = |name| read_number(&git_folder.join("rebase-apply"), name);
+                Self::Patches {
+                    step: number("next"),
+                    total: number("last"),
+                }
+            }
+            InterruptionKind::Rebase => {
                 let folder = git_folder.join("rebase-merge");
                 if folder.exists() {
                     Self::read_rebase(&folder, "msgnum", "end")
@@ -177,18 +191,25 @@ impl InProgress {
     /// Reads the state of a rebase. The files with the numbers depend on the
     /// method of the rebase.
     fn read_rebase(folder: &Path, step: &str, total: &str) -> Self {
-        // Git writes the files one after the other, so a file can be missing.
-        let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap_or_default();
-        let number = |name: &str| read(name).trim().parse().unwrap_or(0);
         Self::Rebase {
-            branch: read("head-name")
+            branch: read_step(folder, "head-name")
                 .trim_end()
                 .strip_prefix("refs/heads/")
                 .map(str::to_owned),
-            step: number(step),
-            total: number(total),
+            step: read_number(folder, step),
+            total: read_number(folder, total),
         }
     }
+}
+
+/// Reads a file with the progress of an operation. Git writes the files one after the
+/// other, so a file can be missing.
+fn read_step(folder: &Path, name: &str) -> String {
+    fs::read_to_string(folder.join(name)).unwrap_or_default()
+}
+
+fn read_number(folder: &Path, name: &str) -> usize {
+    read_step(folder, name).trim().parse().unwrap_or(0)
 }
 
 impl Repository {
@@ -600,6 +621,22 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[test]
+    fn patches_are_not_a_rebase() {
+        let test = diverged();
+        test.git(&["checkout", "other"]);
+        test.commit_file("more", "", "More");
+        test.git(&["checkout", "main"]);
+        test.start_patches("main..other");
+        let status = status(&test);
+        assert_eq!(
+            status.in_progress,
+            Some(InProgress::Patches { step: 1, total: 2 })
+        );
+        assert_eq!(status.head.branch(), Some("main"));
+        assert!(status.step.is_some());
     }
 
     #[test]

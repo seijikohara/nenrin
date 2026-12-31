@@ -3,16 +3,16 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _,
-    component::{ActiveTheme as _, Icon, Sizable as _, h_flex, tooltip::Tooltip},
+    component::{Icon, Sizable as _, h_flex, tag::Tag, tooltip::Tooltip},
     div,
     prelude::FluentBuilder as _,
     relative, rems,
 };
 use nenrin_git::{Head, Oid};
 
-use crate::{assets::IconName, model::Snapshot, theme::CAPTION, ui::elements::badge};
+use crate::{assets::IconName, model::Snapshot, theme::CAPTION, ui::elements::state_tag};
 
 /// The largest part of a row that the names can take.
 const MAX_SHARE: f32 = 0.4;
@@ -78,44 +78,34 @@ pub fn labels(snapshot: &Snapshot) -> HashMap<Oid, Vec<Label>> {
 }
 
 /// Shows a name. The current branch has a filled background.
-pub fn label(label: &Label, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let is_current = label.kind == LabelKind::Current;
-    let color = if is_current {
-        theme.primary_foreground
+pub fn label(label: &Label) -> impl IntoElement + use<> {
+    let tag = if label.kind == LabelKind::Current {
+        Tag::primary()
     } else {
-        theme.muted_foreground
+        Tag::secondary().outline()
     };
     let name = label.name.clone();
+    let text = h_flex()
+        .min_w_0()
+        .gap_1()
+        .child(Icon::new(label.kind.icon()).xsmall().flex_none())
+        .child(div().min_w_0().truncate().child(name.clone()));
     h_flex()
         .id(name.clone())
         .min_w_0()
         .max_w(rems(10.))
-        .h(rems(1.125))
-        .gap_1()
-        .px_1p5()
-        .rounded_sm()
-        .border_1()
-        .border_color(if is_current {
-            theme.primary
-        } else {
-            theme.muted_foreground.opacity(0.4)
-        })
-        .when(is_current, |this| this.bg(theme.primary))
-        .text_size(CAPTION)
-        .text_color(color)
         .child(
-            Icon::new(label.kind.icon())
-                .xsmall()
-                .flex_none()
-                .text_color(color),
+            tag.small()
+                .min_w_0()
+                .h(rems(1.125))
+                .text_size(CAPTION)
+                .child(text),
         )
-        .child(div().min_w_0().truncate().child(name.clone()))
         .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
 }
 
 /// Shows the first names, and the number of the others.
-pub fn row(labels: &[Label], limit: usize, cx: &App) -> impl IntoElement + use<> {
+pub fn row(labels: &[Label], limit: usize) -> impl IntoElement + use<> {
     let hidden = labels.get(limit..).unwrap_or_default();
     let names: Vec<&str> = hidden.iter().map(|label| &*label.name).collect();
     let names = SharedString::from(names.join("\n"));
@@ -124,11 +114,14 @@ pub fn row(labels: &[Label], limit: usize, cx: &App) -> impl IntoElement + use<>
         // The subject needs the other part of a narrow list.
         .max_w(relative(MAX_SHARE))
         .gap_1()
-        .children(labels.iter().take(limit).map(|name| label(name, cx)))
+        .children(labels.iter().take(limit).map(label))
         .when(!hidden.is_empty(), |this| {
+            let count = format!("+{}", hidden.len());
             this.child(
-                badge(format!("+{}", hidden.len()), cx.theme().muted_foreground)
+                div()
                     .id("more")
+                    .flex_none()
+                    .child(state_tag(Tag::secondary().outline(), count))
                     .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx)),
             )
         })

@@ -4,8 +4,8 @@ use std::{path::PathBuf, time::Duration};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Rems, Render, SharedString,
+    Styled as _, Subscription, Task, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -26,7 +26,7 @@ use crate::{
     model::{RepositoryModel, Snapshot},
     theme::BODY,
     ui::{
-        elements::{caption, quiet_icon},
+        elements::{caption, one_line, quiet_icon},
         palette::{self, Entry},
     },
 };
@@ -39,6 +39,11 @@ const SEARCH_DELAY: Duration = Duration::from_millis(250);
 const COUNT_FOR_PROGRESS: usize = 2_000;
 
 /// The part of a commit that a search compares.
+/// The smallest width of the search.
+const FIELD_WIDTH: Rems = rems(7.5);
+/// The smallest width for the name of the file whose history the list shows.
+const FOLLOWED_WIDTH: Rems = rems(11.);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Target {
     #[default]
@@ -278,6 +283,8 @@ impl SearchBar {
         })
     }
 
+    /// Selects the commits of the list. A menu replaces the radio buttons of GPUI Kit
+    /// because the number of branches has no limit.
     fn render_scope(&self, cx: &mut Context<Self>) -> AnyElement {
         let label: SharedString = match &self.scope {
             Scope::All => "All branches".into(),
@@ -291,12 +298,15 @@ impl SearchBar {
             .flex_none()
             .icon(Icon::new(IconName::GitBranch))
             .child(div().max_w(rems(10.)).truncate().child(label.clone()))
+            .tooltip(format!("Commits of: {label}"))
             .dropdown_caret(true)
             .accessibility_label(format!("Commits of: {label}"))
             .dropdown_menu(move |menu, _, cx| Self::scope_menu(&this, menu, cx))
             .into_any_element()
     }
 
+    /// Shows the search. The field has no space for the radio buttons of GPUI Kit, so a menu
+    /// selects what the search compares.
     fn render_field(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
         let target = Button::new("target")
@@ -314,7 +324,7 @@ impl SearchBar {
             .dropdown_menu(move |menu, _, cx| Self::target_menu(&this, menu, cx));
         div()
             .flex_1()
-            .min_w_0()
+            .min_w(FIELD_WIDTH)
             .child(
                 Input::new(&self.input)
                     .small()
@@ -329,19 +339,20 @@ impl SearchBar {
     fn render_followed(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .flex_1()
+            .flex_wrap()
             .min_w_0()
-            .gap_2()
+            .gap_x_2()
+            .gap_y_1()
             .pl_2()
             .text_size(BODY)
-            .child(quiet_icon(IconName::RotateCcwClock, cx).flex_none())
-            .child(div().flex_none().child("History of"))
             .child(
-                div()
+                h_flex()
                     .flex_1()
-                    .min_w_0()
-                    .font_medium()
-                    .truncate()
-                    .child(path.to_owned()),
+                    .min_w(FOLLOWED_WIDTH)
+                    .gap_2()
+                    .child(quiet_icon(IconName::RotateCcwClock, cx).flex_none())
+                    .child(div().flex_none().child("History of"))
+                    .child(one_line("path", path.to_owned()).flex_1().font_medium()),
             )
             .children(self.render_progress(cx))
             .child(
@@ -412,9 +423,13 @@ impl Render for SearchBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = h_flex()
             .flex_none()
-            .h_10()
-            .gap_2()
+            // A narrow page moves the search to another line.
+            .flex_wrap()
+            .min_h_10()
+            .gap_x_2()
+            .gap_y_1()
             .px_2()
+            .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
             // The first Escape removes the text, and the second one arrives here.

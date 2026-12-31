@@ -3,7 +3,7 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fmt,
+    fmt, fs,
     io::{self, Read, Write as _},
     ops::ControlFlow,
     os::unix::{ffi::OsStrExt as _, process::CommandExt as _},
@@ -43,6 +43,10 @@ const OUTPUT_TIMEOUT: Duration = Duration::from_secs(1);
 const POLL_INTERVAL: Duration = Duration::from_millis(15);
 /// The first pause of a command that closed its output. Most commands end now.
 const FIRST_PAUSE: Duration = Duration::from_micros(100);
+/// The message of the shell if the settings name Git LFS, but the Mac does not have it.
+const MISSING_LFS: &str = "git-lfs: command not found";
+const LFS_SOLUTION: &str = "The repository needs Git LFS. Run `brew install git-lfs` in a \
+                            terminal to install it.";
 /// The number of bytes that one reading accepts. A pipe of macOS contains no more.
 const PART_LENGTH: usize = 64 * 1024;
 /// The number of parts that wait for a slow receiver.
@@ -188,6 +192,7 @@ impl Git {
             input: Vec::new(),
             environment: Vec::new(),
             settings: Vec::new(),
+            process_file: None,
             output_timeout: OUTPUT_TIMEOUT,
         }
     }
@@ -254,6 +259,8 @@ pub(crate) struct Call<'a> {
     environment: Vec<(&'static str, OsString)>,
     /// More settings in addition to [`FIXED_SETTINGS`].
     settings: Vec<&'static str>,
+    /// The file that receives the number of the process.
+    process_file: Option<PathBuf>,
     /// See [`OUTPUT_TIMEOUT`].
     output_timeout: Duration,
 }
@@ -276,6 +283,13 @@ impl Call<'_> {
 
     pub fn env(mut self, name: &'static str, value: impl Into<OsString>) -> Self {
         self.environment.push((name, value.into()));
+        self
+    }
+
+    /// Writes the number of the process to a file. The process can run longer than the
+    /// app.
+    pub fn process_file(mut self, file: PathBuf) -> Self {
+        self.process_file = Some(file);
         self
     }
 
@@ -395,8 +409,8 @@ impl Call<'_> {
         Ok(Finished { output, ..finished })
     }
 
-    /// Runs Git, and passes its output to `on_part`. The run ends early if `on_part`
-    /// breaks. The result does not contain the output.
+    /// Runs Git, and passes its output to `on_part`. The run and its helpers end early if
+    /// `on_part` breaks. The result does not contain the output.
     ///
     /// A cancellation ends Git. After the end of Git, it only ends the reading.
     fn read(
@@ -433,7 +447,10 @@ impl Call<'_> {
             match part {
                 Ok(Part::Output(part)) => {
                     if on_part(&part).is_break() {
-                        child.kill()?;
+                        if !has_ended {
+                            // The helpers of Git can have an output without an end.
+                            end_group(&mut child)?;
+                        }
                         break;
                     }
                 }
@@ -493,6 +510,11 @@ impl Call<'_> {
             )
             .envs(self.environment);
         let mut child = command.spawn()?;
+        if let Some(file) = &self.process_file
+            && let Err(error) = fs::write(file, child.id().to_string())
+        {
+            log::warn!("Cannot write {}: {error}", file.display());
+        }
         if let Some(mut input) = child.stdin.take() {
             // Git can print its output before it has read all of its input.
             thread::spawn(move || {
@@ -569,9 +591,12 @@ impl Finished {
         }
         let errors = String::from_utf8_lossy(&self.errors);
         let output = String::from_utf8_lossy(&self.output);
-        let message = explain(&errors)
+        let mut message = explain(&errors)
             .or_else(|| explain(&output))
             .unwrap_or_else(|| format!("`{}` ended with {}", self.command, self.status));
+        if errors.contains(MISSING_LFS) {
+            message = format!("{LFS_SOLUTION}\n{message}");
+        }
         Err(Error::Command {
             command: self.command,
             message,
@@ -786,7 +811,7 @@ pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt as _, sync::Mutex};
+    use std::{os::unix::fs::PermissionsExt as _, sync::Mutex};
 
     use super::*;
 
@@ -1071,6 +1096,38 @@ mod tests {
         );
         assert_eq!(read("printf abc").unwrap(), b"abc");
         assert!(read("printf abc; exit 3").is_err());
+    }
+
+    #[test]
+    fn a_limit_ends_the_helpers_of_git() {
+        let git = Git::with_search_path(DEFAULT_SEARCH_PATH).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        // Git starts a shell, and the shell starts a program without an end.
+        let helper = "ps -o pgid= -p $$ > group; cat /dev/zero; true";
+        let alias = format!("alias.print=!{helper}");
+        let call = || git.call(folder.path(), ["-c", &alias, "print"]);
+        let has_helper = || {
+            let group = fs::read_to_string(folder.path().join("group")).unwrap();
+            let signal = |name: &str| {
+                let group = format!("-{}", group.trim());
+                let mut command = Command::new("/bin/kill");
+                command.args([name, "--", &group]).stderr(Stdio::null());
+                command.status().unwrap().success()
+            };
+            let remains = signal("-0");
+            if remains {
+                // A failed test must not leave a program that uses the processor.
+                signal("-KILL");
+            }
+            remains
+        };
+        call().output_up_to(PART_LENGTH).unwrap();
+        assert!(!has_helper(), "the limit left a helper");
+        let control = Control::default();
+        call()
+            .for_each_record(0, &control, |_| ControlFlow::Break(()))
+            .unwrap();
+        assert!(!has_helper(), "the last record left a helper");
     }
 
     #[test]

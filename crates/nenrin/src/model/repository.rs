@@ -508,6 +508,12 @@ impl RepositoryModel {
         cx.notify();
     }
 
+    /// Replaces the state of the repository without events.
+    #[cfg(test)]
+    pub fn set_snapshot(&mut self, snapshot: Snapshot) {
+        self.snapshot = Some(Arc::new(snapshot));
+    }
+
     /// Reads the repository after its files changed. Returns `None` if macOS cannot
     /// report the changes.
     fn watch(repository: &Repository, cx: &mut Context<Self>) -> Option<Task<()>> {

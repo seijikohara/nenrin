@@ -18,7 +18,6 @@ use gpui_kit::{
         radio::{Radio, RadioGroup},
         searchable_list::SearchableVec,
         select::{Select, SelectEvent, SelectItem, SelectState},
-        v_flex,
     },
     div,
 };
@@ -27,7 +26,9 @@ use nenrin_git::{Operation, short_name};
 use crate::{
     format,
     model::{RepositoryModel, Snapshot},
-    ui::dialogs::{Form, Style, branches::read_revision, check_name, field, hint, open_form},
+    ui::dialogs::{
+        Form, Style, branches::read_revision, check_name, field, fields, open_form, unlabeled,
+    },
 };
 
 /// The choices for the branch, in the order of the buttons.
@@ -327,7 +328,7 @@ impl Render for AddWorktree {
                 .label(label)
                 .disabled(label == MODES[1] && self.choices.is_empty())
         });
-        let form = v_flex().gap_4().child(
+        let form = fields().child(unlabeled(
             RadioGroup::horizontal("mode")
                 .children(modes)
                 .selected_index(Some(usize::from(!self.is_new)))
@@ -335,33 +336,33 @@ impl Render for AddWorktree {
                     this.is_new = *index == 0;
                     this.propose_folder(window, cx);
                 })),
-        );
+        ));
         let form = if self.is_new {
-            form.child(field("Name", Input::new(&self.name)))
-                .child(field("Start at", Input::new(&self.start)))
+            form.child(field("Name", Input::new(&self.name).aria_label("Name")))
+                .child(field(
+                    "Start at",
+                    Input::new(&self.start).aria_label("Start at"),
+                ))
         } else {
-            form.child(field(
-                "Branch",
-                v_flex()
-                    .gap_1p5()
-                    .child(
-                        Select::new(&self.branch)
-                            .accessibility_label("Branch")
-                            .placeholder("Select a branch")
-                            .search_placeholder("Search the branches"),
-                    )
-                    .child(hint(
-                        "Git checks out a branch in one worktree only, so the list has no \
-                         branches of other worktrees.",
-                        cx,
-                    )),
+            let branch = Select::new(&self.branch)
+                .accessibility_label("Branch")
+                .placeholder("Select a branch")
+                .search_placeholder("Search the branches");
+            form.child(field("Branch", branch).description(
+                "Git checks out a branch in one worktree only, so the list has no branches of \
+                 other worktrees.",
             ))
         };
         form.child(field(
             "Folder",
             h_flex()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(Input::new(&self.folder)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.folder).aria_label("Folder")),
+                )
                 .child(
                     Button::new("select-location")
                         .outline()

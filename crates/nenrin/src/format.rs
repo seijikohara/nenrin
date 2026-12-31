@@ -126,6 +126,29 @@ pub fn digits(number: usize) -> String {
     text
 }
 
+/// Returns the size of a file in the units of the Finder, such as "4.2 MB".
+pub fn size(bytes: u64) -> String {
+    /// The units with their number of bytes.
+    const UNITS: [(u64, &str); 4] = [
+        (1_000, "KB"),
+        (1_000_000, "MB"),
+        (1_000_000_000, "GB"),
+        (1_000_000_000_000, "TB"),
+    ];
+    if bytes < UNITS[0].0 {
+        let ending = if bytes == 1 { "" } else { "s" };
+        return format!("{bytes} byte{ending}");
+    }
+    // The text has at most one digit after the point.
+    let tenths = |unit: u64| bytes.saturating_add(unit / 20) / (unit / 10);
+    let is_readable = |(unit, _): &&(u64, &str)| tenths(*unit) < 10_000;
+    let (unit, name) = UNITS.iter().find(is_readable).unwrap_or(&UNITS[3]);
+    match (tenths(*unit) / 10, tenths(*unit) % 10) {
+        (whole, 0) => format!("{whole} {name}"),
+        (whole, tenth) => format!("{whole}.{tenth} {name}"),
+    }
+}
+
 /// Returns a path with `~` instead of the home folder.
 pub fn path(path: &Path) -> String {
     std::env::home_dir()
@@ -206,6 +229,23 @@ mod tests {
         assert_eq!(digits(999), "999");
         assert_eq!(digits(1_000), "1,000");
         assert_eq!(digits(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn a_size_has_the_largest_unit_that_fits() {
+        for (bytes, text) in [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (999, "999 bytes"),
+            (1_000, "1 KB"),
+            (1_549, "1.5 KB"),
+            (999_949, "999.9 KB"),
+            (999_950, "1 MB"),
+            (5_000_000_000, "5 GB"),
+            (2_500_000_000_000_000, "2500 TB"),
+        ] {
+            assert_eq!(size(bytes), text);
+        }
     }
 
     #[test]

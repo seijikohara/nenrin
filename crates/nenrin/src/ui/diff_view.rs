@@ -12,17 +12,18 @@ use gpui_kit::{
             Diff, DiffAnnotation, DiffEvent, DiffFile, DiffHunkSeparator, DiffLinePosition,
             DiffLineRange, DiffMode, DiffSide, DiffState,
         },
+        empty::Empty,
         h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
 };
 use nenrin_git::{
-    ChangeKind, DiffContent, FileDiff, Fingerprint, Hunk, Line, LineKind, LineSelection,
+    ChangeKind, DiffContent, FileDiff, Fingerprint, Hunk, LfsFile, Line, LineKind, LineSelection,
     PatchTarget,
 };
 
-use super::elements::{Placeholder, code, reading};
+use super::elements::{empty, explained, one_line, reading};
 use crate::{
     assets::IconName,
     format,
@@ -184,9 +185,18 @@ impl DiffView {
         }
     }
 
-    fn apply(&mut self, target: PatchTarget, lines: LineSelection, cx: &mut Context<Self>) {
-        let Content::File(file) = &self.content else {
-            return;
+    /// Requests a command for lines of `drawn`, which is the difference that the user sees.
+    fn apply(
+        &mut self,
+        target: PatchTarget,
+        drawn: &Rc<FileDiff>,
+        lines: LineSelection,
+        cx: &mut Context<Self>,
+    ) {
+        // Another difference arrived after the latest drawing. The lines have other numbers.
+        let file = match &self.content {
+            Content::File(file) if Rc::ptr_eq(file, drawn) => file,
+            _ => return,
         };
         // The second click of a double click arrives before the next drawing.
         if self.is_busy {
@@ -212,10 +222,13 @@ impl DiffView {
         if lines.is_empty() {
             return None;
         }
+        let Content::File(file) = &self.content else {
+            return None;
+        };
         let theme = cx.theme();
         let count = format::count(lines.len(), "changed line");
         let buttons = self.targets.iter().map(|&target| {
-            let lines = lines.clone();
+            let (file, lines) = (file.clone(), lines.clone());
             Button::new(("apply", target as usize))
                 .small()
                 .map(|button| match target {
@@ -225,7 +238,7 @@ impl DiffView {
                 .label(format!("{} lines", verb(target)))
                 .disabled(self.is_busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.apply(target, lines.clone(), cx);
+                    this.apply(target, &file, lines.clone(), cx);
                 }))
         });
         Some(
@@ -247,7 +260,7 @@ impl DiffView {
     fn render_file(&self, file: &Rc<FileDiff>, cx: &mut Context<Self>) -> AnyElement {
         let hunks = hunks(file);
         if hunks.is_empty() {
-            return notice(file).render(cx).into_any_element();
+            return notice(file).into_any_element();
         }
         let settings = Settings::get(cx);
         let annotations = annotations(hunks, &self.name);
@@ -266,7 +279,7 @@ impl DiffView {
                 };
                 let index = index.unwrap_or_default();
                 let buttons = targets.iter().map(|&target| {
-                    let this = this.clone();
+                    let (this, file) = (this.clone(), file.clone());
                     let lines = hunk_lines(index, hunk);
                     Button::new(("hunk", index * PatchTarget::COUNT + target as usize))
                         .ghost()
@@ -275,8 +288,9 @@ impl DiffView {
                         .disabled(is_busy)
                         .on_click(move |_, _, cx| {
                             // The view can be gone.
-                            let _ =
-                                this.update(cx, |this, cx| this.apply(target, lines.clone(), cx));
+                            let _ = this.update(cx, |this, cx| {
+                                this.apply(target, &file, lines.clone(), cx);
+                            });
                         })
                 });
                 let theme = cx.theme();
@@ -294,7 +308,11 @@ impl DiffView {
                     // A long line makes the row wider than the window, so the
                     // buttons are at the start.
                     .children(buttons)
-                    .child(code(position(hunk), cx).flex_1().min_w_0().truncate())
+                    .child(
+                        one_line("position", position(hunk))
+                            .font_family(theme.mono_font_family.clone())
+                            .flex_1(),
+                    )
                     .into_any_element()
             })
             .into_any_element()
@@ -304,15 +322,11 @@ impl DiffView {
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match &self.content {
-            Content::Nothing(text) => Placeholder::new(IconName::FileDiff, text.clone())
-                .render(cx)
-                .into_any_element(),
+            Content::Nothing(text) => empty(IconName::FileDiff, text.clone()).into_any_element(),
             Content::Reading => reading("Reading the changes…", cx).into_any_element(),
             Content::Failed(error) => {
-                Placeholder::new(IconName::CircleAlert, "Git cannot show the changes")
-                    .explanation(error.clone())
-                    .render(cx)
-                    .into_any_element()
+                let title = "Git cannot show the changes";
+                explained(IconName::CircleAlert, title, error.clone()).into_any_element()
             }
             Content::File(file) => self.render_file(&file.clone(), cx),
         };
@@ -357,7 +371,7 @@ fn hunks(file: &FileDiff) -> &[Hunk] {
 }
 
 /// Explains why a file has no lines to show.
-fn notice(file: &FileDiff) -> Placeholder {
+fn notice(file: &FileDiff) -> Empty {
     let (icon, title, explanation) = match &file.content {
         DiffContent::Text(_) => match (file.kind, &file.old_path) {
             (ChangeKind::Renamed | ChangeKind::Copied, Some(old_path)) => (
@@ -400,8 +414,33 @@ fn notice(file: &FileDiff) -> Placeholder {
                 ),
             )
         }
+        DiffContent::Lfs { from, to } => (
+            IconName::File,
+            "The file is in Git LFS",
+            lfs_explanation(file.kind, from.as_ref(), to.as_ref()),
+        ),
     };
-    Placeholder::new(icon, title).explanation(explanation)
+    explained(icon, title, explanation)
+}
+
+/// Describes the sizes of both versions of a file in Git LFS.
+fn lfs_explanation(kind: ChangeKind, from: Option<&LfsFile>, to: Option<&LfsFile>) -> String {
+    let size = |file: &LfsFile| format::size(file.size);
+    match (from.map(size), to.map(size)) {
+        (Some(from), Some(to)) if from == to => format!("The content changed. The size is {to}."),
+        (Some(from), Some(to)) => format!("The size changed from {from} to {to}."),
+        (Some(from), None) if kind == ChangeKind::Deleted => format!("The size was {from}."),
+        (Some(from), None) => format!(
+            "The current version is not in Git LFS. The size of the previous one was {from}."
+        ),
+        (None, Some(to)) if matches!(kind, ChangeKind::Added | ChangeKind::Untracked) => {
+            format!("The size is {to}.")
+        }
+        (None, Some(to)) => {
+            format!("The previous version is not in Git LFS. The size of the current one is {to}.")
+        }
+        (None, None) => String::new(),
+    }
 }
 
 /// Describes the position of a hunk, such as "Line 12, fn main()".
@@ -647,6 +686,56 @@ mod tests {
                 (files[0].additions(), files[0].deletions()),
                 (additions, deletions)
             );
+        }
+    }
+
+    #[test]
+    fn a_file_in_git_lfs_has_its_sizes() {
+        let file = |size| LfsFile {
+            hash: "1".repeat(64),
+            size,
+        };
+        let (small, large) = (file(4), file(5_000_000));
+        for (kind, from, to, text) in [
+            (
+                ChangeKind::Untracked,
+                None,
+                Some(&small),
+                "The size is 4 bytes.",
+            ),
+            (ChangeKind::Added, None, Some(&large), "The size is 5 MB."),
+            (
+                ChangeKind::Deleted,
+                Some(&small),
+                None,
+                "The size was 4 bytes.",
+            ),
+            (
+                ChangeKind::Modified,
+                Some(&small),
+                Some(&large),
+                "The size changed from 4 bytes to 5 MB.",
+            ),
+            (
+                ChangeKind::Modified,
+                Some(&large),
+                Some(&file(5_000_001)),
+                "The content changed. The size is 5 MB.",
+            ),
+            (
+                ChangeKind::Modified,
+                None,
+                Some(&small),
+                "The previous version is not in Git LFS. The size of the current one is 4 bytes.",
+            ),
+            (
+                ChangeKind::Modified,
+                Some(&small),
+                None,
+                "The current version is not in Git LFS. The size of the previous one was 4 bytes.",
+            ),
+        ] {
+            assert_eq!(lfs_explanation(kind, from, to), text);
         }
     }
 

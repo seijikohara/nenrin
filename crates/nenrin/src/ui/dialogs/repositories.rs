@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 
 use futures_channel::mpsc;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
     component::{
-        ActiveTheme as _, Disableable as _, WindowExt as _,
+        Disableable as _, WindowExt as _,
+        alert::AlertVariant,
         button::{Button, ButtonVariants as _},
         dialog::{DialogEntrance, DialogFooter, DialogId},
         h_flex,
@@ -21,12 +20,15 @@ use gpui_kit::{
 };
 use nenrin_git::{Control, Error, Git, Progress, Repository, WebPages};
 
-use super::{WIDTH, field};
+use super::{WIDTH, field, fields};
 use crate::{
     format,
     settings::Settings,
-    theme::CAPTION,
-    ui::{Shell, elements::caption, held_keys, notices},
+    ui::{
+        Shell,
+        elements::{alert, caption},
+        notices,
+    },
 };
 
 /// Asks for an address and a folder, copies the repository, and opens it.
@@ -59,7 +61,7 @@ pub fn clone(git: &Git, shell: &Entity<Shell>, window: &mut Window, cx: &mut Con
                 .entrance(DialogEntrance::FadeSlide)
                 // A click beside the dialog must not stop a long transfer.
                 .overlay_closable(!is_running)
-                .child(held_keys::ignore_in_dialog(div()).child(form.clone()))
+                .child(form.clone())
                 .on_ok(move |_, window, cx| {
                     start_with_key.update(cx, |form, cx| form.start(window, cx));
                     false
@@ -70,7 +72,7 @@ pub fn clone(git: &Git, shell: &Entity<Shell>, window: &mut Window, cx: &mut Con
                 .footer(
                     DialogFooter::new()
                         .child(
-                            held_keys::ignore_in_button(Button::new("cancel"))
+                            Button::new("cancel")
                                 .outline()
                                 .label(if is_running { "Stop" } else { "Cancel" })
                                 .on_click(move |_, window, cx| {
@@ -80,7 +82,7 @@ pub fn clone(git: &Git, shell: &Entity<Shell>, window: &mut Window, cx: &mut Con
                                 }),
                         )
                         .child(
-                            held_keys::ignore_in_button(Button::new("clone"))
+                            Button::new("clone")
                                 .primary()
                                 .label("Clone")
                                 .loading(is_running)
@@ -313,29 +315,25 @@ impl Render for CloneRepository {
             .on_click(cx.listener(|this, _, window, cx| this.select_parent(window, cx)));
         v_flex()
             .gap_4()
-            .child(field("Address", address))
-            .child(field(
-                "Folder",
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(folder))
-                    .child(div().flex_none().child(select)),
-            ))
+            .child(
+                fields().child(field("Address", address)).child(field(
+                    "Folder",
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(folder))
+                        .child(div().flex_none().child(select)),
+                )),
+            )
             .children(
                 self.running
                     .as_ref()
                     .map(|running| render_progress(running.progress.as_ref(), cx)),
             )
-            .children(self.problem.clone().map(|problem| {
-                div()
-                    .id("problem")
-                    .test_support()
-                    .role(Role::Alert)
-                    .aria_label(problem.clone())
-                    .text_size(CAPTION)
-                    .text_color(cx.theme().red)
-                    .child(problem)
-            }))
+            .children(
+                self.problem
+                    .clone()
+                    .map(|problem| alert("problem", AlertVariant::Error, problem)),
+            )
     }
 }
 

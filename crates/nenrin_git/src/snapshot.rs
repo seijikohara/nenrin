@@ -5,6 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs::{self, File},
     io,
     os::unix::ffi::OsStrExt as _,
@@ -16,7 +17,7 @@ use tempfile::TempDir;
 
 use crate::{
     Control, Error, Head, Oid, Repository,
-    disk::{file_id, has_file, is_trackable},
+    disk::{file_id, has_entries, has_file, is_trackable, lowercase},
     git::{Call, path_from_bytes},
     invocation::nul_separated,
 };
@@ -25,6 +26,10 @@ use crate::{
 const SUBMODULE_MODE: &str = "160000";
 /// The mode that Git reports for a missing file.
 const NO_MODE: &str = "000000";
+/// The stage of the version in the current branch if a file has a conflict.
+pub(crate) const OURS: u8 = 2;
+/// The stage of the version in the other branch if a file has a conflict.
+pub(crate) const THEIRS: u8 = 3;
 /// Settings for a temporary index.
 const TEMPORARY_INDEX_SETTINGS: [&str; 6] = [
     // A warning about line breaks must not end the run.
@@ -50,11 +55,21 @@ pub(crate) struct Footprint {
     pub files: FileFootprint,
 }
 
-/// The stashes that an operation can change.
+/// The stashes that an operation can change. All working trees share the list, so another
+/// app can change it at the same time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum StashFootprint {
+    None,
     /// Git can add the changes that it put aside if they conflict afterwards.
     OnlyAutostash,
+    /// The operation adds one stash with the uncommitted changes.
+    New {
+        includes_untracked: bool,
+    },
+    /// The operation deletes the stash with the commit.
+    Deleted(Oid),
+    /// Nothing shows which stashes the operation changed. Earlier versions of the app used
+    /// the value for all operations with stashes.
     Any,
 }
 
@@ -77,6 +92,20 @@ impl FileFootprint {
     /// Returns whether the operation can change the index.
     pub fn has_index(&self) -> bool {
         matches!(self, Self::Index | Self::Checkout | Self::All)
+    }
+
+    /// Returns whether the operation can change files that its arguments do not contain.
+    pub fn has_other_files(&self) -> bool {
+        matches!(self, Self::Checkout | Self::All)
+    }
+
+    /// Returns the files that a run can have changed if it ended early. Git writes the
+    /// index after the files. So the index cannot show which files Git changed.
+    pub fn after_early_end(&self) -> Self {
+        match self {
+            Self::Checkout => Self::All,
+            _ => self.clone(),
+        }
     }
 }
 
@@ -126,14 +155,6 @@ impl From<Head> for Position {
 
 /// A setting of a branch, such as `remote` with the value `origin`.
 pub(crate) type Setting = (String, String);
-
-/// A branch or a tag.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Reference {
-    pub id: Oid,
-    /// The working tree that has checked out the branch.
-    pub worktree: Option<PathBuf>,
-}
 
 /// An entry in the list of stashes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,11 +264,7 @@ impl Repository {
         };
         Ok(Snapshot {
             head: self.head()?.into(),
-            refs: self
-                .references()?
-                .into_iter()
-                .map(|(name, reference)| (name, reference.id))
-                .collect(),
+            refs: self.references()?,
             settings: self.branch_settings()?,
             stashes: self.stash_records()?,
             index,
@@ -255,24 +272,23 @@ impl Repository {
         })
     }
 
-    /// Reads the branches and the tags. The list contains no symbolic names,
+    /// Reads the objects of the branches and the tags. The list contains no symbolic names,
     /// because they follow another branch.
-    pub(crate) fn references(&self) -> Result<BTreeMap<String, Reference>, Error> {
-        const FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)";
+    pub(crate) fn references(&self) -> Result<BTreeMap<String, Oid>, Error> {
+        const FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(symref)";
         let call = self.call(["for-each-ref", FORMAT, "refs/heads", "refs/tags"]);
         let command = call.display();
         let mut references = BTreeMap::new();
         for line in call.text()?.lines() {
             let fields: Vec<&str> = line.split('\0').collect();
-            let [name, id, target, worktree] = fields[..] else {
+            let [name, id, target] = fields[..] else {
                 return Err(Error::UnknownOutput { command });
             };
             let Ok(id) = id.parse() else {
                 return Err(Error::UnknownOutput { command });
             };
             if target.is_empty() {
-                let worktree = (!worktree.is_empty()).then(|| worktree.into());
-                references.insert(name.to_owned(), Reference { id, worktree });
+                references.insert(name.to_owned(), id);
             }
         }
         Ok(references)
@@ -363,7 +379,7 @@ impl Repository {
         let (visible, missing) = self.split_by_existence(
             tracked
                 .iter()
-                .filter(|(_, tag)| **tag == b'S' || tag.is_ascii_lowercase())
+                .filter(|(_, tag)| is_hidden(**tag))
                 .map(|(path, _)| path.clone()),
         )?;
         index.update(["--no-assume-unchanged"], &visible)?;
@@ -380,7 +396,6 @@ impl Repository {
             self.existing_files(untracked.filter(|path| !tracked.contains_key(path)))?;
         if !untracked.is_empty() {
             // A tracked file can have the same name in another case.
-            let lowercase = |path: &Path| path.to_string_lossy().to_lowercase();
             let names: BTreeMap<_, _> =
                 tracked.keys().map(|path| (lowercase(path), path)).collect();
             let id = |path: &Path| file_id(self.root(), path);
@@ -394,6 +409,70 @@ impl Repository {
         index.write_tree()
     }
 
+    /// Returns whether a stash contains the uncommitted changes of a snapshot.
+    ///
+    /// With `includes_untracked`, the stash must also contain all untracked files of the
+    /// snapshot. Otherwise it must contain none, because Git does not put them aside for an
+    /// operation. A file that the user removed only from the index is a part of the changes.
+    pub(crate) fn contains_changes(
+        &self,
+        stash: Oid,
+        before: &Snapshot,
+        includes_untracked: bool,
+    ) -> Result<bool, Error> {
+        let (Some(index), Some(files)) = (&before.index, before.files) else {
+            return Ok(false);
+        };
+        if !self.missing_objects(&BTreeSet::from([stash]))?.is_empty() {
+            return Ok(false);
+        }
+        // The parents contain the commit and the index at the time of the stash. The third
+        // parent contains the untracked files. It is optional.
+        let (staged, stored) = match self.parents(stash)?[..] {
+            [commit, index] if Some(commit) == before.head.commit => (index, None),
+            [commit, index, files] if Some(commit) == before.head.commit => (index, Some(files)),
+            _ => return Ok(false),
+        };
+        if self.resolve(&format!("{staged}^{{tree}}"))? != index.tree {
+            return Ok(false);
+        }
+        let unstaged = self.changes_between(index.tree, files)?;
+        let is_untracked = |path: &PathBuf| matches!(unstaged.get(path), Some((None, _)));
+        let mut different = self.changes_between(stash, files)?;
+        // The untracked files that only the third parent can contain.
+        let mut separate = BTreeSet::new();
+        if !different.is_empty() {
+            let tags = self.tracked_files()?;
+            different.retain(|path, (stashed, _)| {
+                if stashed.is_none() && is_untracked(path) {
+                    separate.insert(path.clone());
+                    return false;
+                }
+                // Git does not notice changes of hidden files, but a snapshot contains them.
+                !tags.get(path).is_some_and(|tag| is_hidden(*tag))
+            });
+        }
+        if !different.is_empty() {
+            return Ok(false);
+        }
+        let Some(stored) = stored else {
+            return Ok(!includes_untracked || separate.is_empty());
+        };
+        // All files in the tree have their content from the snapshot, and no file is missing.
+        let others = self.changes_between(stored, files)?;
+        let mut others = others.iter();
+        Ok(includes_untracked
+            && others.all(|(path, (it, _))| it.is_none() && !separate.contains(path)))
+    }
+
+    /// Lists the parents of a commit.
+    pub(crate) fn parents(&self, id: Oid) -> Result<Vec<Oid>, Error> {
+        let call = self.call(["rev-parse", &format!("{id}^@")]);
+        let command = call.display();
+        let ids = call.text()?.lines().map(|id| id.parse().ok()).collect();
+        Option::ok_or(ids, Error::UnknownOutput { command })
+    }
+
     /// Lists the files in the index with the tags of `git ls-files -v`.
     fn tracked_files(&self) -> Result<BTreeMap<PathBuf, u8>, Error> {
         let output = self.call(["ls-files", "-v", "-z"]).output()?;
@@ -404,6 +483,23 @@ impl Repository {
                 _ => None,
             })
             .collect())
+    }
+
+    /// Lists the files that Git does not track, also the ones that it ignores. A folder
+    /// without a tracked file is one entry, so its size does not matter.
+    ///
+    /// The list also contains the submodules with a file, because Git does not list the files in
+    /// them. The user can replace a submodule by a usual folder with the same files.
+    pub(crate) fn untracked_names(&self) -> Result<Vec<PathBuf>, Error> {
+        let mut names = self.paths(["ls-files", "--others", "--directory", "-z"])?;
+        let index = self.call(["ls-files", "--stage", "-z"]).output()?;
+        for submodule in parse_entries(&index).1 {
+            // Git can create files in an empty folder. An undo must delete them.
+            if has_entries(self.root(), &submodule)? {
+                names.insert(submodule);
+            }
+        }
+        Ok(names.into_iter().collect())
     }
 
     /// Returns the paths with a file.
@@ -439,7 +535,7 @@ impl Repository {
     /// Reads paths that end with NUL.
     pub(crate) fn paths<I>(&self, arguments: I) -> Result<BTreeSet<PathBuf>, Error>
     where
-        I: IntoIterator<Item: Into<std::ffi::OsString>>,
+        I: IntoIterator<Item: Into<OsString>>,
     {
         self.call(arguments)
             .output()
@@ -484,6 +580,11 @@ impl Repository {
     }
 }
 
+/// Returns whether a tag of `git ls-files -v` means that Git ignores the changes of a file.
+fn is_hidden(tag: u8) -> bool {
+    tag == b'S' || tag.is_ascii_lowercase()
+}
+
 /// Reads paths that end with NUL.
 pub(crate) fn parse_paths(output: &[u8]) -> BTreeSet<PathBuf> {
     output
@@ -491,6 +592,23 @@ pub(crate) fn parse_paths(output: &[u8]) -> BTreeSet<PathBuf> {
         .filter(|path| !path.is_empty())
         .map(path_from_bytes)
         .collect()
+}
+
+/// Reads the output of `git ls-files --stage` or `git ls-tree`. Returns all paths, and the
+/// paths of the submodules. A record is a text such as `160000 <hash> 0<TAB>library<NUL>`.
+pub(crate) fn parse_entries(output: &[u8]) -> (BTreeSet<PathBuf>, BTreeSet<PathBuf>) {
+    let (mut paths, mut submodules) = (BTreeSet::new(), BTreeSet::new());
+    for record in output.split(|byte| *byte == 0) {
+        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let path = path_from_bytes(&record[tab + 1..]);
+        if record.starts_with(SUBMODULE_MODE.as_bytes()) {
+            submodules.insert(path.clone());
+        }
+        paths.insert(path);
+    }
+    (paths, submodules)
 }
 
 /// Reads records such as `:100644 000000 <hash> <hash> D<NUL>src/main.rs<NUL>`.
@@ -660,6 +778,28 @@ impl<'a> TemporaryIndex<'a> {
             .input(paths)
             .run(&Control::default())
             .map(drop)
+    }
+
+    /// Writes files from the index to another folder, as a checkout writes them. A file is
+    /// missing afterwards if its filter fails.
+    pub fn copy_files(&self, paths: &[PathBuf], folder: &Path) {
+        let mut prefix = OsString::from("--prefix=");
+        prefix.push(folder);
+        prefix.push("/");
+        let call = self
+            .call(["checkout-index", "--force", "-z", "--stdin"])
+            .args([prefix])
+            .input(nul_separated(paths));
+        if let Err(error) = call.output() {
+            if let [path] = paths {
+                log::warn!("Git cannot write {} again: {error}", path.display());
+                return;
+            }
+            // The first error ends the run. The other files need another one.
+            let (first, second) = paths.split_at(paths.len() / 2);
+            self.copy_files(first, folder);
+            self.copy_files(second, folder);
+        }
     }
 
     pub fn write_tree(&self) -> Result<Oid, Error> {
