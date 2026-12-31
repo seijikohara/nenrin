@@ -96,6 +96,16 @@ fn an_unfinished_operation_needs_a_question_first() {
     let older = entry(1, false, None);
     let restore = [Some(Step::Restore), None];
     assert_eq!(steps(&[unfinished(None), older.clone()]), restore);
+    // A series of undos ends before the unfinished operation.
+    assert_eq!(
+        steps(&[
+            entry(4, false, None),
+            entry(3, false, None),
+            unfinished(None),
+            older.clone(),
+        ]),
+        [Some(Step::Undo), Some(Step::UndoUntil(2)), None, None]
+    );
     assert_eq!(
         steps(&[unfinished(Some("Git still runs")), older]),
         [None, None]

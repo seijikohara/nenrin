@@ -471,6 +471,13 @@ impl Shell {
                 cx.notify();
             }
             RepositoryEvent::Performed(report) => {
+                // The message about the last step already has the button Restore.
+                let entry = report.entry.as_ref();
+                if let Some(entry) = entry.filter(|entry| entry.is_unfinished)
+                    && let Some(open) = &mut self.open
+                {
+                    open.known_recovery = Some(entry.id);
+                }
                 self.announce(report, model, window, cx);
                 self.continue_closing(report, window, cx);
             }
@@ -665,22 +672,19 @@ impl Shell {
 
     /// Reverses the newest operation in the window.
     fn undo(&mut self, _: &UndoOperation, window: &mut Window, cx: &mut Context<Self>) {
-        let model = self.model().cloned();
-        let snapshot = model.as_ref().and_then(|model| model.read(cx).snapshot());
-        let entry = snapshot.and_then(|snapshot| snapshot.newest());
-        if let Some(entry) = entry.filter(|entry| entry.is_unfinished).cloned()
-            && let Some(model) = model
-        {
-            dialogs::recovery::restore(&entry, &model, window, cx);
-            return;
-        }
-        self.step("Undo", Snapshot::newest, RepositoryModel::undo, window, cx);
+        let undo = dialogs::recovery::undo;
+        self.step("Undo", Snapshot::newest, undo, window, cx);
     }
 
     /// Repeats the operation that the last undo in the window reversed.
     fn redo(&mut self, _: &RedoOperation, window: &mut Window, cx: &mut Context<Self>) {
-        let step = RepositoryModel::redo;
-        self.step("Redo", Snapshot::last_undone, step, window, cx);
+        let redo = |entry: &JournalEntry,
+                    model: &Entity<RepositoryModel>,
+                    _: &mut Window,
+                    cx: &mut App| {
+            model.update(cx, |model, cx| model.redo(entry.id, cx));
+        };
+        self.step("Redo", Snapshot::last_undone, redo, window, cx);
     }
 
     /// Returns whether the undo keys and the menu Edit apply to the operations now. A
@@ -702,7 +706,7 @@ impl Shell {
         &self,
         name: &str,
         find: fn(&Snapshot) -> Option<&JournalEntry>,
-        step: fn(&mut RepositoryModel, u64, &mut Context<RepositoryModel>),
+        step: fn(&JournalEntry, &Entity<RepositoryModel>, &mut Window, &mut App),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -712,8 +716,8 @@ impl Shell {
         let Some(snapshot) = model.read(cx).snapshot() else {
             return;
         };
-        match find(snapshot).map(|entry| entry.id) {
-            Some(id) => model.update(cx, |model, cx| step(model, id, cx)),
+        match find(snapshot).cloned() {
+            Some(entry) => step(&entry, &model, window, cx),
             None => {
                 notices::show_error(format!("{name} failed"), &Error::NothingToUndo, window, cx);
             }

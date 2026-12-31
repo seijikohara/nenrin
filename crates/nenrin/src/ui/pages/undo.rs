@@ -62,8 +62,8 @@ enum Step {
     Redo,
     /// Reverses a number of operations. The last one is the operation of the row.
     UndoUntil(usize),
-    /// Asks whether to return to the state before an operation that ended together with
-    /// the app.
+    /// Shows what the undo of an operation changes that ended together with the app, and
+    /// asks whether to continue.
     Restore,
 }
 
@@ -91,8 +91,8 @@ impl Focusable for UndoPage {
     }
 }
 
-/// Returns what a row can do. Nenrin reverses the operations only in their
-/// order, so an operation without a way back blocks all older ones.
+/// Returns what a row can do. Nenrin reverses the operations only in their order, so an
+/// operation without a way back blocks all older ones.
 fn step(entries: &[JournalEntry], index: usize) -> Option<Step> {
     let entry = entries.get(index)?;
     if entry.obstacle.is_some() {
@@ -104,18 +104,17 @@ fn step(entries: &[JournalEntry], index: usize) -> Option<Step> {
         return is_last.then_some(Step::Redo);
     }
     let first = entries.iter().position(|entry| !entry.is_undone)?;
-    let newer = &entries[first..index];
-    if newer
-        .iter()
-        .any(|entry| entry.obstacle.is_some() || entry.is_unfinished)
-    {
-        return None;
+    if index == first {
+        return Some(if entry.is_unfinished {
+            Step::Restore
+        } else {
+            Step::Undo
+        });
     }
-    Some(match newer.len() {
-        0 if entry.is_unfinished => Step::Restore,
-        0 => Step::Undo,
-        count => Step::UndoUntil(count + 1),
-    })
+    // Each undo of an unfinished operation needs a question.
+    let mut all = entries[first..=index].iter();
+    let is_blocked = all.any(|entry| entry.obstacle.is_some() || entry.is_unfinished);
+    (!is_blocked).then_some(Step::UndoUntil(index - first + 1))
 }
 
 fn ids(entries: &[JournalEntry]) -> Vec<u64> {

@@ -67,7 +67,7 @@ pub fn show(
             };
             let notice = notice(NotificationType::Success, title, message);
             let notice = match undoable {
-                Some(entry) => with_undo(notice, entry.id, model.clone()).timeout(Some(UNDO_TIME)),
+                Some(entry) => with_undo(notice, entry, model).timeout(Some(UNDO_TIME)),
                 None => notice,
             };
             push(notice, window, cx);
@@ -92,7 +92,7 @@ pub fn show(
             let notice = notice(NotificationType::Warning, title, remains.clone());
             // The user has to read where the uncommitted changes are.
             let notice = match undoable {
-                Some(entry) => with_undo(notice, entry.id, model.clone()),
+                Some(entry) => with_undo(notice, entry, model),
                 None => notice,
             };
             push(notice.autohide(false), window, cx);
@@ -136,8 +136,8 @@ pub fn inform(
     push(notice(NotificationType::Info, title, message), window, cx);
 }
 
-/// Informs the user about an operation that ended together with the app. The button opens
-/// a question, because the way back can also replace later changes.
+/// Informs the user about an operation that ended together with the app. The button shows
+/// what the undo changes, because it can also remove later work.
 pub fn offer_recovery(
     entry: &JournalEntry,
     model: &Entity<RepositoryModel>,
@@ -149,22 +149,12 @@ pub fn offer_recovery(
         format!("Nenrin stopped during “{}”", entry.title),
         "You can return to the state before the operation.",
     );
-    let (entry, model) = (entry.clone(), model.clone());
-    let notice = notice.id::<UndoNotice>().action(move |_, _, cx| {
-        let (entry, model) = (entry.clone(), model.clone());
-        Button::new("restore")
-            .outline()
-            .small()
-            .label("Restore…")
-            .on_click(cx.listener(move |notice, _, window, cx| {
-                notice.dismiss(window, cx);
-                dialogs::recovery::restore(&entry, &model, window, cx);
-            }))
-    });
+    let notice = with_undo(notice, entry, model);
     push(notice.autohide(false), window, cx);
 }
 
-/// Removes the message with the button Undo before the window shows another repository.
+/// Removes the message with the button Undo, for example before the window shows another
+/// repository.
 pub fn forget_undo(window: &mut Window, cx: &mut App) {
     window.remove_notification::<UndoNotice>(cx);
 }
@@ -212,17 +202,26 @@ fn notice(
     }
 }
 
-/// Adds the button Undo to the message about the operation with the number `id`.
-fn with_undo(notice: Notification, id: u64, model: Entity<RepositoryModel>) -> Notification {
+/// Adds the button Undo to the message about an operation.
+fn with_undo(
+    notice: Notification,
+    entry: &JournalEntry,
+    model: &Entity<RepositoryModel>,
+) -> Notification {
+    let (entry, model) = (entry.clone(), model.clone());
     notice.id::<UndoNotice>().action(move |_, _, cx| {
-        let model = model.clone();
+        let (entry, model) = (entry.clone(), model.clone());
         Button::new("undo-operation")
             .outline()
             .small()
-            .label("Undo")
+            .label(if entry.is_unfinished {
+                "Restore…"
+            } else {
+                "Undo"
+            })
             .on_click(cx.listener(move |notice, _, window, cx| {
-                model.update(cx, |model, cx| model.undo(id, cx));
                 notice.dismiss(window, cx);
+                dialogs::recovery::undo(&entry, &model, window, cx);
             }))
     })
 }
