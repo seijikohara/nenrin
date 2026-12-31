@@ -152,6 +152,7 @@ Nenrin does not undo an operation in the following situations:
 | **The merge is not complete. Continue or abort it first** | Complete or abort the operation on the page **Changes**. The message also exists for the other kinds of operations. |
 | **… is checked out in …** | Another worktree uses the branch. Switch to another branch in the other worktree. |
 | **The operation is more than 14 days old** | Restore the state with Git commands. `git reflog` lists the previous commits. |
+| **Nenrin cannot read the result. Solve the following problem, and try again: …** | Git or the disk reported a problem. Solve the problem in the last sentence of the message, and repeat the command. |
 | **Git has deleted a part of the previous state** | A cleanup of Git, such as `git gc`, removed the data. You cannot undo the operation. |
 | **Git LFS cannot read the content of …, so nothing changed …** | Install `git-lfs` if the program is missing. Check your connection to the server, and try again. If `git lfs prune` deleted content that no commit contains, you cannot undo the operation. |
 | **there is nothing to undo** | The list contains no operation to undo or to repeat. |
@@ -177,13 +178,14 @@ When you open the repository again, a message with the button **Restore…** app
 - **Return:** To return to the state after the forced quit, press <kbd>⇧⌘Z</kbd>.
 - **Kept state:** If you keep the state, the operation stays in the list.
 - **Later work:** The restore keeps later branches, tags, and stashes, and later changes in other files.
-- **Same branch or same file:** If the restore would remove a later commit or a later change of a file, nothing changes. A message [shows the reason](#how-an-undo-works).
+- **Same branch or same file:** If the restore would remove a later commit, a later change of a file, or a later conflict in the same file, nothing changes. A message [shows the reason](#how-an-undo-works).
+- **Hooks:** If a hook of Git changed the content of a commit, the commit counts as later work. Nenrin then offers no restore.
 - **Git continues:** Git can still run after the forced quit. Nenrin starts no operation in the repository until Git ends.
 
 > [!CAUTION]
 > The restore can replace later changes of a file in the following situations:
 >
-> - The file has a conflict.
+> - The operation caused a conflict in the file.
 > - Git stopped in the middle of a rebase, a cherry-pick, a revert, or patches, and the operation changes the file.
 >
 > Git combines the content of the files, so Nenrin cannot recognize your changes. Press <kbd>⇧⌘Z</kbd> to get the changes back.

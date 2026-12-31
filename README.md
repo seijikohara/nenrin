@@ -55,7 +55,7 @@ The name is the Japanese word 年輪, the rings that record the history of a tre
 | --- | --- |
 | Update the app | `brew upgrade --cask nenrin` |
 | Remove the app | `brew uninstall --cask nenrin` |
-| Remove the app, your settings, the list of your repositories, and the commit messages without a commit | `brew uninstall --zap --cask nenrin` |
+| Remove the app, your settings, the list of your repositories, and your unfinished commit messages and conflict results | `brew uninstall --zap --cask nenrin` |
 | Install the nightly build | `brew install --cask seijikohara/tap/nenrin@nightly` |
 | Update the nightly build | `brew upgrade --cask nenrin@nightly` |
 
