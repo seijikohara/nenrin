@@ -513,6 +513,8 @@ impl WorktreesPage {
             )
     }
 
+    /// Shows a worktree. The list of GPUI Kit knows its selected row only by its position, so a
+    /// uniform list draws only the visible rows, and [`Selection`] keeps the selected worktree.
     fn render_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(overview) = self.worktrees().get(index) else {
             return div().into_any_element();

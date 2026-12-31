@@ -206,6 +206,7 @@ impl Details {
             }))
     }
 
+    /// Shows the changed files. A uniform list draws only the visible rows of a large commit.
     fn render_file_rows(
         &mut self,
         range: Range<usize>,

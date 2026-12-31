@@ -379,6 +379,8 @@ const fn delete(id: Oid) -> Operation {
 }
 
 impl StashesPage {
+    /// Shows a stash. The list of GPUI Kit knows its selected row only by its position, so a
+    /// uniform list draws only the visible rows, and [`Selection`] keeps the selected stash.
     fn render_stash(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(stash) = self.stashes.get(index) else {
             return div().into_any_element();
@@ -552,6 +554,7 @@ impl StashesPage {
             )
     }
 
+    /// Shows a file of the stash. A uniform list draws only the visible rows of a large stash.
     fn render_file(file: &StashFile, index: usize, is_selected: bool, cx: &App) -> ListItem {
         let summary = &file.summary;
         let kind = format::change_name(summary.kind);

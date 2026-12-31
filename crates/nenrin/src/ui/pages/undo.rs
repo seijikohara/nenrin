@@ -389,6 +389,8 @@ impl UndoPage {
             .then(|| obstacle.clone().into())
     }
 
+    /// Shows an operation. The list of GPUI Kit knows its selected row only by its position, so a
+    /// uniform list draws only the visible rows, and [`Selection`] keeps the selected operation.
     fn render_row(
         &self,
         index: usize,
