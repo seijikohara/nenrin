@@ -165,6 +165,13 @@ impl Repository {
             interruption,
         };
 
+        if matches!(operation, Operation::Skip { .. } | Operation::Abort { .. })
+            && let Err(error) = self.refresh_times()
+        {
+            // Git reports the problem itself if it cannot continue.
+            log::warn!("Cannot refresh the index: {error}");
+        }
+
         // The app can end before the operation does. The file then contains everything that
         // the way back needs.
         let process_file = self.process_file();
@@ -295,6 +302,18 @@ impl Repository {
                 })
             }
         }
+    }
+
+    /// Updates the times in the index of the files that have the same content as before.
+    ///
+    /// The user can have changed a file, and then returned it to its old content. Git would
+    /// refuse to replace such a file at the end of a merge.
+    fn refresh_times(&self) -> Result<(), Error> {
+        // No hook expects a change of the index at this point.
+        let options = ["-c", "core.hooksPath=/dev/null"];
+        let call = self.call(options).args(["update-index", "-q", "--refresh"]);
+        // The exit code 1 means that some files have changes or conflicts.
+        call.text_if_found().map(drop)
     }
 
     /// Returns whether Git waits until the user resolves a conflict or changes a

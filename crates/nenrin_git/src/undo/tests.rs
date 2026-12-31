@@ -6,6 +6,7 @@ use std::{
     fs,
     os::unix::fs::{PermissionsExt as _, symlink},
     path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 use super::*;
@@ -1062,6 +1063,73 @@ fn lines_can_be_discarded_during_an_interrupted_operation() {
             perform(repository, &proceed(repository));
         }
         check_steps(repository, &before);
+    }
+}
+
+/// Git compares the times of the files before an abort, but not their content.
+#[test]
+fn a_file_with_its_old_content_does_not_block_an_abort() {
+    const LINES: &str = "1\n2\n3\n4\n5\n";
+    for name in ["merge", "rebase", "cherry-pick", "revert"] {
+        for step in [abort, skip] {
+            for path in ["lines.txt", "new.txt"] {
+                let test = TestRepository::new();
+                let repository = test.repository();
+                test.write("lines.txt", LINES);
+                test.commit_file("file.txt", "start\n", "Start");
+                // The commit adds a file, or its reversal does.
+                let write = |content: &str, has_file: bool| {
+                    test.write("file.txt", format!("{content}\n"));
+                    test.write("lines.txt", LINES.replace('3', content));
+                    if has_file {
+                        test.write("new.txt", LINES);
+                    } else {
+                        fs::remove_file(repository.root().join("new.txt")).unwrap();
+                    }
+                    test.commit(content);
+                };
+                test.git(&["switch", "--create", "feature"]);
+                write("feature", true);
+                if name == "revert" {
+                    write("removal", false);
+                } else {
+                    test.git(&["switch", "main"]);
+                }
+                test.commit_file("file.txt", "main\n", "Change the same line");
+                let before = state(repository);
+                interrupted(
+                    repository,
+                    &match name {
+                        "merge" => merge(repository, "feature", MergeMode::Automatic),
+                        "rebase" => rebase_onto(repository, "feature"),
+                        "cherry-pick" => cherry_pick(repository, &[test.tip("feature")]),
+                        _ => revert(repository, &[test.tip("HEAD~1")]),
+                    },
+                );
+                let step = step(repository);
+                if name == "merge" && matches!(step, Operation::Skip { .. }) {
+                    continue;
+                }
+                println!("{name}, {}, {path}", step.title());
+                let content = test.read(path).unwrap();
+                test.write(path, format!("{content}more\n"));
+                done(
+                    repository,
+                    &discard_lines(repository, path, &[(0, 3)], true),
+                );
+                assert_eq!(test.read(path), Some(content));
+                let file = fs::File::options()
+                    .write(true)
+                    .open(repository.root().join(path));
+                file.unwrap().set_modified(UNIX_EPOCH).unwrap();
+                let is_abort = matches!(step, Operation::Abort { .. });
+                done(repository, &step);
+                assert_eq!(repository.interruption().unwrap(), None);
+                if is_abort || name != "rebase" {
+                    pretty_assert(&state(repository), &before);
+                }
+            }
+        }
     }
 }
 
