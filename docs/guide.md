@@ -817,7 +817,7 @@ Press <kbd>⌘,</kbd> to open the settings. Each change applies immediately.
 | **Differences** | **Ignore changes of spaces** | Off | Hides changes that contain only spaces |
 
 - **Search:** To find a setting, enter a part of its name. <kbd>Esc</kbd> clears the search.
-- **End:** To close the settings, click **Done**, or press <kbd>Esc</kbd> with an empty search.
+- **End:** To close the settings, click the **×** button, or press <kbd>Esc</kbd> with an empty search.
 
 The lists **Terminal** and **Editor** contain the supported apps that are on your Mac:
 

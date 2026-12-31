@@ -10,8 +10,8 @@ use gpui_kit::{
     ParentElement as _, Rems, Render, SharedString, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
-        dialog::{DialogEntrance, DialogFooter},
+        button::Button,
+        dialog::DialogEntrance,
         h_flex,
         radio::{Radio, RadioGroup},
         setting::{
@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use nenrin_macos::{EDITORS, TERMINALS};
 
-use super::{close_button, hint};
+use super::hint;
 use crate::{
     actions::WEBSITE,
     assets::IconName,
@@ -48,10 +48,9 @@ const ABOUT_WIDTH: f32 = 360.;
 const ICON_SIZE: f32 = 80.;
 /// The width of the settings.
 const WIDTH: f32 = 760.;
-/// The height of the pages with the settings.
+/// The height of the pages with the settings. The smallest window has room for
+/// the pages and for the largest title.
 const HEIGHT: f32 = 360.;
-/// The height of the title, the button, and the space around the dialog.
-const SPACE_AROUND_PAGES: f32 = 200.;
 /// The width of the list with the pages. The width follows the size of the text.
 const PAGE_LIST_WIDTH: Rems = rems(11.5);
 const DIFF_LAYOUTS: [(DiffLayout, &str); 2] = [
@@ -90,7 +89,6 @@ pub fn open(window: &mut Window, cx: &mut App) {
             // The Return key in the search must not close the dialog.
             .on_ok(|_, _, _| false)
             .child(view.clone())
-            .footer(DialogFooter::new().child(close_button("done", "Done").primary()))
     });
     // The dialog takes the focus when it appears for the first time.
     window.defer(cx, move |window, cx| {
@@ -197,7 +195,6 @@ fn diff_layout() -> SettingItem {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let space = window.viewport_size().height - px(SPACE_AROUND_PAGES);
         let general = [
             item(
                 "Text size",
@@ -229,7 +226,7 @@ impl Render for SettingsView {
             ),
         ];
         div()
-            .h(space.min(px(HEIGHT)))
+            .h(px(HEIGHT))
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
@@ -339,6 +336,24 @@ mod tests {
     use super::*;
     use crate::ui::dialogs::testing::TestWindow;
 
+    /// The button in the title of the settings.
+    const CLOSE: &str = "Close";
+
+    #[gpui_kit::test]
+    fn the_settings_need_no_button_to_close(cx: &mut TestAppContext) {
+        let mut window = TestWindow::empty(cx);
+        for close in [
+            |window: &mut TestWindow| window.press("escape"),
+            |window: &mut TestWindow| window.click(CLOSE),
+        ] {
+            window.press("cmd-,");
+            assert!(window.has(CLOSE));
+            assert!(!window.has("Done"));
+            close(&mut window);
+            assert!(!window.has(CLOSE));
+        }
+    }
+
     #[gpui_kit::test]
     fn every_change_applies_at_once(cx: &mut TestAppContext) {
         let mut window = TestWindow::empty(cx);
@@ -361,8 +376,8 @@ mod tests {
             window.click(mode.label());
             assert_eq!(values(&mut window).pull, mode);
         }
-        window.click("Done");
-        assert!(!window.has("Done"));
+        window.click(CLOSE);
+        assert!(!window.has(CLOSE));
     }
 
     #[gpui_kit::test]
@@ -389,12 +404,12 @@ mod tests {
         assert!(window.has("Wrap lines"));
         assert!(!window.has("Git"));
         window.press("enter");
-        assert!(window.has("Done"), "the Return key keeps the settings open");
+        assert!(window.has(CLOSE), "the Return key keeps the settings open");
         // The Escape key clears the search first.
         window.press("escape");
         assert!(window.has("Git"));
         window.press("escape");
-        assert!(!window.has("Done"));
+        assert!(!window.has(CLOSE));
     }
 
     #[gpui_kit::test]
