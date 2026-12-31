@@ -413,7 +413,7 @@ impl Repository {
     ///
     /// With `includes_untracked`, the stash must also contain all untracked files of the
     /// snapshot. Otherwise it must contain none, because Git does not put them aside for an
-    /// operation.
+    /// operation. A file that the user removed only from the index is a part of the changes.
     pub(crate) fn contains_changes(
         &self,
         stash: Oid,
@@ -439,24 +439,30 @@ impl Repository {
         let unstaged = self.changes_between(index.tree, files)?;
         let is_untracked = |path: &PathBuf| matches!(unstaged.get(path), Some((None, _)));
         let mut different = self.changes_between(stash, files)?;
+        // The untracked files that only the third parent can contain.
+        let mut separate = BTreeSet::new();
         if !different.is_empty() {
             let tags = self.tracked_files()?;
             different.retain(|path, (stashed, _)| {
-                let is_untracked = stashed.is_none() && is_untracked(path);
+                if stashed.is_none() && is_untracked(path) {
+                    separate.insert(path.clone());
+                    return false;
+                }
                 // Git does not notice changes of hidden files, but a snapshot contains them.
-                !is_untracked && !tags.get(path).is_some_and(|tag| is_hidden(*tag))
+                !tags.get(path).is_some_and(|tag| is_hidden(*tag))
             });
         }
         if !different.is_empty() {
             return Ok(false);
         }
         let Some(stored) = stored else {
-            return Ok(!includes_untracked || !unstaged.keys().any(is_untracked));
+            return Ok(!includes_untracked || separate.is_empty());
         };
         // All files in the tree have their content from the snapshot, and no file is missing.
         let others = self.changes_between(stored, files)?;
         let mut others = others.iter();
-        Ok(includes_untracked && others.all(|(path, (it, _))| it.is_none() && !is_untracked(path)))
+        Ok(includes_untracked
+            && others.all(|(path, (it, _))| it.is_none() && !separate.contains(path)))
     }
 
     /// Lists the parents of a commit.
