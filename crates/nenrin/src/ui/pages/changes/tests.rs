@@ -797,6 +797,29 @@ fn the_user_writes_the_result_of_a_conflict(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_text_of_a_result_follows_the_text_size(cx: &mut TestAppContext) {
+    fn line_height(scene: &mut Scene<'_>) -> f32 {
+        let page = scene.page.clone();
+        // The first step draws the text with the current settings.
+        scene.act(|window, _| window.refresh());
+        scene.act(|_, cx| {
+            let conflict = page.read(cx).conflict.clone().unwrap();
+            let editor = conflict.read(cx).editor().unwrap().clone();
+            editor.read(cx).line_height(cx).unwrap().as_f32()
+        })
+    }
+
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    let usual = line_height(&mut scene);
+    scene.act(|_, cx| Settings::update(cx, |values| values.text_size = 22));
+    let large = line_height(&mut scene);
+    assert!(large > usual * 1.3, "{usual} {large}");
+}
+
+#[gpui_kit::test]
 fn the_editor_starts_with_the_choices(cx: &mut TestAppContext) {
     let test = branches();
     let mut scene = Scene::open(&test, cx);

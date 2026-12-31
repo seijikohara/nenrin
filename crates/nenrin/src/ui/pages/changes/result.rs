@@ -28,6 +28,7 @@ use crate::{
     format,
     model::RepositoryModel,
     settings::Settings,
+    theme::BODY,
     ui::dialogs::{self, Style},
 };
 
@@ -151,6 +152,13 @@ impl ResultEditor {
 
     pub fn text(&self, cx: &App) -> SharedString {
         self.field.read(cx).value()
+    }
+
+    /// Returns the height of a line on the screen.
+    #[cfg(test)]
+    pub fn line_height(&self, cx: &App) -> Option<gpui_kit::Pixels> {
+        let caret = self.field.read(cx).prepaint_caret_geometry()?;
+        Some(caret.line_height())
     }
 
     /// Returns the text if the user changed it.
@@ -364,6 +372,8 @@ impl Render for ResultEditor {
                         .h_full()
                         .appearance(false)
                         .bordered(false)
+                        // The usual size of the library does not follow the settings.
+                        .text_size(BODY)
                         .aria_label("Result"),
                 ),
             )
