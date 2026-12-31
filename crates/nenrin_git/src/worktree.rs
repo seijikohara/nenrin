@@ -17,6 +17,8 @@ use crate::{
 
 /// The first words of reflog entries for a new commit on the branch.
 const COMMIT_ACTIONS: [&str; 4] = ["am", "cherry-pick", "commit", "revert"];
+/// The reflog entry of `git cherry-pick --ff` that made no commit.
+const PICK_WITHOUT_COMMIT: &str = "cherry-pick: fast-forward";
 /// The first words of reflog entries for a rebase.
 const REBASE_ACTIONS: [&str; 2] = ["pull", "rebase"];
 /// The part of reflog entries for a completed rebase.
@@ -337,7 +339,7 @@ impl Repository {
                 .and_then(|(_, names)| names.rsplit_once(REBASE_POSITION));
             position.is_some_and(|(_, position)| position != id)
         };
-        let is_commit = COMMIT_ACTIONS.contains(&action)
+        let is_commit = (COMMIT_ACTIONS.contains(&action) && text != PICK_WITHOUT_COMMIT)
             || (REBASE_ACTIONS.contains(&action) && has_rebased_commits());
         Ok(is_commit && id == tip.to_string())
     }
@@ -659,12 +661,13 @@ mod tests {
     fn a_used_working_tree_starts_new_work() {
         let test = TestRepository::new();
         test.commit("Start");
-        let next: [(&str, &[&str]); 5] = [
+        let next: [(&str, &[&str]); 6] = [
             ("fast-forward", &["merge", "--ff-only", "main"]),
             ("pull", &["pull", "--ff-only", ".", "main"]),
             ("rebased", &["rebase", "main"]),
             ("recreated", &["switch", "-C", "recreated", "main"]),
             ("reset", &["reset", "--hard", "main"]),
+            ("taken", &["cherry-pick", "--ff", "main"]),
         ];
         let paths = next.map(|(name, _)| {
             let path = add(&test, name, &["-b", name]);
@@ -673,18 +676,21 @@ mod tests {
             test.git(&["merge", "--ff-only", name]);
             path
         });
-        assert_eq!(own_commits(&test), [true; 5]);
+        assert_eq!(own_commits(&test), [true; 6]);
         test.commit("Later work");
-        assert_eq!(own_commits(&test), [true; 5]);
+        assert_eq!(own_commits(&test), [true; 6]);
         for (path, (_, arguments)) in paths.iter().zip(next) {
             test.git_in(path, arguments);
         }
-        assert_eq!(own_commits(&test), [false; 5]);
+        assert_eq!(own_commits(&test), [false; 6]);
 
         // The next work is complete, too.
         commit_in(&test, &paths[4], "next", "Next work");
         test.git(&["merge", "--ff-only", "reset"]);
-        assert_eq!(own_commits(&test), [false, false, false, false, true]);
+        assert_eq!(
+            own_commits(&test),
+            [false, false, false, false, true, false]
+        );
     }
 
     #[test]
