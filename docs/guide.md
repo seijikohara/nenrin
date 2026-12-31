@@ -186,9 +186,9 @@ The dialog lists everything that the restore changes:
 - **Stashes:** The number of the stashes that return. The restore deletes no stash.
 
 > [!CAUTION]
-> The list can contain commits and changes that you made after the forced quit, because Nenrin records the state at the next start. Press <kbd>⇧⌘Z</kbd> to get them back.
+> The list can contain commits and changes that you made after the forced quit, because Nenrin records the state at the next start. Press <kbd>⇧⌘Z</kbd> before the next operation to get them back.
 
-- **Return:** To return to the state before the restore, press <kbd>⇧⌘Z</kbd>.
+- **Return:** To return to the state before the restore, press <kbd>⇧⌘Z</kbd>. The command works until you start the next operation, because each operation removes the undone ones from the list.
 - **Kept state:** If you keep the state, the operation stays in the list.
 - **Kept work:** The restore keeps the branches, tags, and stashes that you created after the forced quit, and all files that the list does not contain.
 - **Work after the start:** If you change the same branch or the same file after you opened the repository again, the restore changes nothing. The dialog [shows the reason](#how-an-undo-works).

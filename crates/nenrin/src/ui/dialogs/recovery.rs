@@ -28,7 +28,7 @@ use crate::{
 const EXPLANATION: &str = "Nenrin stopped before it recorded the result of the operation. \
                            The restore changes everything in the list. The list also contains \
                            the work that you did there after the operation. \
-                           ⇧⌘Z returns to the current state.";
+                           ⇧⌘Z returns to the current state until you start the next operation.";
 /// The number of files that each part of the list contains.
 const FILE_LIMIT: usize = 10;
 
