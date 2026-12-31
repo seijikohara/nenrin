@@ -234,9 +234,13 @@ impl TestRepository {
     ///
     /// Panics if the operation fails.
     pub fn perform_and_copy_list(&self, operation: &Operation) -> Vec<u8> {
+        self.perform_and_copy_list_in(&self.repository, operation)
+    }
+
+    fn perform_and_copy_list_in(&self, repository: &Repository, operation: &Operation) -> Vec<u8> {
         let copy = self.beside("list.json");
         let _ = fs::remove_file(&copy);
-        let folder = self.repository.git_folder();
+        let folder = repository.git_folder();
         // A pull calls hooks before the list contains it.
         let script = format!(
             "#!/bin/sh\n\
@@ -256,7 +260,7 @@ impl TestRepository {
             let permissions = fs::Permissions::from_mode(0o755);
             fs::set_permissions(hook, permissions).expect("an executable hook");
         }
-        let execution = self.repository.perform(operation, &Control::default());
+        let execution = repository.perform(operation, &Control::default());
         execution.result.expect("a successful operation");
         for hook in &hooks {
             fs::remove_file(hook).expect("the hook exists");
@@ -270,8 +274,17 @@ impl TestRepository {
     ///
     /// Panics if the operation fails.
     pub fn perform_unrecorded(&self, operation: &Operation) {
-        let list = self.perform_and_copy_list(operation);
-        let file = self.repository.git_folder().join("nenrin/journal.json");
+        self.perform_unrecorded_in(&self.repository, operation);
+    }
+
+    /// Performs an operation in another repository, like [`Self::perform_unrecorded`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operation fails.
+    pub fn perform_unrecorded_in(&self, repository: &Repository, operation: &Operation) {
+        let list = self.perform_and_copy_list_in(repository, operation);
+        let file = repository.git_folder().join("nenrin/journal.json");
         fs::write(file, list).expect("the list is writable");
     }
 

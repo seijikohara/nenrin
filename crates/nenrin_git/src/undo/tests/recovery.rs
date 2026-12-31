@@ -9,12 +9,12 @@ fn list_file(repository: &Repository) -> PathBuf {
     repository.git_folder().join("nenrin/journal.json")
 }
 
-fn newest(repository: &Repository) -> JournalEntry {
+pub(super) fn newest(repository: &Repository) -> JournalEntry {
     repository.journal().unwrap().remove(0)
 }
 
 /// Returns why the undo of the unfinished operation is not possible.
-fn refusal(repository: &Repository) -> String {
+pub(super) fn refusal(repository: &Repository) -> String {
     let before = state(repository);
     assert!(newest(repository).is_unfinished);
     let refusal = undo(repository).unwrap_err();

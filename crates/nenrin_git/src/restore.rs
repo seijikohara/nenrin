@@ -66,6 +66,7 @@ impl Repository {
         let renamed_branch =
             self.check_rename(change.renamed_branch.as_ref(), &position, &mut later)?;
         let refs = self.check_refs(&change.refs, &mut later)?;
+        self.check_destination(change, &position, &mut later)?;
         let index = self.check_index(change.index.as_ref(), &mut later)?;
         let files = self.check_files(change.files.as_ref(), &mut later)?;
         if !later.is_empty() {
@@ -155,6 +156,33 @@ impl Repository {
             later.insert(format!("The branch {before}"));
         }
         Ok(Some(rename))
+    }
+
+    /// Checks a branch that the position moves to, but that does not move itself. The files
+    /// would otherwise differ from the later commits of the branch.
+    fn check_destination(
+        &self,
+        change: &Change,
+        position: &Position,
+        later: &mut BTreeSet<String>,
+    ) -> Result<(), Error> {
+        let head = change.head.as_ref().filter(|head| *position != head.after);
+        let Some(Position {
+            branch: Some(branch),
+            commit,
+        }) = head.map(|head| &head.after)
+        else {
+            return Ok(());
+        };
+        let name = branch_ref(branch);
+        if change.refs.contains_key(&name) || change.renamed_branch.is_some() {
+            return Ok(());
+        }
+        let tip = self.references()?.get(&name).map(|reference| reference.id);
+        if tip != *commit {
+            later.insert(format!("The branch {branch}"));
+        }
+        Ok(())
     }
 
     /// Returns the branches and the tags that do not have the new value yet.

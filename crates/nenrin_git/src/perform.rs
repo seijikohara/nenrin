@@ -8,7 +8,7 @@ use crate::{
     interruption::{Interruption, InterruptionKind},
     invocation::Invocation,
     journal::{Attempt, Journal, Pending, Record, now},
-    recovery::{Running, StepStart},
+    recovery::StepStart,
     snapshot::{FileFootprint, Snapshot, conflicts},
     undo::waiting_for,
 };
@@ -150,7 +150,7 @@ impl Repository {
             had_conflicts: operation.can_wait() && !self.unmerged_entries()?.is_empty(),
             autostash: self.autostash()?,
             files: match &attempt {
-                Some(attempt) if is_step && operation.is_step() => {
+                Some(attempt) if is_step => {
                     Some(self.capture(&attempt.footprint.files, &attempt.created, None)?)
                 }
                 _ => None,
@@ -167,22 +167,17 @@ impl Repository {
                 .into_iter()
                 .flatten()
                 .cloned();
-            let running = Running::new(
-                operation,
-                &plan,
-                Attempt {
-                    commands: commands.chain(planned).collect(),
-                    ..attempt
-                },
-                StepStart {
-                    head: self.head()?.into(),
-                    newest_entry: self.newest_reflog_entry()?,
-                    interruption: start.interruption.as_ref().filter(|_| is_step),
-                    autostash: start.autostash,
-                    files: start.files.as_ref(),
-                },
-            );
-            self.announce(&mut journal, running)?;
+            let attempt = Attempt {
+                commands: commands.chain(planned).collect(),
+                ..attempt
+            };
+            let start = StepStart {
+                head: self.head()?.into(),
+                interruption: start.interruption.as_ref().filter(|_| is_step),
+                autostash: start.autostash,
+                files: start.files.as_ref(),
+            };
+            self.announce(&mut journal, operation, &plan, attempt, start)?;
         }
         let result = plan.invocations.iter().try_for_each(|invocation| {
             commands.push(invocation.display());
@@ -330,25 +325,41 @@ impl Repository {
     ///
     /// `before` is the state before the run, and `created` contains the files that the run
     /// can create.
-    pub(crate) fn can_continue(
+    fn can_continue(
         &self,
         before: &Snapshot,
         end: &Interruption,
         created: &[PathBuf],
     ) -> Result<bool, Error> {
+        // Git writes the index after the files. A new difference means that Git ended in
+        // the middle of a commit. An abort would then keep the changed files, or fail.
+        Ok(self.has_known_commit(before, end)? && self.unstaged_since(before, created)?.is_empty())
+    }
+
+    /// Returns whether Git can continue and abort at the current commit.
+    pub(crate) fn has_known_commit(
+        &self,
+        before: &Snapshot,
+        end: &Interruption,
+    ) -> Result<bool, Error> {
         // Git can refuse the first commit of a sequence, and nevertheless wait. An
         // abort would then delete the staged changes.
         let is_refused = !end.has_commit && end.head == before.head.commit;
-        if !end.is_usable || is_refused || !self.is_reversible(end, before.head.commit)? {
-            return Ok(false);
-        }
-        // Git writes the index after the files. A new difference means that Git ended in
-        // the middle of a commit. An abort would then keep the changed files, or fail.
+        Ok(end.is_usable && !is_refused && self.is_reversible(end, before.head.commit)?)
+    }
+
+    /// Lists the files with new differences between the index and the disk. The result
+    /// does not contain the files with a conflict.
+    pub(crate) fn unstaged_since(
+        &self,
+        before: &Snapshot,
+        created: &[PathBuf],
+    ) -> Result<BTreeSet<PathBuf>, Error> {
         let after = self.capture(&FileFootprint::Checkout, created, Some(before))?;
         let (Some(index_before), Some(files_before), Some(index), Some(files)) =
             (&before.index, before.files, after.index, after.files)
         else {
-            return Ok(true);
+            return Ok(BTreeSet::new());
         };
         let mut unstaged = self.changes_between(index.tree, files)?;
         // The user resolves the conflicts in the files.
@@ -357,9 +368,9 @@ impl Repository {
         }
         let unstaged_before = self.changes_between(index_before.tree, files_before)?;
         let changes = self.changes_between(files_before, files)?;
-        Ok(unstaged
-            .keys()
-            .all(|path| unstaged_before.contains_key(path) && !changes.contains_key(path)))
+        unstaged
+            .retain(|path, _| !unstaged_before.contains_key(path) || changes.contains_key(path));
+        Ok(unstaged.into_keys().collect())
     }
 
     /// Returns whether an operation that ended early left the interrupted operation
@@ -602,7 +613,7 @@ impl Operation {
     }
 
     /// Returns whether the operation is a step of an interrupted operation.
-    fn is_step(&self) -> bool {
+    pub(crate) fn is_step(&self) -> bool {
         matches!(
             self,
             Self::Continue { .. } | Self::Skip { .. } | Self::Abort { .. }

@@ -10,14 +10,15 @@ use std::{
 
 use super::*;
 use crate::{
-    Control, Head, MergeMode, Oid, Operation, Outcome, PullMode, RebaseAction, RebaseStep,
-    ResetMode, Side,
+    Control, DiffOptions, DiffTarget, Head, MergeMode, Oid, Operation, Outcome, PatchTarget,
+    PullMode, RebaseAction, RebaseStep, ResetMode, Side,
     testing::{TestRepository, abort, proceed, redo, resolution, skip, undo},
 };
 
 mod crashes;
 mod endings;
 mod large_files;
+mod later_work;
 mod patches;
 mod recovery;
 mod submodules;
@@ -150,6 +151,26 @@ fn discard(paths: &[&str]) -> Operation {
     Operation::Discard {
         paths: paths.iter().map(PathBuf::from).collect(),
         without_undo: false,
+    }
+}
+
+/// Returns the operation that discards changed lines of a file. A selected line is the
+/// number of its part of the difference, and the number in the part.
+fn discard_lines(
+    repository: &Repository,
+    path: &str,
+    lines: &[(usize, usize)],
+    without_undo: bool,
+) -> Operation {
+    let path = PathBuf::from(path);
+    let target = DiffTarget::Unstaged { path: path.clone() };
+    let file = repository.diff(&target, DiffOptions::default()).unwrap();
+    Operation::ApplyLines {
+        target: PatchTarget::Discard,
+        path,
+        lines: lines.iter().copied().collect(),
+        fingerprint: file.fingerprint,
+        without_undo,
     }
 }
 
@@ -994,6 +1015,53 @@ fn conflicting_branches() -> TestRepository {
     test.git(&["switch", "main"]);
     test.commit_file("file.txt", "main\n", "Change on main");
     test
+}
+
+#[test]
+fn lines_can_be_discarded_during_an_interrupted_operation() {
+    const LINES: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+    for name in ["merge", "rebase", "cherry-pick", "revert"] {
+        println!("{name}");
+        let test = conflicting_branches();
+        test.commit_file("second.txt", "second\n", "Continue on main");
+        let repository = test.repository();
+        for branch in ["feature", "main"] {
+            test.git(&["switch", branch]);
+            test.commit_file("lines.txt", LINES, "Add lines");
+        }
+        let before = state(repository);
+        interrupted(
+            repository,
+            &match name {
+                "merge" => merge(repository, "feature", MergeMode::Automatic),
+                "rebase" => rebase_onto(repository, "feature"),
+                "cherry-pick" => cherry_pick(repository, &[test.tip("feature~2")]),
+                _ => revert(repository, &[test.tip("main~3")]),
+            },
+        );
+        test.write("lines.txt", LINES.replace("1\n2", "one\nnew\n2") + "end\n");
+
+        let line = |without_undo| discard_lines(repository, "lines.txt", &[(0, 2)], without_undo);
+        let result = repository.perform(&line(false), &Control::default()).result;
+        assert!(matches!(result, Err(Error::Outdated(_))), "{result:?}");
+        done(repository, &line(true));
+        let content = LINES.replace("1\n2", "one\n2") + "end\n";
+        assert_eq!(test.read("lines.txt"), Some(content));
+        let part = discard_lines(repository, "lines.txt", &[(0, 0), (0, 1)], true);
+        done(repository, &part);
+        assert_eq!(test.read("lines.txt"), Some(format!("{LINES}end\n")));
+        let rest = discard_lines(repository, "lines.txt", &[(0, 3)], true);
+        done(repository, &rest);
+        assert_eq!(test.read("lines.txt").as_deref(), Some(LINES));
+
+        // The undo of the complete operation is the only way back.
+        assert_eq!(repository.journal().unwrap().len(), 1);
+        resolve(&test, "resolved\n");
+        while repository.interruption().unwrap().is_some() {
+            perform(repository, &proceed(repository));
+        }
+        check_steps(repository, &before);
+    }
 }
 
 /// Resolves the conflict in `file.txt` with a new content.

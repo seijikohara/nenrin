@@ -6,7 +6,7 @@
 //! remove later work.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -14,32 +14,30 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Error, Head, JournalEntry, Oid, Operation, PatchTarget, Repository,
-    change::{AUTOSTASH_MESSAGE, Change, Rename},
+    Error, Head, JournalEntry, Oid, Operation, Repository,
+    change::{AUTOSTASH_MESSAGE, Change},
     interruption::{Interruption, InterruptionKind, read_if_exists},
     journal::{Attempt, Journal, Pending, Record},
     plan::Plan,
     restore::OBJECTS_ARE_MISSING,
-    snapshot::{Entry, FileFootprint, Position, Snapshot, StashFootprint, TemporaryIndex},
+    snapshot::{FileFootprint, Position, Snapshot, StashFootprint, StashRecord},
     undo::{obstacle, other_operation, waiting_for},
 };
+
+use content::{Content, Progress};
+use names::NameChange;
+use rest::Rest;
+use trace::{ReflogEntry, Trace};
+
+mod content;
+mod names;
+mod rest;
+mod trace;
 
 /// The file with the number of the Git process that runs an operation.
 const PROCESS_FILE: &str = "git-process";
 /// The program of macOS that describes a process.
 const PROCESS_STATUS: &str = "/bin/ps";
-/// The first words of the entries that the steps of an interrupted operation add to the
-/// reflog.
-const STEP_ACTIONS: &[&str] = &[
-    "am",
-    "cherry-pick",
-    "checkout",
-    "commit",
-    "merge",
-    "rebase",
-    "reset",
-    "revert",
-];
 
 /// An operation that runs, or that ended together with the app.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,8 +47,8 @@ pub(crate) struct Running {
     untracked: Vec<PathBuf>,
     /// The commits with the content that the operation writes.
     sources: Vec<Oid>,
-    /// Whether the operation can write content that no source contains.
-    combines: bool,
+    contents: Vec<Content>,
+    names: NameChange,
     rename: Option<(String, String)>,
     trace: Trace,
     /// The position before the run. It differs from [`Attempt::before`] in a later step of
@@ -62,6 +60,9 @@ pub(crate) struct Running {
     autostash: Option<Oid>,
     /// The files before a step of an interrupted operation.
     step_files: Option<Snapshot>,
+    /// Whether the run leaves the interrupted operation as it is, as a new entry in the
+    /// index does.
+    keeps_interruption: bool,
     /// Whether Git can interrupt the operation.
     can_wait: bool,
     /// The state that the operation left. `None` means that the operation runs, or that
@@ -72,146 +73,13 @@ pub(crate) struct Running {
 /// The state before a run of Git, in addition to the state before the operation.
 pub(crate) struct StepStart<'a> {
     pub head: Position,
-    /// The newest entry in the reflog of `HEAD`.
-    pub newest_entry: Option<String>,
     /// The interrupted operation that the run continues or ends.
     pub interruption: Option<&'a Interruption>,
     pub autostash: Option<Oid>,
     pub files: Option<&'a Snapshot>,
 }
 
-/// The entries that an operation can add to the reflog of `HEAD`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Trace {
-    /// The newest entry before the operation.
-    start: Option<String>,
-    /// The possible first words.
-    actions: Vec<String>,
-    /// The text after the action, if the operation determines it.
-    text: Option<String>,
-    /// Whether Git can add more than one entry.
-    is_sequence: bool,
-}
-
-/// The content that an operation can have written.
-struct Origin {
-    /// The commits and the trees with the versions that the operation writes.
-    sources: Vec<Oid>,
-    /// The files in which the operation can write other versions.
-    combined: BTreeSet<PathBuf>,
-    /// Whether the operation moved the position.
-    has_moved: bool,
-}
-
-/// An entry in the reflog of `HEAD`.
-struct ReflogEntry {
-    id: Oid,
-    /// The text, such as `commit: Add a login page`.
-    message: String,
-}
-
-impl ReflogEntry {
-    /// Reads a line such as `<hash> HEAD@{1700000000} commit: Add a login page`.
-    fn parse(line: &str) -> Option<Self> {
-        let (id, rest) = line.split_once(' ')?;
-        let (_, message) = rest.split_once(' ').unwrap_or((rest, ""));
-        Some(Self {
-            id: id.parse().ok()?,
-            message: message.to_owned(),
-        })
-    }
-}
-
-impl Trace {
-    /// Returns whether the operation can have written an entry. `position` counts the
-    /// earlier entries of the operation.
-    fn explains(&self, position: usize, entry: &ReflogEntry) -> bool {
-        let action = entry.message.split([' ', ':']).next().unwrap_or_default();
-        let text = entry.message.split_once(": ").map(|(_, text)| text);
-        (self.is_sequence || position == 0)
-            && self.actions.iter().any(|known| known == action)
-            && (self.text.is_none() || self.text.as_deref() == text)
-    }
-}
-
-impl Operation {
-    /// Returns the first words of the entries that Git adds to the reflog of `HEAD`.
-    fn reflog_actions(&self) -> &'static [&'static str] {
-        match self {
-            Self::Commit { .. } => &["commit"],
-            Self::SwitchBranch { .. } | Self::SwitchCommit { .. } | Self::CreateBranch { .. } => {
-                &["checkout"]
-            }
-            Self::RenameBranch { .. } => &["Branch"],
-            Self::Merge { .. } => &["merge"],
-            Self::Rebase { .. } | Self::RebaseCommits { .. } => &["rebase"],
-            Self::Pull { .. } => &["merge", "rebase"],
-            Self::CherryPick { .. } => &["cherry-pick"],
-            Self::Revert { .. } => &["revert"],
-            Self::Reset { .. } | Self::SaveStash { .. } => &["reset"],
-            _ => &[],
-        }
-    }
-
-    /// Returns whether the operation can create several commits.
-    fn is_sequence(&self) -> bool {
-        matches!(
-            self,
-            Self::Rebase { .. }
-                | Self::RebaseCommits { .. }
-                | Self::Pull { .. }
-                | Self::CherryPick { .. }
-                | Self::Revert { .. }
-        )
-    }
-}
-
 impl Running {
-    /// Describes an operation before its first change.
-    pub fn new(operation: &Operation, plan: &Plan, attempt: Attempt, start: StepStart<'_>) -> Self {
-        let is_step = start.interruption.is_some();
-        let actions = if is_step {
-            STEP_ACTIONS
-        } else {
-            operation.reflog_actions()
-        };
-        let text = match operation {
-            Operation::Commit { message, .. } if !is_step => {
-                message.trim().lines().next().map(str::to_owned)
-            }
-            _ => None,
-        };
-        let discards_lines = matches!(
-            operation,
-            Operation::ApplyLines {
-                target: PatchTarget::Discard,
-                ..
-            }
-        );
-        let can_wait = is_step || operation.can_wait();
-        Self {
-            attempt,
-            untracked: plan.untracked.clone(),
-            sources: plan.sources.clone(),
-            combines: can_wait || discards_lines,
-            rename: operation.rename(),
-            trace: Trace {
-                start: start.newest_entry,
-                actions: actions.iter().map(|&action| action.to_owned()).collect(),
-                text,
-                is_sequence: is_step || operation.is_sequence(),
-            },
-            head: start.head,
-            step_of: start
-                .interruption
-                .map(|step| (step.kind, step.identity.clone())),
-            autostash: start.autostash,
-            step_files: start.files.cloned(),
-            can_wait,
-            left: None,
-        }
-    }
-
     /// Returns whether Git interrupted this operation, and not one of another app.
     pub fn owns(&self, interruption: &Interruption) -> bool {
         let Interruption { kind, identity, .. } = interruption;
@@ -222,9 +90,24 @@ impl Running {
             None => {
                 let start = self.attempt.before.head.commit;
                 let known: BTreeSet<_> = self.sources.iter().copied().chain(start).collect();
-                let mut ids = identity.split_whitespace();
+                // The user can rebase later commits onto the same commit. The first hash is the
+                // start of the rebase.
+                let count = match kind {
+                    InterruptionKind::Rebase => 1,
+                    _ => usize::MAX,
+                };
+                let mut ids = identity.split_whitespace().take(count);
                 self.can_wait && ids.any(|id| id.parse().is_ok_and(|id| known.contains(&id)))
             }
+        }
+    }
+
+    /// Describes the operation as one that waits for the user.
+    fn wait(&self, end: &Interruption) -> Pending {
+        Pending {
+            kind: end.kind,
+            identity: end.identity.clone(),
+            attempt: self.attempt.clone(),
         }
     }
 
@@ -242,7 +125,15 @@ impl Running {
 
 impl Repository {
     /// Adds an operation to the journal before its first change.
-    pub(crate) fn announce(&self, journal: &mut Journal, running: Running) -> Result<(), Error> {
+    pub(crate) fn announce(
+        &self,
+        journal: &mut Journal,
+        operation: &Operation,
+        plan: &Plan,
+        attempt: Attempt,
+        start: StepStart<'_>,
+    ) -> Result<(), Error> {
+        let running = self.describe(operation, plan, attempt, start)?;
         let Attempt {
             before, footprint, ..
         } = &running.attempt;
@@ -261,6 +152,49 @@ impl Repository {
         }
         journal.running = Some(running);
         self.write_journal(journal)
+    }
+
+    /// Describes a run of Git before its first change.
+    fn describe(
+        &self,
+        operation: &Operation,
+        plan: &Plan,
+        attempt: Attempt,
+        start: StepStart<'_>,
+    ) -> Result<Running, Error> {
+        let files = plan.footprint.as_ref().map(|footprint| &footprint.files);
+        let changes_only_files = matches!(files, None | Some(FileFootprint::Paths(_)));
+        let is_waiting = start.interruption.is_some();
+        let keeps_interruption = is_waiting && !operation.is_step() && changes_only_files;
+        // Such a run never becomes an entry of its own, so nobody reads its content. The
+        // files also differ from the state before the interrupted operation.
+        let step = start.interruption.filter(|_| !keeps_interruption);
+        let rest = step.map(|step| self.rest(step)).transpose()?;
+        let (rest, before) = (rest.as_ref(), &attempt.before);
+        let is_rebase = matches!(rest, Some(Rest::Rebase { .. }));
+        let contents = if keeps_interruption {
+            Vec::new()
+        } else {
+            self.contents(operation, plan, before, rest)?
+        };
+        Ok(Running {
+            untracked: plan.untracked.clone(),
+            sources: plan.sources.clone(),
+            contents,
+            names: self.name_change(operation, plan, is_rebase)?,
+            rename: operation.rename(),
+            trace: self.trace(operation, plan, before, &start, rest)?,
+            head: start.head,
+            step_of: start
+                .interruption
+                .map(|step| (step.kind, step.identity.clone())),
+            autostash: start.autostash,
+            step_files: start.files.cloned(),
+            keeps_interruption,
+            can_wait: is_waiting || operation.can_wait(),
+            left: None,
+            attempt,
+        })
     }
 
     /// Returns the file for the number of the Git process that runs an operation.
@@ -335,6 +269,12 @@ impl Repository {
         }
         let interruption = self.interruption()?;
         let own = interruption.as_ref().filter(|end| running.owns(end));
+        if running.keeps_interruption {
+            // The list of operations does not contain the run itself.
+            journal.pending = own.map(|end| running.wait(end));
+            journal.running = None;
+            return self.write_journal(journal);
+        }
         let mut keeps_autostash = true;
         if let Some(id) = running.autostash
             && self.autostash()? != Some(id)
@@ -345,11 +285,7 @@ impl Repository {
         if let Some(end) = own
             && (keeps_autostash && self.waits_after_early_end(running, end)?)
         {
-            journal.pending = Some(Pending {
-                kind: end.kind,
-                identity: end.identity.clone(),
-                attempt: running.attempt.clone(),
-            });
+            journal.pending = Some(running.wait(end));
             journal.running = None;
             return self.write_journal(journal);
         }
@@ -358,7 +294,7 @@ impl Repository {
             // The rest would block the next operation, or it would hide changes.
             self.leave_interruption()?;
         }
-        running.left = Some(self.state_after(running, interruption.is_some())?);
+        running.left = Some(self.state_after(running, own.is_some())?);
         if own.is_none() && self.change_until_end(running)?.is_empty() {
             journal.running = None;
         }
@@ -379,7 +315,35 @@ impl Repository {
         if let Some(files) = before.files {
             paths.extend(self.paths_in_tree(&files.to_string())?);
         }
-        self.can_continue(running.step_files.as_ref().unwrap_or(before), end, &paths)
+        let start = running.step_files.as_ref().unwrap_or(before);
+        if !self.has_known_commit(start, end)? {
+            return Ok(false);
+        }
+        let mut unstaged = self.unstaged_since(start, &paths)?;
+        if unstaged.is_empty() {
+            return Ok(true);
+        }
+        // The user can have changed files in the meantime.
+        let progress = Progress {
+            commit: end.head,
+            has_moved: false,
+            is_interrupted: true,
+            has_autostash: false,
+            is_started: true,
+        };
+        let origin = self.origin(running, &progress)?;
+        unstaged.retain(|path| origin.writes(path));
+        let writes_index_first = match end.kind {
+            InterruptionKind::Merge => true,
+            InterruptionKind::CherryPick | InterruptionKind::Revert => end.has_commit,
+            InterruptionKind::Rebase | InterruptionKind::Patches => false,
+        };
+        if writes_index_first && let Some(index) = &start.index {
+            // Git names the commit after it wrote the files and the index.
+            let staged = self.index_changes(index, &self.index_state()?)?;
+            unstaged.retain(|path| !staged.contains_key(path));
+        }
+        Ok(unstaged.is_empty())
     }
 
     /// Reads the state after an operation without the later work of the user.
@@ -393,119 +357,87 @@ impl Repository {
         let untracked = [running.untracked.as_slice(), created].concat();
         let files = footprint.files.after_early_end();
         let mut after = self.capture(&files, &untracked, Some(before))?;
-        let has_moved = self.remove_later_commits(running, &mut after)?;
-        self.remove_later_refs(running, &mut after)?;
+        let has_moved = files.has_index() && self.remove_later_commits(running, &mut after)?;
+        self.remove_later_names(running, &mut after)?;
         self.remove_later_stashes(running, &mut after)?;
-
-        let mut sources = running.sources.clone();
-        sources.extend(after.head.commit.filter(|_| has_moved));
-        if matches!(files, FileFootprint::Paths(_)) {
-            // The files return to the version in the index.
-            sources.push(self.index_state()?.tree);
-        }
-        let combined = match before.head.commit.zip(before.files) {
-            _ if !running.combines => BTreeSet::new(),
-            Some((commit, files)) if running.step_of.is_none() || !is_interrupted => {
-                let mut paths: BTreeSet<_> =
-                    self.changes_between(commit, files)?.into_keys().collect();
-                // Git moves the branch after it wrote the files. Until then, no commit
-                // contains the content that Git combined.
-                if !has_moved || is_interrupted {
-                    paths.extend(self.combined_paths(commit, &running.sources)?);
-                }
-                paths
-            }
-            _ => return Ok(after),
-        };
-        let origin = Origin {
-            sources,
-            combined,
-            has_moved,
-        };
+        let is_step = running.step_of.is_some();
+        let is_new = |stash: &StashRecord| !before.stashes.contains(stash);
+        // An abort forgets the changes before it puts them back.
+        let has_autostash = running.autostash.is_some()
+            || self.autostash()?.is_some()
+            || after.stashes.iter().any(is_new);
+        let origin = self.origin(
+            running,
+            &Progress {
+                commit: after.head.commit,
+                has_moved,
+                is_interrupted,
+                has_autostash,
+                is_started: has_moved
+                    || is_interrupted
+                    || is_step
+                    || after.stashes != before.stashes,
+            },
+        )?;
         if let (Some(before), Some(after)) = (before.files, &mut after.files) {
             *after = self.without_later_changes(before, *after, &origin)?;
         }
         if let (Some(before), Some(after)) = (&before.index, &mut after.index) {
             after.tree = self.without_later_changes(before.tree, after.tree, &origin)?;
-            if !running.combines && !after.unmerged.is_empty() {
+            if !running.can_wait && !after.unmerged.is_empty() {
                 after.unmerged.clone_from(&before.unmerged);
             }
         }
         Ok(after)
     }
 
-    /// Lists the files in which an operation can combine `sources` with the commit `head`.
-    fn combined_paths(&self, head: Oid, sources: &[Oid]) -> Result<BTreeSet<PathBuf>, Error> {
-        let mut paths = BTreeSet::new();
-        for source in sources {
-            // Git keeps the current version of a file that only the current branch changed.
-            let ids = [head.to_string(), source.to_string()];
-            let base = self.call(["merge-base"]).args(ids).text_if_found()?;
-            match base.and_then(|id| id.parse().ok()) {
-                Some(base) => paths.extend(self.changes_between(base, *source)?.into_keys()),
-                None => paths.extend(self.paths_in_tree(&source.to_string())?),
-            }
-            let parent = self.resolve(&format!("{source}^1"));
-            // A revert applies the version of the parent. The first commit has none.
-            if let Ok(parent) = parent {
-                paths.extend(self.changes_between(parent, *source)?.into_keys());
-            }
-        }
-        Ok(paths)
-    }
-
     /// Replaces the position by the last one that the operation reached. A later commit
     /// comes from the user, and an undo must not remove it. Returns whether the operation
     /// moved the position.
     fn remove_later_commits(&self, running: &Running, after: &mut Snapshot) -> Result<bool, Error> {
-        let (start, trace) = (&running.head, &running.trace);
-        let entries = self.reflog_since(trace.start.as_deref())?;
-        let own = entries.iter().enumerate();
-        let own = own.take_while(|(position, entry)| trace.explains(*position, entry));
-        let own = own.map(|(_, entry)| entry.id).collect::<Vec<_>>();
-        let commit = own.last().copied().or(start.commit);
-        if own.len() == entries.len() && commit == after.head.commit {
-            return Ok(!own.is_empty());
-        }
-        let is_switch = trace.actions.iter().any(|action| action == "checkout");
-        let branch = start.branch.clone();
-        let branch = branch.filter(|_| own.is_empty() || !is_switch);
-        after.head = Position { branch, commit };
-        if let Some(name) = after.head.branch_ref() {
-            match commit {
-                Some(commit) => after.refs.insert(name, commit),
+        let original = &running.attempt.before.head;
+        let (own, later) = self.entries_since(&running.trace, running.head.commit)?;
+        let returns = |entry: &ReflogEntry| entry.returns_to(original.commit);
+        let last = own.last().filter(|_| !later.iter().any(returns));
+        let commit = match last {
+            Some(entry) => Some(entry.id),
+            // The user returned to the state before the operation.
+            None if !own.is_empty() || later.iter().any(returns) => original.commit,
+            None => running.head.commit,
+        };
+        // Git writes the reflog before it moves the branch.
+        let known: BTreeSet<_> = own.iter().map(|entry| entry.id).collect();
+        let is_known = |id: Option<Oid>| {
+            id == original.commit
+                || id == running.head.commit
+                || id.is_some_and(|id| known.contains(&id))
+        };
+        if let Some(name) = original.branch_ref()
+            && !is_known(after.refs.get(&name).copied())
+        {
+            let is_moved = match last {
+                Some(entry) if entry.is_rebase() => entry.ends_rebase(),
+                Some(entry) => !entry.is_switch(),
+                None => true,
+            };
+            match commit.filter(|_| is_moved).or(original.commit) {
+                Some(id) => after.refs.insert(name, id),
                 None => after.refs.remove(&name),
             };
         }
-        Ok(!own.is_empty())
-    }
-
-    /// Removes the branches and the tags with a commit that the operation cannot have
-    /// given them. An undo then refuses to move them, or it leaves them alone.
-    fn remove_later_refs(&self, running: &Running, after: &mut Snapshot) -> Result<(), Error> {
-        let Attempt {
-            before, footprint, ..
-        } = &running.attempt;
-        let current = after.head.branch_ref();
-        for name in &footprint.refs {
-            let id = after.refs.get(name);
-            let is_known = id.is_none_or(|id| running.sources.contains(id))
-                || id == before.refs.get(name)
-                || current.as_ref() == Some(name)
-                || name.starts_with("refs/tags/")
-                || running.combines && self.is_moved_by_rebase(name)?;
-            if !is_known {
-                after.refs.remove(name);
-            }
+        if !later.is_empty() || !is_known(after.head.commit) {
+            let branch = match last {
+                Some(entry) if entry.is_switch() => {
+                    let names = running.attempt.footprint.refs.iter();
+                    let mut names = names.filter_map(|name| name.strip_prefix("refs/heads/"));
+                    names.next().map(str::to_owned)
+                }
+                Some(entry) if entry.is_rebase() && !entry.ends_rebase() => None,
+                _ => original.branch.clone(),
+            };
+            after.head = Position { branch, commit };
         }
-        Ok(())
-    }
-
-    /// Returns whether a rebase was the last operation that moved a branch.
-    fn is_moved_by_rebase(&self, name: &str) -> Result<bool, Error> {
-        let call = self.call(["log", "--walk-reflogs", "--max-count=1", "--format=%gs"]);
-        let message = call.args([name]).text()?;
-        Ok(message.contains("rebase"))
+        Ok(last.is_some())
     }
 
     /// Removes the stashes that the operation cannot have created.
@@ -513,9 +445,10 @@ impl Repository {
         let before = &running.attempt.before;
         let mut later = BTreeSet::new();
         for stash in &after.stashes {
+            let is_possible = !running.can_wait || stash.message == AUTOSTASH_MESSAGE;
             let is_known = before.stashes.iter().any(|other| other.id == stash.id)
-                || stash.message == AUTOSTASH_MESSAGE
-                || !running.can_wait && self.contains_changes(stash.id, running)?;
+                || running.autostash == Some(stash.id)
+                || is_possible && self.contains_changes(stash.id, running)?;
             if !is_known {
                 later.insert(stash.id);
             }
@@ -536,82 +469,6 @@ impl Repository {
             .all(|path| running.untracked.contains(path)))
     }
 
-    /// Returns the newest entry in the reflog of `HEAD`.
-    pub(crate) fn newest_reflog_entry(&self) -> Result<Option<String>, Error> {
-        let text = self.reflog(&["--max-count=1"])?;
-        Ok((!text.is_empty()).then_some(text))
-    }
-
-    /// Reads the reflog of `HEAD`. The newest entry is the first.
-    fn reflog(&self, options: &[&str]) -> Result<String, Error> {
-        let call = self.call(["log", "--walk-reflogs", "--date=unix"]);
-        let call = call.args(["--format=%H %gd %gs"]).args(options);
-        match call.args(["HEAD"]).text() {
-            // A new repository has no commit.
-            Err(Error::Command { .. }) => Ok(String::new()),
-            result => result,
-        }
-    }
-
-    /// Reads the entries after `start` in the reflog of `HEAD`. The oldest is the first.
-    fn reflog_since(&self, start: Option<&str>) -> Result<Vec<ReflogEntry>, Error> {
-        let text = self.reflog(&[])?;
-        let entries = text.lines().take_while(|line| Some(*line) != start);
-        let mut entries: Vec<_> = entries.filter_map(ReflogEntry::parse).collect();
-        entries.reverse();
-        Ok(entries)
-    }
-
-    /// Returns the tree after an operation without the versions that the operation cannot
-    /// have written.
-    ///
-    /// If the operation changes such a file, the result contains the version of the
-    /// operation. An undo then finds another version, and refuses to replace it.
-    fn without_later_changes(
-        &self,
-        before: Oid,
-        after: Oid,
-        origin: &Origin,
-    ) -> Result<Oid, Error> {
-        let mut later = self.changes_between(before, after)?;
-        let count = later.len();
-        // An undo that brings a deleted file back loses nothing.
-        later.retain(|path, (_, after)| after.is_some() && !origin.combined.contains(path));
-        let mut versions: BTreeMap<PathBuf, Vec<Entry>> = BTreeMap::new();
-        for source in &origin.sources {
-            if later.is_empty() {
-                break;
-            }
-            let mut different = self.changes_between(*source, after)?;
-            later.retain(|path, (before, _)| {
-                let Some((version, _)) = different.remove(path) else {
-                    return false;
-                };
-                if version != *before {
-                    versions.insert(path.clone(), Vec::from_iter(version));
-                }
-                true
-            });
-        }
-        if later.is_empty() {
-            return Ok(after);
-        }
-        if later.len() == count && !origin.has_moved {
-            // Nothing shows that the operation started.
-            return Ok(before);
-        }
-        let entries = later
-            .into_iter()
-            .map(|(path, (before, _))| {
-                let version = versions.remove(&path);
-                (path, version.unwrap_or_else(|| Vec::from_iter(before)))
-            })
-            .collect();
-        let index = TemporaryIndex::from_tree(self, after)?;
-        index.set_entries(&entries, after)?;
-        index.write_tree()
-    }
-
     /// Returns what an operation changed before it ended together with the app.
     fn change_until_end(&self, running: &Running) -> Result<Change, Error> {
         let Attempt {
@@ -620,9 +477,8 @@ impl Repository {
         let after = running.left.as_ref().unwrap_or(before);
         let mut footprint = footprint.clone();
         footprint.files = footprint.files.after_early_end();
-        let names = running.rename.as_ref();
         Ok(Change {
-            renamed_branch: names.and_then(|names| Rename::between(before, after, names)),
+            renamed_branch: running.renamed_branch(after),
             ..self.change(before.clone(), after.clone(), &footprint)?
         })
     }
@@ -676,15 +532,14 @@ impl Repository {
         self.check_position(head, running.left.as_ref().map(|left| &left.head))?;
         self.check(&self.change_until_end(running)?.reversed())?;
         if running.attempt.footprint.files.has_index() {
+            let known = self.stash_records()?;
             self.leave_interruption()?;
             // Git moves the changes that it put aside to a new stash.
-            let stashes = self.stash_records()?;
+            let stashes = self.stash_records()?.into_iter();
+            let new = stashes
+                .filter(|stash| stash.message == AUTOSTASH_MESSAGE && !known.contains(stash));
             if let Some(left) = &mut running.left {
-                let known = left.stashes.clone();
-                let new = stashes
-                    .into_iter()
-                    .filter(|stash| stash.message == AUTOSTASH_MESSAGE && !known.contains(stash));
-                left.stashes = new.chain(known.iter().cloned()).collect();
+                left.stashes.splice(..0, new);
             }
         }
         self.complete_unfinished(journal)?;
