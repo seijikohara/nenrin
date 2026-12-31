@@ -159,6 +159,24 @@ fn the_selection_stays_with_its_worktree(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_selection_survives_an_error(cx: &mut TestAppContext) {
+    let test = worktrees();
+    let mut window = TestWindow::open(&test, Page::Worktrees, cx);
+    let index = select(&mut window, "idea");
+    let shell = window.shell().clone();
+    window.update(|window, cx| {
+        let page = shell.read(cx).worktrees();
+        page.update(cx, |page, cx| {
+            page.install(Err(Error::Canceled), window, cx);
+        });
+    });
+    assert!(window.rows("worktree").is_empty());
+    window.press("cmd-r");
+    let is_selected = window.read(|window, _| window.find(("worktree", index)).selected());
+    assert_eq!(is_selected, Some(true));
+}
+
+#[gpui_kit::test]
 fn a_worktree_opens_in_the_window(cx: &mut TestAppContext) {
     let test = worktrees();
     let mut window = TestWindow::open(&test, Page::Worktrees, cx);

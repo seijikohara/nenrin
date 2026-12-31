@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, hash::Hash};
 
-use gpui_kit::Modifiers;
+use gpui_kit::{FocusHandle, Modifiers, Window};
 
 /// The rows that the user selected. A key identifies a row, so the selection
 /// survives a new order of the rows.
@@ -44,6 +44,13 @@ impl<K: Clone + Eq + Hash> Selection<K> {
 
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
+    }
+
+    /// Returns whether the page can select a row itself after its list was empty, so the user sees
+    /// the content of the row. If a selected row disappeared and the list has the focus, the next
+    /// key can still mean the missing row.
+    pub fn is_free(&self, focus: &FocusHandle, window: &Window) -> bool {
+        self.is_empty() && (self.gap.is_none() || !focus.is_focused(window))
     }
 
     /// Returns the selected rows in the order of the list.
@@ -163,9 +170,10 @@ impl<K: Clone + Eq + Hash> Selection<K> {
         if is_known(&self.cursor) {
             return;
         }
-        self.cursor = None;
+        // The list shows no rows after an error, so the place of the cursor can be unknown.
+        let start = self.cursor.take().map(|_| 0);
         // Other rows can appear and disappear, so the place is after the row before it.
-        self.gap = position.or(self.gap).map(|place| {
+        self.gap = position.or(self.gap).or(start).map(|place| {
             let before = previous.iter().take(place).rev();
             let neighbor = before.into_iter().find(|key| known.contains(key));
             self.position(neighbor, order).map_or(0, |index| index + 1)

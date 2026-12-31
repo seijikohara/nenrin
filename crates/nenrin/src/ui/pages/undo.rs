@@ -161,7 +161,7 @@ impl UndoPage {
     ) -> Self {
         let subscriptions = [
             cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
-                RepositoryEvent::Refreshed => this.update_entries(cx),
+                RepositoryEvent::Refreshed => this.synchronize(window, cx),
                 RepositoryEvent::Performed(report) => this.continue_series(report, window, cx),
                 RepositoryEvent::Show(_) => {}
             }),
@@ -176,8 +176,21 @@ impl UndoPage {
             series: None,
             _subscriptions: subscriptions,
         };
-        page.update_entries(cx);
+        page.synchronize(window, cx);
         page
+    }
+
+    /// Shows the latest operations, and selects the next one to undo after an empty list.
+    fn synchronize(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let was_empty = self.entries.is_empty();
+        self.update_entries(cx);
+        if was_empty && self.selection.is_free(&self.focus, window) {
+            let mut entries = self.entries.iter();
+            let newest = entries.find(|entry| !entry.is_undone);
+            if let Some(entry) = newest.or(self.entries.first()) {
+                self.selection.select(entry.id);
+            }
+        }
     }
 
     fn update_entries(&mut self, cx: &mut Context<Self>) {
@@ -187,13 +200,6 @@ impl UndoPage {
         let previous = ids(&self.entries);
         self.entries = entries;
         self.selection.update(&previous, &ids(&self.entries));
-        if previous.is_empty() {
-            let mut entries = self.entries.iter();
-            let newest = entries.find(|entry| !entry.is_undone);
-            if let Some(entry) = newest.or(self.entries.first()) {
-                self.selection.select(entry.id);
-            }
-        }
         cx.notify();
     }
 

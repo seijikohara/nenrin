@@ -247,6 +247,22 @@ fn the_selection_stays_with_its_stash(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_second_key_does_not_delete_a_new_stash(cx: &mut TestAppContext) {
+    let test = stashes();
+    let mut window = TestWindow::open(&test, Page::Stashes, cx);
+    window.press("backspace down backspace");
+    assert!(messages(&mut window).is_empty());
+    // Another app saves a stash.
+    test.write("a.txt", "four\n");
+    save(&test, "Four");
+    window.press("cmd-r backspace enter");
+    assert_eq!(messages(&mut window), ["Four"]);
+    assert_eq!(test.read("a.txt").as_deref(), Some("one\n"));
+    window.press("down backspace");
+    assert!(messages(&mut window).is_empty());
+}
+
+#[gpui_kit::test]
 fn a_click_reaches_the_stash_that_the_user_sees(cx: &mut TestAppContext) {
     let test = stashes();
     let mut window = TestWindow::open(&test, Page::Stashes, cx);

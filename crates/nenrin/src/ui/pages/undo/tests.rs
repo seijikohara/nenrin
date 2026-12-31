@@ -281,6 +281,22 @@ fn a_new_repository_has_no_operations(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_second_key_does_not_undo_a_new_operation(cx: &mut TestAppContext) {
+    let test = operations();
+    let mut window = TestWindow::open(&test, Page::Undo, cx);
+    // Another app deletes the history, and then a second window creates a branch.
+    fs::remove_file(test.repository().git_folder().join("nenrin/journal.json")).unwrap();
+    window.press("cmd-r");
+    assert!(window.snapshot().journal.is_empty());
+    create_branch(&test, "fourth");
+    window.press("cmd-r enter");
+    let all = ["first", "fourth", "main", "second", "third"];
+    assert_eq!(branches(&mut window), all);
+    window.press("down enter");
+    assert_eq!(branches(&mut window), ["first", "main", "second", "third"]);
+}
+
+#[gpui_kit::test]
 fn a_stopped_operation_offers_an_undo(cx: &mut TestAppContext) {
     let test = TestRepository::new();
     test.commit_file("a.txt", "one\n", "Start");

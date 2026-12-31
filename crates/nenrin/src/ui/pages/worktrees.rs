@@ -227,28 +227,37 @@ impl WorktreesPage {
     }
 
     /// Reads all worktrees in the background.
-    fn read(&mut self, cx: &mut Context<Self>) {
+    fn read(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.is_outdated = false;
         self.is_reading = true;
         let repository = self.model.read(cx).repository().clone();
         let reading = cx.background_spawn(async move { repository.worktree_overview() });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = reading.await;
             // The window can show another repository.
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.is_reading = false;
-                this.install(result, cx);
+                this.install(result, window, cx);
             });
         })
         .detach();
     }
 
-    fn install(&mut self, result: Result<Vec<WorktreeOverview>, Error>, cx: &mut Context<Self>) {
+    fn install(
+        &mut self,
+        result: Result<Vec<WorktreeOverview>, Error>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(worktrees) => {
-                let is_first = self.worktrees().is_empty();
+                // The list is also empty after an error.
+                let was_empty = self.worktrees().is_empty();
                 self.set_worktrees(worktrees, cx);
-                if is_first && let Some(first) = self.paths().first() {
+                if was_empty
+                    && self.selection.is_free(&self.focus, window)
+                    && let Some(first) = self.paths().first()
+                {
                     self.selection.select(first.clone());
                 }
             }
@@ -818,10 +827,10 @@ impl WorktreesPage {
 }
 
 impl Render for WorktreesPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The window calls this function only while the page is visible.
         if self.is_outdated && !self.is_reading {
-            self.read(cx);
+            self.read(window, cx);
         }
         let content = match &self.content {
             Content::Reading => reading("Reading the worktrees…", cx).into_any_element(),

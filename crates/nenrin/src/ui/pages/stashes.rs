@@ -136,9 +136,9 @@ impl StashesPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = [
-            cx.subscribe(&model, |this, _, event, cx| {
+            cx.subscribe_in(&model, window, |this, _, event, window, cx| {
                 if matches!(event, RepositoryEvent::Refreshed) {
-                    this.update_stashes(cx);
+                    this.synchronize(window, cx);
                 }
             }),
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -159,8 +159,20 @@ impl StashesPage {
             diff_request: 0,
             _subscriptions: subscriptions,
         };
-        page.update_stashes(cx);
+        page.synchronize(window, cx);
         page
+    }
+
+    /// Shows the latest stashes, and the content of the first one after an empty list.
+    fn synchronize(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let was_empty = self.stashes.is_empty();
+        self.update_stashes(cx);
+        if was_empty
+            && self.selection.is_free(&self.focus, window)
+            && let Some(first) = self.stashes.first()
+        {
+            self.select(first.id, cx);
+        }
     }
 
     fn update_stashes(&mut self, cx: &mut Context<Self>) {
@@ -176,11 +188,6 @@ impl StashesPage {
         self.files.retain(|id, _| order.contains(id));
         let selected = self.selection.cursor().copied();
         self.selection.update(&previous, &order);
-        if previous.is_empty()
-            && let Some(&first) = order.first()
-        {
-            self.selection.select(first);
-        }
         if self.selection.cursor().copied() != selected {
             self.show_files(cx);
         }

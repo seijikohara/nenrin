@@ -142,7 +142,9 @@ impl ChangesPage {
         let form = cx.new(|cx| CommitForm::new(model.clone(), window, cx));
         let diff = cx.new(|cx| DiffView::new("Select a file", cx));
         let subscriptions = [
-            cx.observe(&model, |this, _, cx| this.synchronize(cx)),
+            cx.observe_in(&model, window, |this, _, window, cx| {
+                this.synchronize(window, cx);
+            }),
             cx.subscribe(&model, |this, _, event, cx| {
                 if let RepositoryEvent::Performed(report) = event {
                     this.remember_moved_files(report, cx);
@@ -191,7 +193,7 @@ impl ChangesPage {
             ignores_spaces: Settings::get(cx).ignores_spaces,
             _subscriptions: subscriptions,
         };
-        page.synchronize(cx);
+        page.synchronize(window, cx);
         page
     }
 
@@ -245,7 +247,7 @@ impl ChangesPage {
 
     /// Shows the latest state of the repository. The model also informs the page
     /// about the progress of operations, which changes no file.
-    fn synchronize(&mut self, cx: &mut Context<Self>) {
+    fn synchronize(&mut self, window: &Window, cx: &mut Context<Self>) {
         cx.notify();
         if self.is_changing_file(cx) {
             self.diff.update(cx, |diff, cx| diff.set_busy(true, cx));
@@ -257,7 +259,11 @@ impl ChangesPage {
         self.revision = revision;
         self.keep_texts_without_conflict(cx);
         self.read_versions(cx);
+        let was_empty = self.order.is_empty();
         self.update_rows(cx);
+        if was_empty && self.selection.is_free(&self.focus, window) {
+            self.select_first(cx);
+        }
         // The content can be different although the list is the same.
         self.show_selection(cx);
     }
@@ -365,9 +371,13 @@ impl ChangesPage {
     /// Shows the files that match the search field.
     fn apply_filter(&mut self, cx: &mut Context<Self>) {
         self.update_rows(cx);
-        if self.selection.is_empty()
-            && let Some(first) = self.order.first().cloned()
-        {
+        if self.selection.is_empty() {
+            self.select_first(cx);
+        }
+    }
+
+    fn select_first(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.order.first().cloned() {
             self.select(|selection, _| selection.select(first), cx);
         }
     }
@@ -397,11 +407,6 @@ impl ChangesPage {
                 self.selection.rename(present_keys(&self.order));
                 self.selection.update(&previous, &self.order);
             }
-        }
-        if previous.is_empty()
-            && let Some(first) = self.order.first()
-        {
-            self.selection.select(first.clone());
         }
         if self.selected() != before {
             self.reveal_cursor();

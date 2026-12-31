@@ -316,6 +316,34 @@ fn a_discarded_file_selects_no_other_file(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_new_list_selects_no_file_before_the_next_key(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    // Another app hides the changes for a moment.
+    let replace_list = |scene: &mut Scene<'_>| {
+        test.git(&["stash", "push", "--quiet"]);
+        scene.refresh();
+        assert!(scene.files().is_empty());
+        test.git(&["stash", "pop", "--quiet"]);
+        scene.refresh();
+    };
+    scene.press("end");
+    replace_list(&mut scene);
+    let files = scene.files();
+    scene.press("backspace space");
+    assert_eq!(scene.files(), files);
+    assert!(scene.selected().is_empty());
+    scene.press("down");
+    assert_eq!(scene.selected(), ["Changes a.txt"]);
+
+    // The next key reaches the message, so the page can show the changes of a file.
+    scene.press("cmd-enter");
+    assert!(scene.is_message_focused());
+    replace_list(&mut scene);
+    assert_eq!(scene.selected(), ["Changes a.txt"]);
+}
+
+#[gpui_kit::test]
 fn the_last_file_of_a_section_keeps_the_selection(cx: &mut TestAppContext) {
     let test = repository();
     let mut scene = Scene::open(&test, cx);
