@@ -541,3 +541,36 @@ fn an_undo_returns_a_renamed_file_although_a_new_file_has_the_earlier_name() {
         assert_eq!(test.read("shared.txt").as_deref(), Some("untracked\n"));
     }
 }
+
+/// On most Macs, both names mean the same file.
+#[test]
+fn an_undo_returns_a_file_whose_name_gets_another_case_in_a_stash() {
+    for drops in [false, true] {
+        for content in ["kept\n", "mine\n"] {
+            println!("{drops}, {content:?}");
+            let test = two_branches();
+            let repository = test.repository();
+            test.commit_file("Folder/a.txt", "a\n", "Add a folder");
+            test.git(&["mv", "kept.txt", "KEPT.txt"]);
+            test.git(&["mv", "Folder", "other"]);
+            test.git(&["mv", "other", "folder"]);
+            test.write("KEPT.txt", content);
+            test.git(&["stash", "push"]);
+            let id = test.tip("stash@{0}");
+            let before = state(repository);
+            let operation = Operation::ApplyStash { id, drops };
+            done(repository, &operation);
+            assert_eq!(test.read("KEPT.txt").as_deref(), Some(content));
+            if content == "kept\n" {
+                check_steps(repository, &before);
+                continue;
+            }
+            undo(repository).unwrap();
+            pretty_assert(&state(repository), &before);
+            // The file with the earlier name is in the way. The stash still has the changes.
+            let refusal = redo(repository).unwrap_err();
+            assert!(matches!(refusal, Error::ChangedSince(_)), "{refusal:?}");
+            pretty_assert(&state(repository), &before);
+        }
+    }
+}

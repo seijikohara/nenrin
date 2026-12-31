@@ -12,7 +12,7 @@ use std::{
 use crate::{
     Control, Error, Oid, Repository,
     change::{Change, Rename, Transition},
-    disk::{file_id, files_in_place_of, has_file, remove_file, repository_around},
+    disk::{file_id, files_in_place_of, has_file, lowercase, remove_file, repository_around},
     invocation::Invocation,
     journal::object_list,
     snapshot::{
@@ -349,6 +349,9 @@ impl Repository {
                 plan.removals.push(path.clone());
             }
         }
+        let mut names = self.other_names(&plan.removals, *after)?;
+        names.retain(|name| !changes.contains_key(name));
+        plan.writes.append(&mut names);
         // A new file must not replace files that the change does not know.
         let known: BTreeSet<&PathBuf> = plan.removals.iter().chain(&plan.writes).collect();
         for path in &plan.writes {
@@ -361,6 +364,29 @@ impl Repository {
             }
         }
         Ok(plan)
+    }
+
+    /// Lists the files in `tree` that are the same files on the disk as `removals`, although
+    /// their names have another case. A removal deletes both names, so the file must return.
+    ///
+    /// The list contains no other names of a file. They are links, and a removal keeps them.
+    fn other_names(&self, removals: &[PathBuf], tree: Oid) -> Result<Vec<PathBuf>, Error> {
+        if removals.is_empty() {
+            return Ok(Vec::new());
+        }
+        let removals: BTreeMap<_, _> = removals
+            .iter()
+            .map(|path| (lowercase(path), path))
+            .collect();
+        let is_same_file = |name: &Path| {
+            let removal = removals.get(&lowercase(name))?;
+            let ids = [removal, name].map(|path| file_id(self.root(), path));
+            Some(ids[0].is_some() && ids[0] == ids[1])
+        };
+        let names = self.paths_in_tree(&tree.to_string())?.into_iter();
+        Ok(names
+            .filter(|name| is_same_file(name).unwrap_or(false))
+            .collect())
     }
 
     /// Returns an error if Git or Git LFS deleted content that the new state needs.
