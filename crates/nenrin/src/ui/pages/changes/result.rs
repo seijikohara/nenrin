@@ -21,17 +21,14 @@ use gpui_kit::{
 };
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 
-use super::conflict::{Written, footer, library_name, write};
+use super::conflict::{WriteError, Written, footer, library_name, write};
 use crate::{
     actions::{EDITOR_CONTEXT, SaveResult},
     drafts::{ConflictId, EditedResult},
     format,
     model::RepositoryModel,
     settings::Settings,
-    ui::{
-        dialogs::{self, Style},
-        notices,
-    },
+    ui::dialogs::{self, Style},
 };
 
 /// The app saves the edited text again after each pause, so the text has a limit in
@@ -55,6 +52,8 @@ pub struct ResultEditor {
     conflict: Option<ConflictId>,
     /// The content of the file on the disk when the user started.
     original: String,
+    /// The incomplete file on the disk after a failed writing.
+    remains: Option<Vec<u8>>,
     /// The text without the changes of the user. `None` means that the user wrote the
     /// text before the page opened.
     initial: Option<SharedString>,
@@ -71,6 +70,8 @@ pub struct ResultEditor {
 pub enum ResultEvent {
     /// The user changed the text.
     Changed,
+    /// The app could write only this part of the file.
+    Incomplete(Vec<u8>),
     /// The file on the disk has the text, or the user discarded it.
     Closed,
 }
@@ -131,6 +132,7 @@ impl ResultEditor {
             path,
             conflict,
             original,
+            remains: None,
             initial: is_new.then_some(text),
             field,
             is_changed: !is_new,
@@ -139,6 +141,12 @@ impl ResultEditor {
             next_focus,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Permits the replacement of an incomplete file that the app wrote.
+    pub fn with_incomplete_file(mut self, remains: Option<Vec<u8>>) -> Self {
+        self.remains = remains;
+        self
     }
 
     pub fn text(&self, cx: &App) -> SharedString {
@@ -194,12 +202,17 @@ impl ResultEditor {
         let text = self.text(cx);
         let writing = cx.background_spawn({
             let file = self.model.read(cx).repository().root().join(&self.path);
-            let (original, text) = (self.original.clone(), text.clone());
+            let (original, remains) = (self.original.clone(), self.remains.clone());
+            let text = text.clone();
             async move {
                 let content = for_file(&original, &text);
-                let expected = (!replaces_changes).then_some(&*original);
+                let expected = [Some(original.as_bytes()), remains.as_deref()];
+                let expected: Vec<&[u8]> = expected.into_iter().flatten().collect();
+                let expected = (!replaces_changes).then_some(&*expected);
                 match write(&file, expected, &content) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound && !replaces_changes => {
+                    Err(WriteError { error, .. })
+                        if error.kind() == io::ErrorKind::NotFound && !replaces_changes =>
+                    {
                         Ok((Written::Outdated, content))
                     }
                     result => result.map(|written| (written, content)),
@@ -216,10 +229,10 @@ impl ResultEditor {
         .detach();
     }
 
-    fn finish(
+    pub(super) fn finish(
         &mut self,
         text: &SharedString,
-        result: io::Result<(Written, String)>,
+        result: Result<(Written, String), WriteError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -234,6 +247,7 @@ impl ResultEditor {
                 }
                 // The user continued to write in the meantime.
                 self.original = content;
+                self.remains = None;
                 self.initial = Some(text.clone());
                 self.examine(cx);
                 cx.emit(ResultEvent::Changed);
@@ -251,8 +265,11 @@ impl ResultEditor {
                 });
             }
             Err(error) => {
-                let title = format!("Nenrin cannot write {}", self.path.display());
-                notices::show_error(title, &error.into(), window, cx);
+                if let Some(remains) = &error.remains {
+                    self.remains = Some(remains.clone());
+                    cx.emit(ResultEvent::Incomplete(remains.clone()));
+                }
+                error.show(&self.path, window, cx);
             }
         }
     }
@@ -352,6 +369,23 @@ impl Render for ResultEditor {
             )
             .child(self.render_footer(cx))
     }
+}
+
+/// Returns the reason why the editor cannot show the content of a file.
+pub(super) fn obstacle(content: &str) -> Option<String> {
+    if content.len() > EDITABLE_SIZE {
+        let limit = EDITABLE_SIZE / (1024 * 1024);
+        return Some(format!(
+            "The file is larger than {limit} MiB. Open it in an editor."
+        ));
+    }
+    let position = content.find("\r\r\n")?;
+    let number = content[..position].matches('\n').count() + 1;
+    // The editor would remove one of the carriage returns.
+    Some(format!(
+        "The end of line {} has more than one carriage return. Open the file in an editor.",
+        format::digits(number)
+    ))
 }
 
 /// Returns the content of a file as the editor shows it. The editor uses only one kind
@@ -490,6 +524,20 @@ mod tests {
             assert!(!shown.contains(['\r', '\u{feff}']), "{content:?}");
             assert_eq!(for_file(content, &shown), content);
         }
+    }
+
+    #[test]
+    fn a_carriage_return_inside_a_line_stays() {
+        for content in ["a\rb\r\nc\r\n", "a\rb\n", "a\r\nb\r", "a\r\rb"] {
+            assert_eq!(for_file(content, &for_editor(content)), content);
+            assert_eq!(obstacle(content), None);
+        }
+    }
+
+    #[test]
+    fn a_line_with_two_carriage_returns_prevents_the_edit() {
+        let reason = obstacle("a\nb\r\r\nc\r\r\n").unwrap();
+        assert!(reason.contains("line 2"), "{reason}");
     }
 
     #[test]

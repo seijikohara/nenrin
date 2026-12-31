@@ -23,7 +23,7 @@ use nenrin_git::{Change, Conflict, Error, LfsFile, Operation, Repository, Side, 
 
 use super::{
     open_in_editor,
-    result::{self, EDITABLE_SIZE, ResultEditor, ResultEvent},
+    result::{self, ResultEditor, ResultEvent},
     versions::Versions,
 };
 use crate::{
@@ -94,6 +94,9 @@ pub struct ConflictView {
     /// A text from an earlier view. The next drawing opens the editor with it, because
     /// an editor needs the window.
     restored: Option<EditedResult>,
+    /// The incomplete file on the disk after a failed writing. The view continues to show
+    /// the content before it.
+    remains: Option<Vec<u8>>,
     /// The list of the files. It gets the focus after the end of the editor.
     list: FocusHandle,
     _choice: Subscription,
@@ -186,6 +189,7 @@ impl ConflictView {
             state,
             editor: None,
             restored: None,
+            remains: None,
             list,
             _choice: choice,
         };
@@ -197,7 +201,7 @@ impl ConflictView {
     pub fn update(&mut self, change: &Change, versions: Versions, cx: &mut Context<Self>) {
         let has_names = self.versions == versions;
         self.versions = versions;
-        if !has_names {
+        if !has_names && self.remains.is_none() {
             // The names are a part of the text.
             self.content = Content::Reading;
         }
@@ -258,11 +262,19 @@ impl ConflictView {
         cx: &mut Context<Self>,
     ) {
         let (model, path, list) = (self.model.clone(), self.path.clone(), self.list.clone());
-        let editor = cx.new(|cx| ResultEditor::new(model, path, result, is_new, list, window, cx));
+        let remains = self.remains.clone();
+        let editor = cx.new(|cx| {
+            let editor = ResultEditor::new(model, path, result, is_new, list, window, cx);
+            editor.with_incomplete_file(remains)
+        });
         let events = cx.subscribe(&editor, |this, _, event, cx| {
-            if matches!(event, ResultEvent::Closed) {
-                this.editor = None;
-                cx.notify();
+            match event {
+                ResultEvent::Changed => {}
+                ResultEvent::Incomplete(remains) => this.set_incomplete(remains.clone()),
+                ResultEvent::Closed => {
+                    this.editor = None;
+                    cx.notify();
+                }
             }
             cx.emit(ConflictEvent);
         });
@@ -276,18 +288,33 @@ impl ConflictView {
         let reading = cx.background_spawn({
             let repository = self.model.read(cx).repository().clone();
             let (change, versions) = (change.clone(), self.versions.clone());
-            async move { Reading::new(&repository, &change, &versions) }
+            let remains = self.remains.clone();
+            async move {
+                let file = repository.root().join(&change.path);
+                let is_incomplete = remains.is_some() && fs::read(file).ok() == remains;
+                (!is_incomplete).then(|| Reading::new(&repository, &change, &versions))
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = reading.await;
             // The view can be gone.
             let _ = this.update(cx, |this, cx| {
-                if this.revision == revision {
+                if this.revision == revision
+                    && let Some(result) = result
+                {
+                    this.remains = None;
                     this.install(result, cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// Keeps the content in the view although the file on the disk has only a part of it.
+    fn set_incomplete(&mut self, remains: Vec<u8>) {
+        self.remains = Some(remains);
+        // A reading that runs now can have the incomplete content.
+        self.revision += 1;
     }
 
     fn install(&mut self, result: Result<Reading, Error>, cx: &mut Context<Self>) {
@@ -353,37 +380,63 @@ impl ConflictView {
 
     /// Writes the choices to the file, and informs Git.
     fn mark_as_resolved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Content::Places { original, .. } = &self.content else {
-            self.accept_file(cx);
-            return;
+        let (original, text) = match &self.content {
+            Content::Places { original, .. } => (original, self.resolved_text(cx)),
+            // The file on the disk is not the one that the view shows.
+            Content::Edited {
+                original: Some(original),
+                ..
+            } if self.remains.is_some() => (original, Some(original.clone())),
+            _ => {
+                self.accept_file(cx);
+                return;
+            }
         };
-        let Some(text) = self.resolved_text(cx) else {
+        let Some(text) = text else {
             return;
         };
         let file = self.model.read(cx).repository().root().join(&self.path);
         let original = original.clone();
-        let writing = cx.background_spawn(async move { write(&file, Some(&original), &text) });
+        let remains = self.remains.clone();
+        let writing = cx.background_spawn(async move {
+            let expected = [Some(original.as_bytes()), remains.as_deref()];
+            let expected: Vec<&[u8]> = expected.into_iter().flatten().collect();
+            write(&file, Some(&expected), &text)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = writing.await;
             // The view can be gone.
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(Written::Done) => this.accept_file(cx),
-                Ok(Written::Outdated) => {
-                    notices::inform(
-                        "The file changed on the disk",
-                        "Another app changed the file. Select the versions again.",
-                        window,
-                        cx,
-                    );
-                    this.model.update(cx, |model, cx| model.refresh(cx));
-                }
-                Err(error) => {
-                    let title = format!("Nenrin cannot write {}", this.path.display());
-                    notices::show_error(title, &error.into(), window, cx);
-                }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_writing(result, window, cx);
             });
         })
         .detach();
+    }
+
+    pub(super) fn finish_writing(
+        &mut self,
+        result: Result<Written, WriteError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(Written::Done) => self.accept_file(cx),
+            Ok(Written::Outdated) => {
+                notices::inform(
+                    "The file changed on the disk",
+                    "Another app changed the file. Select the versions again.",
+                    window,
+                    cx,
+                );
+                self.model.update(cx, |model, cx| model.refresh(cx));
+            }
+            Err(error) => {
+                if let Some(remains) = &error.remains {
+                    self.set_incomplete(remains.clone());
+                }
+                error.show(&self.path, window, cx);
+            }
+        }
     }
 
     fn render_sides(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -454,7 +507,6 @@ impl ConflictView {
             }
         };
         let has_button = !matches!(self.content, Content::Whole(_) | Content::Damaged { .. });
-        let size = self.content.text().map(str::len);
         let buttons = h_flex()
             .flex_none()
             .gap_2()
@@ -468,20 +520,15 @@ impl ConflictView {
                         open_in_editor(&file, cx);
                     })),
             )
-            .when_some(size, |this, size| {
-                let is_large = size > EDITABLE_SIZE;
+            .when_some(self.content.text(), |this, text| {
+                let obstacle = result::obstacle(text);
                 this.child(
                     Button::new("edit-result")
                         .outline()
                         .small()
                         .label("Edit result")
-                        .disabled(is_large)
-                        .when(is_large, |button| {
-                            let limit = EDITABLE_SIZE / (1024 * 1024);
-                            button.tooltip(format!(
-                                "The file is larger than {limit} MiB. Open it in an editor."
-                            ))
-                        })
+                        .disabled(obstacle.is_some())
+                        .when_some(obstacle, Button::tooltip)
                         .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
                 )
             })
@@ -695,24 +742,100 @@ pub(super) fn library_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// Replaces the content of a file. `expected` is the content that the file must still
-/// have, and `None` permits every content.
-pub(super) fn write(file: &Path, expected: Option<&str>, text: &str) -> io::Result<Written> {
+/// Why the app could not write a file.
+#[derive(Debug)]
+pub(super) struct WriteError {
+    pub error: io::Error,
+    /// The incomplete content on the disk. `None` means that the file has its old content.
+    pub remains: Option<Vec<u8>>,
+}
+
+impl WriteError {
+    #[cfg(test)]
+    pub fn incomplete(remains: Vec<u8>) -> Self {
+        Self {
+            error: io::ErrorKind::StorageFull.into(),
+            remains: Some(remains),
+        }
+    }
+
+    /// Tells the user the reason and the state of the file.
+    pub fn show(self, path: &Path, window: &mut Window, cx: &mut App) {
+        let title = format!("Nenrin cannot write {}", path.display());
+        notices::show_error(title, &self.error.into(), window, cx);
+    }
+}
+
+impl From<io::Error> for WriteError {
+    fn from(error: io::Error) -> Self {
+        Self {
+            error,
+            remains: None,
+        }
+    }
+}
+
+/// Replaces the content of a file. The file must still have one of the `expected`
+/// contents, and `None` permits every content.
+pub(super) fn write(
+    file: &Path,
+    expected: Option<&[&[u8]]>,
+    text: &str,
+) -> Result<Written, WriteError> {
+    write_with(file, expected, text, |file, content| {
+        fs::write(file, content)
+    })
+}
+
+/// Replaces the content of a file with `replace`, which can stop in the middle.
+fn write_with(
+    file: &Path,
+    expected: Option<&[&[u8]]>,
+    text: &str,
+    replace: impl Fn(&Path, &[u8]) -> io::Result<()>,
+) -> Result<Written, WriteError> {
     if file.symlink_metadata().is_ok_and(|data| data.is_symlink()) {
         // The target of the link can be outside the repository.
-        return Err(io::Error::other("the file is a symbolic link now"));
+        return Err(io::Error::other("the file is a symbolic link now").into());
     }
     if let Some(expected) = expected {
         let current = fs::read(file)?;
         if current == text.as_bytes() {
             return Ok(Written::Done);
         }
-        if current != expected.as_bytes() {
+        if !expected.contains(&&*current) {
             return Ok(Written::Outdated);
         }
     }
-    fs::write(file, text)?;
-    Ok(Written::Done)
+    let old = match fs::read(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        content => Some(content?),
+    };
+    let Err(error) = replace(file, text.as_bytes()) else {
+        return Ok(Written::Done);
+    };
+    let restored = match &old {
+        // The file is still complete if the app could not open it.
+        Some(old) if fs::read(file).is_ok_and(|current| current == *old) => Ok(()),
+        Some(old) => replace(file, old),
+        None => match fs::remove_file(file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        },
+    };
+    if restored.is_ok() {
+        return Err(error.into());
+    }
+    Err(WriteError {
+        error: io::Error::new(
+            error.kind(),
+            format!(
+                "{error}. The file on the disk is not complete, because Nenrin could not \
+                 restore it. Nenrin still has the text. Try again."
+            ),
+        ),
+        remains: Some(fs::read(file).unwrap_or_default()),
+    })
 }
 
 #[cfg(test)]
@@ -793,17 +916,17 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("a.txt");
         fs::write(&file, "old").unwrap();
-        assert_eq!(write(&file, Some("old"), "new").unwrap(), Written::Done);
+        assert_eq!(write(&file, Some(&[b"old"]), "new").unwrap(), Written::Done);
         assert_eq!(
-            write(&file, Some("old"), "other").unwrap(),
+            write(&file, Some(&[b"old"]), "other").unwrap(),
             Written::Outdated
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), "new");
         // The file has the text already.
-        assert_eq!(write(&file, Some("old"), "new").unwrap(), Written::Done);
+        assert_eq!(write(&file, Some(&[b"old"]), "new").unwrap(), Written::Done);
         assert_eq!(write(&file, None, "other").unwrap(), Written::Done);
         assert_eq!(fs::read_to_string(&file).unwrap(), "other");
-        assert!(write(&folder.path().join("missing"), Some(""), "").is_err());
+        assert!(write(&folder.path().join("missing"), Some(&[b""]), "").is_err());
     }
 
     #[test]
@@ -812,8 +935,68 @@ mod tests {
         let (file, link) = (folder.path().join("file"), folder.path().join("link"));
         fs::write(&file, "old").unwrap();
         std::os::unix::fs::symlink(&file, &link).unwrap();
-        assert!(write(&link, Some("old"), "new").is_err());
+        assert!(write(&link, Some(&[b"old"]), "new").is_err());
         assert!(write(&link, None, "new").is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old");
+    }
+
+    /// Writes only the first bytes, like a full disk does.
+    fn stop_early(file: &Path, content: &[u8]) -> io::Result<()> {
+        fs::write(file, &content[..content.len().min(2)])?;
+        Err(io::ErrorKind::StorageFull.into())
+    }
+
+    #[test]
+    fn a_failed_writing_restores_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.txt");
+        fs::write(&file, "old").unwrap();
+        // The old content needs no more space.
+        let replace = |file: &Path, content: &[u8]| {
+            if content == b"old" {
+                fs::write(file, content)
+            } else {
+                stop_early(file, content)
+            }
+        };
+        for expected in [Some(&[&b"old"[..]][..]), None] {
+            let error = write_with(&file, expected, "new text", replace).unwrap_err();
+            assert_eq!(error.error.kind(), io::ErrorKind::StorageFull);
+            assert_eq!(error.remains, None);
+            assert_eq!(fs::read_to_string(&file).unwrap(), "old");
+        }
+        // Another app deleted the file.
+        fs::remove_file(&file).unwrap();
+        let error = write_with(&file, None, "new text", replace).unwrap_err();
+        assert_eq!(error.remains, None);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_file_without_its_old_content_is_known() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.txt");
+        fs::write(&file, "old").unwrap();
+        let error = write_with(&file, Some(&[b"old"]), "new text", stop_early).unwrap_err();
+        let remains = error.remains.unwrap();
+        assert_eq!(remains, fs::read(&file).unwrap());
+        assert!(error.error.to_string().contains("not complete"));
+        assert_eq!(
+            write(&file, Some(&[b"old", &remains]), "new text").unwrap(),
+            Written::Done
+        );
+    }
+
+    #[test]
+    fn a_file_without_permission_stays_as_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.txt");
+        fs::write(&file, "old").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+        let error = write(&file, Some(&[b"old"]), "new").unwrap_err();
+        assert_eq!(error.remains, None, "the file has its content");
         assert_eq!(fs::read_to_string(&file).unwrap(), "old");
     }
 }

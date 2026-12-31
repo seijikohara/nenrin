@@ -17,6 +17,7 @@ use nenrin_git::{
 
 use super::{
     ChangesPage,
+    conflict::WriteError,
     result::EDITABLE_SIZE,
     rows::{Key, Section},
 };
@@ -952,6 +953,67 @@ fn a_large_file_needs_another_editor(cx: &mut TestAppContext) {
     test.write("a.txt", conflict + &"\n".repeat(rest + 1));
     scene.refresh();
     assert!(scene.is_disabled("edit-result"));
+}
+
+#[gpui_kit::test]
+fn a_line_with_two_carriage_returns_needs_another_editor(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let conflict = test.read("a.txt").unwrap();
+    test.write("a.txt", conflict.clone() + "last\r\r\n");
+    scene.refresh();
+    assert!(scene.is_disabled("edit-result"));
+    test.write("a.txt", conflict + "last\r\n");
+    scene.refresh();
+    assert!(!scene.is_disabled("edit-result"));
+}
+
+#[gpui_kit::test]
+fn the_next_save_replaces_an_incomplete_file(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    let page = scene.page.clone();
+    test.write("a.txt", "mi");
+    scene.act(|window, cx| {
+        let editor = page.read(cx).conflict.as_ref().unwrap().read(cx).editor();
+        let editor = editor.unwrap().clone();
+        editor.update(cx, |editor, cx| {
+            let text = editor.text(cx);
+            let error = WriteError::incomplete(b"mi".to_vec());
+            editor.finish(&text, Err(error), window, cx);
+        });
+    });
+    scene.refresh();
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+    scene.click("save-result");
+    assert!(!scene.has("perform"), "no other app changed the file");
+    assert_eq!(test.read("a.txt").unwrap(), "mine\n");
+}
+
+#[gpui_kit::test]
+fn an_incomplete_file_keeps_the_choices(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click(("accept-incoming", 0_usize));
+    // The file ends in the middle of a character.
+    fs::write(test.repository().root().join("a.txt"), b"st\xc3").unwrap();
+    let page = scene.page.clone();
+    scene.act(|window, cx| {
+        let conflict = page.read(cx).conflict.clone().unwrap();
+        conflict.update(cx, |view, cx| {
+            let error = WriteError::incomplete(b"st\xc3".to_vec());
+            view.finish_writing(Err(error), window, cx);
+        });
+    });
+    scene.refresh();
+    scene.click("mark-as-resolved");
+    assert_eq!(test.read("a.txt").unwrap(), "start\ntwo\nend\n");
+    assert_eq!(scene.files(), ["Staged a.txt"]);
 }
 
 #[gpui_kit::test]

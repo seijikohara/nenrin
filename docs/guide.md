@@ -517,7 +517,8 @@ To write another text:
 - **Unsaved text:** Your text stays while the window shows another file, page, or repository, and after you quit. **Abort** asks first, and then discards your text.
 - **Conflicts that end without your text:** **Skip**, **Use the version of …**, or another app can end the conflict before you save. Nenrin then keeps your text and shows a bar at the top. Click **Copy the text** to use the text, or **Discard** to remove it.
 - **Changes of other apps:** If another app changed the file in the meantime, Nenrin asks before it replaces the file.
-- **Other files:** **Edit result** is not available for files that are not UTF-8 text, for links, for submodules, and for files over 1 MiB.
+- **Other files:** **Edit result** is not available for files that are not UTF-8 text, for links, for submodules, for files over 1 MiB, and for files with more than one carriage return at the end of a line.
+- **Full disk:** If Nenrin cannot write the whole file, it restores the old content and shows the reason. If the restore also fails, Nenrin says so and still has your text. Free some space, and save again.
 
 You can also click **Open in editor** to use another app. Save the file in the other app, and click **Mark as resolved**.
 For a file in Git LFS, Nenrin shows the sizes of both versions. Select one of them for the whole file.
