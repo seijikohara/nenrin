@@ -34,6 +34,14 @@ For the installation, read the [README](../README.md#install).
 - **Long text:** If a text does not fit in a row, hold the pointer over the text to read the complete text.
 - **Narrow window:** With a large text or in a narrow window, the button **Commands** shows only its icon.
 
+### Start the app
+
+- **One app:** Nenrin runs only once for each user. If you start Nenrin again, the window of the running app comes to the front.
+- **Start with a folder:** If you start Nenrin again with a folder, the window of the running app opens the folder.
+- **Position and size:** The window opens with the position and the size of the last use.
+- **Position outside the displays:** If no display shows the title bar at the last position, the window opens in the middle of the main display.
+- **Full-screen mode:** Nenrin keeps the position and the size that the window had before the full-screen mode.
+
 ### Quit the app
 
 Nenrin has one window. If you close the window, the app quits.
