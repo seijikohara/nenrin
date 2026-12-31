@@ -13,11 +13,8 @@ use super::{
     rest::{PATCH_FOLDER, Rest, Source, lines},
 };
 use crate::{
-    Error, MergeMode, Oid, Operation, PullMode, Repository,
-    interruption::{InterruptionKind, read_if_exists},
-    operation::UPSTREAM,
-    plan::Plan,
-    snapshot::Snapshot,
+    Error, MergeMode, Oid, Operation, PullMode, Repository, interruption::InterruptionKind,
+    operation::UPSTREAM, plan::Plan, snapshot::Snapshot,
 };
 
 /// The actions of a new commit on the current one.
@@ -101,19 +98,19 @@ struct Original {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct CommitRule {
     actions: Vec<String>,
-    /// The facts that identify the commit. One of them is sufficient, because a hook can
-    /// change the message or the content.
-    evidence: Vec<Evidence>,
+    /// The fact that identifies the commit. Without a fact, every commit comes from the
+    /// user.
+    evidence: Option<Evidence>,
     /// Whether the commit can replace the previous one.
     replaces: bool,
     /// Whether Git can leave out the commit.
     is_optional: bool,
 }
 
-/// A fact about a commit.
+/// A fact about a commit. The message is not a fact, because a hook can change it, and the
+/// user can write the same one again.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum Evidence {
-    Subject(String),
     Tree(Oid),
     /// The name, the email address, and the time of the author.
     Author(String),
@@ -182,7 +179,6 @@ impl ReflogEntry {
 
     fn shows(&self, evidence: &Evidence) -> bool {
         match evidence {
-            Evidence::Subject(subject) => has_same_words(&self.text, subject),
             Evidence::Tree(tree) => self.tree == *tree,
             Evidence::Author(author) => self.author == *author,
             Evidence::Reverted(id) => {
@@ -197,20 +193,8 @@ impl ReflogEntry {
     }
 }
 
-/// Compares two texts. Git replaces line breaks and several spaces in the reflog.
-pub(super) fn has_same_words(left: &str, right: &str) -> bool {
-    left.split_whitespace().eq(right.split_whitespace())
-}
-
-/// Returns the subject of a message with comments.
-fn subject(message: &str) -> String {
-    let mut lines = message.lines().map(str::trim);
-    let line = lines.find(|line| !line.is_empty() && !line.starts_with('#'));
-    line.unwrap_or_default().to_owned()
-}
-
 impl CommitRule {
-    fn new(actions: &[&str], evidence: Vec<Evidence>) -> Self {
+    fn new(actions: &[&str], evidence: Option<Evidence>) -> Self {
         Self {
             actions: actions.iter().map(|&action| action.to_owned()).collect(),
             evidence,
@@ -245,16 +229,16 @@ impl Rule {
 
     fn copy(source: &Source) -> Self {
         let evidence = Evidence::Author(source.author.clone());
-        Self::Commit(CommitRule::new(&["cherry-pick"], vec![evidence]))
+        Self::Commit(CommitRule::new(&["cherry-pick"], Some(evidence)))
     }
 
     fn reversal(source: &Source) -> Self {
         let evidence = Evidence::Reverted(source.id);
-        Self::Commit(CommitRule::new(&["revert"], vec![evidence]))
+        Self::Commit(CommitRule::new(&["revert"], Some(evidence)))
     }
 
     fn patch(tree: Oid) -> Self {
-        Self::Commit(CommitRule::new(&["am"], vec![Evidence::Tree(tree)]))
+        Self::Commit(CommitRule::new(&["am"], Some(Evidence::Tree(tree))))
     }
 
     fn is_optional(&self) -> bool {
@@ -270,7 +254,7 @@ impl Rule {
                     || rule.replaces && entry.parents == parents;
                 is_next
                     && rule.actions.contains(&entry.action)
-                    && rule.evidence.iter().any(|fact| entry.shows(fact))
+                    && rule.evidence.as_ref().is_some_and(|fact| entry.shows(fact))
             }
             Self::Move { command, target } => entry.command() == command && entry.id == *target,
             Self::Merge { source } => {
@@ -367,15 +351,8 @@ impl Repository {
                 };
                 Rule::movement(command, before.head.commit)
             }
-            (
-                Operation::Commit {
-                    message, amends, ..
-                },
-                _,
-            ) => {
-                let evidence = [Some(Evidence::Subject(first_line(message)))];
-                let evidence = evidence.into_iter().chain([tree.map(Evidence::Tree)]);
-                let mut rule = CommitRule::new(COMMIT_ACTIONS, evidence.flatten().collect());
+            (Operation::Commit { amends, .. }, _) => {
+                let mut rule = CommitRule::new(COMMIT_ACTIONS, tree.map(Evidence::Tree));
                 if *amends {
                     rule.actions = vec![AMEND_ACTION.to_owned()];
                 } else if kind == Some(InterruptionKind::Rebase) {
@@ -434,19 +411,12 @@ impl Repository {
         start: &StepStart<'_>,
         tree: Option<Oid>,
     ) -> Result<Vec<Rule>, Error> {
-        let read_subject = |file: &str| -> Result<_, Error> {
-            let message = read_if_exists(&self.git_folder().join(file))?.unwrap_or_default();
-            let subject = subject(&String::from_utf8_lossy(&message));
-            Ok(Some(subject).filter(|subject| !subject.is_empty()))
-        };
-        let resolved = |actions: &[&str], file: &str| -> Result<_, Error> {
-            let subject = read_subject(file)?.map(Evidence::Subject);
-            let evidence = tree.map(Evidence::Tree).into_iter().chain(subject);
-            let rule = CommitRule::new(actions, evidence.collect());
-            Ok(Rule::Commit(rule))
+        let resolved = |actions: &[&str]| {
+            let rule = CommitRule::new(actions, tree.map(Evidence::Tree));
+            Rule::Commit(rule)
         };
         Ok(match rest {
-            Rest::Merge { .. } => vec![resolved(&["commit (merge)"], "MERGE_MSG")?],
+            Rest::Merge { .. } => vec![resolved(&["commit (merge)"])],
             Rest::Rebase { .. } => {
                 let mut rules = Vec::new();
                 // Without a staged change, Git goes on with the next commit.
@@ -457,10 +427,9 @@ impl Repository {
                         // The first run replaces the empty commit at the start.
                         _ => AMEND_ACTION,
                     });
-                    let evidence = tree.map(Evidence::Tree).into_iter().collect();
                     rules.push(Rule::Commit(CommitRule {
                         replaces: true,
-                        ..CommitRule::new(&actions, evidence)
+                        ..CommitRule::new(&actions, tree.map(Evidence::Tree))
                     }));
                 }
                 rules.push(Rule::steps(self.has_patch_folder()));
@@ -468,14 +437,12 @@ impl Repository {
             }
             Rest::Copies(_) | Rest::Reversals(_) => {
                 let has_commit = start.interruption.is_some_and(|step| step.has_commit);
-                let first = has_commit.then(|| resolved(COMMIT_ACTIONS, "MERGE_MSG"));
-                let first = first.transpose()?.into_iter();
+                let first = has_commit.then(|| resolved(COMMIT_ACTIONS)).into_iter();
                 first.chain(self.next_rules(rest, tree)?).collect()
             }
             Rest::Patches(_) => {
-                let first = resolved(&["am"], "rebase-apply/final-commit")?;
                 let next = self.next_rules(rest, tree)?;
-                [first].into_iter().chain(next).collect()
+                [resolved(&["am"])].into_iter().chain(next).collect()
             }
         })
     }
@@ -491,7 +458,7 @@ impl Repository {
                 let rule = Rule::Commit(CommitRule {
                     replaces: true,
                     is_optional: true,
-                    ..CommitRule::new(&[RESOLVED_ACTION], Vec::from_iter(evidence))
+                    ..CommitRule::new(&[RESOLVED_ACTION], evidence)
                 });
                 vec![rule, Rule::steps(self.has_patch_folder())]
             }
@@ -646,10 +613,4 @@ impl Repository {
             result => result,
         }
     }
-}
-
-/// Returns the subject of a message without comments.
-fn first_line(message: &str) -> String {
-    let line = message.trim().lines().next();
-    line.unwrap_or_default().to_owned()
 }

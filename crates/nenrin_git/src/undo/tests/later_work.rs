@@ -86,6 +86,7 @@ fn a_step_does_not_contain_later_commits() {
 fn a_later_operation_of_the_same_kind_is_separate() {
     for (name, later) in [
         ("commit", &["commit", "--allow-empty", "--message=Work"][..]),
+        ("amend", &["commit", "--amend", "--message=Work"]),
         ("merge", &["merge", "--no-ff", "--no-edit", "other"]),
         ("rebase", &["rebase", "--no-ff", "main~1"]),
         ("copy", &["cherry-pick", "other"]),
@@ -104,6 +105,7 @@ fn a_later_operation_of_the_same_kind_is_separate() {
                 test.git(&["add", "staged.txt"]);
                 commit(repository, "Work")
             }
+            "amend" => amend(repository, "Work"),
             "merge" => merge(repository, "feature", MergeMode::Automatic),
             "rebase" => rebase_onto(repository, "feature"),
             "copy" => cherry_pick(repository, &[test.tip("feature")]),
@@ -920,13 +922,14 @@ fn an_undo_of_discarded_lines_does_not_replace_a_later_change() {
     check_steps(repository, &before);
 }
 
+/// The content of a commit shows that it belongs to the operation, but the message does not.
 #[test]
-fn a_hook_can_change_the_message_or_the_content_of_a_commit() {
+fn a_hook_can_change_the_message_of_a_commit() {
     const PREFIX: &str = "sed -i '' '1s/^/ABC-1 /' \"$1\"";
     const CONTENT: &str = "echo hook > hook.txt && git add hook.txt";
     for (hooks, is_known) in [
         (&[("commit-msg", PREFIX)][..], true),
-        (&[("pre-commit", CONTENT)], true),
+        (&[("pre-commit", CONTENT)], false),
         (&[("commit-msg", PREFIX), ("pre-commit", CONTENT)], false),
     ] {
         for amends in [false, true] {
@@ -945,13 +948,16 @@ fn a_hook_can_change_the_message_or_the_content_of_a_commit() {
             } else {
                 commit(repository, "Work")
             });
+            let after = state(repository);
             assert_ne!(test.tip("main"), tip);
             assert_eq!(repository.journal().unwrap().len(), usize::from(is_known));
             if is_known {
                 undo(repository).unwrap();
-                assert_eq!(test.tip("main"), tip);
-                let _ = fs::remove_file(repository.root().join("hook.txt"));
                 pretty_assert(&state(repository), &before);
+            } else {
+                let result = undo(repository);
+                assert!(matches!(result, Err(Error::NothingToUndo)), "{result:?}");
+                pretty_assert(&state(repository), &after);
             }
         }
     }

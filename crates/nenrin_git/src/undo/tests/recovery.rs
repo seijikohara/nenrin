@@ -96,6 +96,39 @@ fn an_operation_that_did_not_start_is_not_offered() {
     }
 }
 
+/// The app and Git ended before the commit.
+#[test]
+fn a_commit_of_the_user_with_the_same_message_is_not_the_result() {
+    for (amends, content, options) in [
+        (false, "later\n", &["--message=Work"][..]),
+        (true, "later\n", &["--message=Work", "--amend"]),
+        (true, "staged\n", &["--message=Work"]),
+    ] {
+        println!("{amends}, {options:?}");
+        let test = two_branches();
+        test.write("kept.txt", "staged\n");
+        test.git(&["add", "kept.txt"]);
+        let repository = test.repository();
+        let repository = announced(
+            &test,
+            &if amends {
+                amend(repository, "Work")
+            } else {
+                commit(repository, "Work")
+            },
+        );
+        let folder = repository.root();
+        fs::write(folder.join("kept.txt"), content).unwrap();
+        test.git_in(folder, &["add", "kept.txt"]);
+        test.git_in(folder, &[&["commit"], options].concat());
+        let before = state(&repository);
+        assert_eq!(repository.journal().unwrap(), []);
+        let result = undo(&repository);
+        assert!(matches!(result, Err(Error::NothingToUndo)), "{result:?}");
+        pretty_assert(&state(&repository), &before);
+    }
+}
+
 #[test]
 fn a_half_written_list_does_not_replace_the_complete_one() {
     let test = two_branches();

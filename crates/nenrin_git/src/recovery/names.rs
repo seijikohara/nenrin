@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Running, trace::has_same_words};
+use super::Running;
 use crate::{
     Error, Oid, Operation, Repository,
     change::{Rename, Transition},
@@ -155,4 +155,9 @@ impl Running {
             tip: before.refs.get(&branch_ref(from)).copied(),
         })
     }
+}
+
+/// Compares two texts. Git can replace line breaks and several spaces.
+fn has_same_words(left: &str, right: &str) -> bool {
+    left.split_whitespace().eq(right.split_whitespace())
 }
