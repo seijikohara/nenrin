@@ -992,6 +992,7 @@ If the solution in the tables does not help, [report the problem](https://github
 - **Held key:** A held key starts an operation only once. Press the key again to start the next operation.
 - **Open menu:** While a menu is open, all keys apply to the menu.
 - **Missing row:** If the selected row disappears, Nenrin selects no other row. Press <kbd>↓</kbd> or <kbd>↑</kbd> to continue at the same place.
+- **New conflict:** If the page **Changes** has no selected file, Nenrin selects a new conflict. The keys of the list do not change a file with conflicts.
 - **Missing button:** If a button disappears after you press the button, press <kbd>↓</kbd> or <kbd>↑</kbd> to return to the list.
 
 ### Keys of each page

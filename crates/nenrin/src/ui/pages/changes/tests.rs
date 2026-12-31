@@ -1474,6 +1474,40 @@ fn a_commit_without_changes_has_a_way_out(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_page_shows_the_conflict_of_the_next_commit(cx: &mut TestAppContext) {
+    let test = TestRepository::new();
+    let write_both = |text: &str| {
+        test.commit_file("a.txt", text, "Change a");
+        test.commit_file("b.txt", text, "Change b");
+    };
+    write_both("one\n");
+    test.git(&["switch", "--create", "feature"]);
+    write_both("two\n");
+    test.git(&["switch", "main"]);
+    write_both("three\n");
+    test.git(&["switch", "feature"]);
+    test.write("c.txt", "mine\n");
+    let mut scene = Scene::open(&test, cx);
+    // Another app removes the selected file, so the list has no selected file.
+    fs::remove_file(test.repository().root().join("c.txt")).unwrap();
+    scene.refresh();
+    assert!(scene.files().is_empty());
+
+    rebase(&mut scene);
+    assert_eq!(scene.selected(), ["Conflicts a.txt"]);
+    scene.click("use-theirs");
+    scene.click("perform");
+    assert_eq!(scene.selected(), ["Staged a.txt"]);
+    scene.click("continue");
+    assert_eq!(scene.selected(), ["Conflicts b.txt"]);
+    assert!(scene.has("use-theirs"));
+    // The keys that meant the previous file change nothing.
+    let state = test.git(&["status", "--porcelain"]);
+    scene.press("backspace space");
+    assert_eq!(test.git(&["status", "--porcelain"]), state);
+}
+
+#[gpui_kit::test]
 fn a_commit_of_the_user_completes_a_step(cx: &mut TestAppContext) {
     let test = two_commits(true);
     let mut scene = Scene::open(&test, cx);

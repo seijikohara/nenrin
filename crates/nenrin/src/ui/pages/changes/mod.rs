@@ -393,7 +393,7 @@ impl ChangesPage {
     }
 
     /// Builds the list again. The selected files stay selected in their new sections. A file
-    /// that has no change any more is not selected.
+    /// that has no change any more is not selected. A new conflict replaces a missing selection.
     fn update_rows(&mut self, cx: &mut Context<Self>) {
         let filter = self.filter.read(cx).value();
         self.rows = self
@@ -417,6 +417,14 @@ impl ChangesPage {
                 self.selection.rename(present_keys(&self.order));
                 self.selection.update(&previous, &self.order);
             }
+        }
+        // The keys of the list change no conflict, so a key for a missing file has no effect.
+        if self.selection.is_empty()
+            && let Some(first) = self.order.first()
+            && first.section == Section::Conflicts
+            && !previous.contains(first)
+        {
+            self.selection.select(first.clone());
         }
         if self.selected() != before {
             self.reveal_cursor();
