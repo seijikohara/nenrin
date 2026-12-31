@@ -157,7 +157,6 @@ These times come from the same repository. The test program contains no window:
 - **Conflicts:** Nenrin shows the versions of each conflict, and you select from them. To write another text, open the file in an editor.
 - **Finished worktrees:** Nenrin cannot tell a new branch from a branch that a fast-forward merged. The command for all finished worktrees skips both.
 - **First commit:** You can reorder, combine, and remove commits, but not the first commit of a repository.
-- **Patches:** Nenrin shows an interrupted `git am` as a rebase.
 - **Graph:** The graph shows at most 10 lines beside each other.
 - **Large files:** Lines have no syntax colors in files over 1 MiB. Nenrin does not show changes over 20,000 lines or 8 MiB.
 - **Trust:** Open only repositories that you trust. Git runs the programs that the settings of a repository name, such as filters and hooks.

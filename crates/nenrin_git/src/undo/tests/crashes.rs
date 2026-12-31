@@ -10,6 +10,7 @@ use std::{
 
 use super::{
     endings::{Ending, Points, changed_branches},
+    patches::{apply, with_patches},
     *,
 };
 use crate::{DiffOptions, DiffTarget, PatchTarget, testing::git};
@@ -326,6 +327,16 @@ fn deleted_branches_survive_the_end_of_the_app() {
     check_all("delete", true, |_| {});
 }
 
+/// Brings the repository into the state before a step of an interrupted operation. The
+/// step that continues needs a resolved conflict.
+fn prepare_step(repository: &Repository, name: &str) {
+    if name == "continue" {
+        fs::write(repository.root().join("shared.txt"), "resolved\n").unwrap();
+        let resolution = resolution(repository, &["shared.txt"], Side::Edited);
+        done(repository, &resolution);
+    }
+}
+
 /// Ends the app during a step that follows the first conflict of an operation.
 fn check_steps(names: &[&str], first: &str, prepare: impl Fn(&TestRepository)) {
     for name in names {
@@ -339,11 +350,7 @@ fn check_steps(names: &[&str], first: &str, prepare: impl Fn(&TestRepository)) {
             let first = operation(test.repository(), first);
             check(&Points::new(test), name, kind, true, |repository| {
                 interrupted(repository, &first);
-                if *name == "continue" {
-                    fs::write(repository.root().join("shared.txt"), "resolved\n").unwrap();
-                    let resolution = resolution(repository, &["shared.txt"], Side::Edited);
-                    done(repository, &resolution);
-                }
+                prepare_step(repository, name);
             });
         }
     }
@@ -364,4 +371,17 @@ fn the_steps_of_a_copy_survive_the_end_of_the_app() {
     check_steps(&["continue", "skip", "abort"], "copy", |test| {
         test.git(&["reset"]);
     });
+}
+
+#[test]
+fn the_steps_of_patches_survive_the_end_of_the_app() {
+    for name in ["continue", "skip", "abort"] {
+        for kind in [Crash::AppAndGit, Crash::OnlyApp] {
+            let (test, folder) = with_patches();
+            check(&Points::new(test), name, kind, true, |repository| {
+                apply(repository, &folder);
+                prepare_step(repository, name);
+            });
+        }
+    }
 }

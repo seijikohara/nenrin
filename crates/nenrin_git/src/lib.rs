@@ -26,6 +26,7 @@ mod log;
 mod oid;
 mod operation;
 mod patch;
+mod patches;
 mod perform;
 mod plan;
 mod raw_diff;

@@ -48,6 +48,7 @@ These modules run Git:
 | `nenrin_git/src/perform.rs` | Runs an operation and records it |
 | `nenrin_git/src/invocation.rs` | Describes one run of Git, and writes the command for the user |
 | `nenrin_git/src/interruption.rs` | Finds an operation that waits for the user |
+| `nenrin_git/src/patches.rs` | Finds the state before another app started to apply patches |
 
 These modules contain the undo:
 

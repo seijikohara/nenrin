@@ -326,6 +326,22 @@ impl TestRepository {
             .expect("an existing commit")
     }
 
+    /// Applies the commits of a range as patches from emails, like a user in a terminal.
+    /// The first patch must have a conflict.
+    ///
+    /// # Panics
+    ///
+    /// Panics if Git reports an error, or if it applies all patches.
+    pub fn start_patches(&self, range: &str) {
+        let folder = tempfile::tempdir_in(self.folder.path()).expect("a new folder");
+        let option = format!("--output-directory={}", folder.path().display());
+        let patches = self.git(&["format-patch", &option, range]);
+        let call = self.repository.call(["am", "--3way"]).args(patches.lines());
+        call.output().expect_err("the first patch has a conflict");
+        let interruption = self.repository.interruption();
+        assert!(interruption.expect("a readable repository").is_some());
+    }
+
     /// Creates a bare repository next to this one, and adds it as the remote
     /// `origin`.
     ///

@@ -122,12 +122,12 @@ impl Repository {
                 &["rebase-merge/orig-head", "rebase-merge/onto"]
             }
             InterruptionKind::Rebase => &["rebase-apply/orig-head", "rebase-apply/onto"],
+            InterruptionKind::Patches => &["rebase-apply/last", "ORIG_HEAD"],
             // The other files change with every commit of a sequence.
             _ if exists("sequencer/head") => &["sequencer/head"],
             InterruptionKind::Merge => &["MERGE_HEAD"],
             InterruptionKind::CherryPick => &["CHERRY_PICK_HEAD"],
             InterruptionKind::Revert => &["REVERT_HEAD"],
-            InterruptionKind::Patches => &["rebase-apply/last"],
         };
         let needed: &[&str] = match kind {
             InterruptionKind::Rebase if exists("rebase-merge") => &[
@@ -142,6 +142,7 @@ impl Repository {
                 "rebase-apply/orig-head",
                 "rebase-apply/next",
             ],
+            InterruptionKind::Patches => &["rebase-apply/next", "rebase-apply/last"],
             _ if exists("sequencer") => &["sequencer/head", "sequencer/todo"],
             _ => &[],
         };
@@ -242,10 +243,12 @@ impl Repository {
         interruption: &Interruption,
         start: Option<Oid>,
     ) -> Result<bool, Error> {
-        if interruption.kind == InterruptionKind::Rebase {
-            return Ok(true);
-        }
-        Ok(match self.step_text("sequencer/abort-safety")? {
+        let file = match interruption.kind {
+            InterruptionKind::Rebase => return Ok(true),
+            InterruptionKind::Patches => "rebase-apply/abort-safety",
+            _ => "sequencer/abort-safety",
+        };
+        Ok(match self.step_text(file)? {
             Some(expected) => Some(expected) == interruption.head.map(|id| id.to_string()),
             None => interruption.head == start,
         })

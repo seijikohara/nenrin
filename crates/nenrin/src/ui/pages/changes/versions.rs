@@ -12,6 +12,8 @@ use crate::model::Snapshot;
 /// The files with the new position of a rebase. Each method of the rebase has
 /// its own file.
 const ONTO_FILES: [&str; 2] = ["rebase-merge/onto", "rebase-apply/onto"];
+/// The file with the message of the current patch.
+const PATCH_MESSAGE_FILE: &str = "rebase-apply/final-commit";
 /// The number of characters of a title that the page shows in a button.
 const SUBJECT_LIMIT: usize = 48;
 
@@ -48,6 +50,7 @@ impl Versions {
             }
             Some(InProgress::CherryPick) => (head, subject("CHERRY_PICK_HEAD")),
             Some(InProgress::Revert) => (head, subject("REVERT_HEAD")),
+            Some(InProgress::Patches { .. }) => (head, patch_subject(repository)),
             Some(InProgress::Bisect) | None => (head, None),
         };
         Self {
@@ -97,6 +100,10 @@ impl Versions {
             InProgress::Merge => format!("Merging {} into {ours}", theirs("a commit")),
             InProgress::CherryPick => format!("Cherry-picking {} onto {ours}", theirs("commits")),
             InProgress::Revert => format!("Reverting {} on {ours}", theirs("commits")),
+            InProgress::Patches { step, total } => {
+                let patch = theirs("a patch");
+                format!("Applying {patch} to {ours}: patch {step} of {total}")
+            }
             InProgress::Bisect => "Searching for a faulty commit".to_owned(),
         })
     }
@@ -129,7 +136,22 @@ fn name(id: Oid, refs: &Refs) -> Option<String> {
 
 fn subject(repository: &Repository, id: Oid) -> Option<String> {
     let details = optional(repository.details(id))?;
-    Some(format!("“{}”", shorten(&details.commit.subject)))
+    Some(quoted(&details.commit.subject))
+}
+
+/// Returns the title of the current patch. No commit contains it yet.
+fn patch_subject(repository: &Repository) -> Option<String> {
+    let message = fs::read(repository.git_folder().join(PATCH_MESSAGE_FILE)).ok()?;
+    let message = String::from_utf8_lossy(&message);
+    message
+        .lines()
+        .next()
+        .filter(|subject| !subject.is_empty())
+        .map(quoted)
+}
+
+fn quoted(subject: &str) -> String {
+    format!("“{}”", shorten(subject))
 }
 
 fn shorten(text: &str) -> String {
@@ -217,6 +239,22 @@ mod tests {
         let reverted = versions(&test, &Operation::Revert { ids, head });
         assert_eq!(reverted.theirs(), "the state before “Add a file”");
         assert_eq!(reverted.title().unwrap(), "Reverting “Add a file” on main");
+    }
+
+    #[test]
+    fn a_patch_has_the_title_of_its_email() {
+        let test = repository();
+        test.start_patches("main..feature");
+        let repository = test.repository();
+        let versions = Versions::read(repository, &Snapshot::read(repository).unwrap());
+        assert_eq!(
+            (versions.ours(), &*versions.theirs()),
+            ("main", "“Write two”")
+        );
+        assert_eq!(
+            versions.title().unwrap(),
+            "Applying “Write two” to main: patch 1 of 1"
+        );
     }
 
     #[test]

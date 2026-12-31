@@ -509,11 +509,15 @@ The bar at the top has these buttons:
 | Button | Result |
 | --- | --- |
 | **Continue** | Completes the operation, or goes to the next commit |
-| **Skip** | Leaves out the current commit of a rebase or a cherry-pick. The conflicts that you resolved for this commit are lost, so Nenrin asks first. |
+| **Skip** | Leaves out the current commit of a rebase or a cherry-pick, or the current patch. The conflicts that you resolved for the commit or the patch are lost, so Nenrin asks first. |
 | **Abort** | Returns to the state before the operation. Your resolved conflicts are lost, so Nenrin asks first. |
 | **End the search** | Ends a search with `git bisect`. To continue the search, use `git bisect` in a terminal. |
 
-Nenrin shows an interrupted `git am` as a rebase.
+Another app can also start `git am` to apply patches from emails. If Git stops, the bar shows the current patch, such as **patch 1 of 3**:
+
+- **Skip:** Nenrin leaves out the current patch.
+- **Refused patch:** Git can refuse a patch without a conflict. Change the files, stage them, and click **Continue**.
+- **Undo:** After you complete the operation with **Continue** or **Skip**, the list of operations contains it as **Apply patches**. An undo removes all patches.
 
 ## Use worktrees
 
@@ -525,7 +529,7 @@ The page **Worktrees** (<kbd>⌘3</kbd>) shows the state of each worktree:
 | **In this window** | The other pages show this worktree. |
 | **2 changed files** | The worktree has changes without a commit. |
 | **1 conflict** | An operation waits for your decision. |
-| **Rebase at step 2 of 5**, **Merge in progress** | An operation is not complete. |
+| **Rebase at step 2 of 5**, **Patch 1 of 3**, **Merge in progress** | An operation is not complete. |
 | `↑2`, `↓3` | The branch and its remote branch have different commits. |
 | **The remote branch is gone** | Somebody deleted the remote branch, for example after a merge. |
 | **All changes are in origin/main** | The default branch contains the work of the worktree. |

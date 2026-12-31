@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
-use super::*;
+use super::{
+    patches::{apply, with_patches},
+    *,
+};
 
 /// The hooks that Git calls while an operation runs. Git calls some of them for
 /// each change of a branch and for each new index.
@@ -264,6 +267,20 @@ fn check(operation: impl Fn(&TestRepository) -> Operation) {
     }
 }
 
+/// Returns a step of an interrupted operation. Resolves the conflict before the step that
+/// continues.
+fn resolved(repository: &Repository, step: fn(&Repository) -> Operation) -> Operation {
+    let step = step(repository);
+    if matches!(step, Operation::Continue { .. }) {
+        fs::write(repository.root().join("shared.txt"), "resolved\n").unwrap();
+        done(
+            repository,
+            &resolution(repository, &["shared.txt"], Side::Edited),
+        );
+    }
+    step
+}
+
 /// Ends a step at every point. The step follows the first conflict of an
 /// operation that applies three commits.
 fn check_step(first: impl Fn(&TestRepository) -> Operation, step: fn(&Repository) -> Operation) {
@@ -276,15 +293,7 @@ fn check_step(first: impl Fn(&TestRepository) -> Operation, step: fn(&Repository
         let first = first(&test);
         let prepare = |repository: &Repository| {
             interrupted(repository, &first);
-            let step = step(repository);
-            if matches!(step, Operation::Continue { .. }) {
-                fs::write(repository.root().join("shared.txt"), "resolved\n").unwrap();
-                done(
-                    repository,
-                    &resolution(repository, &["shared.txt"], Side::Edited),
-                );
-            }
-            step
+            resolved(repository, step)
         };
         Points::new(test).check(prepare, ending, true);
     }
@@ -320,6 +329,20 @@ fn the_steps_of_a_merge_can_end_at_any_point() {
             },
             step,
         );
+    }
+}
+
+#[test]
+fn the_steps_of_patches_can_end_at_any_point() {
+    for step in [proceed, skip, abort] {
+        for ending in [Ending::Stop, Ending::Failure] {
+            let (test, folder) = with_patches();
+            let prepare = |repository: &Repository| {
+                apply(repository, &folder);
+                resolved(repository, step)
+            };
+            Points::new(test).check(prepare, ending, true);
+        }
     }
 }
 

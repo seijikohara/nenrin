@@ -449,6 +449,7 @@ fn progress(operation: &InProgress) -> String {
         InProgress::Rebase { step, total, .. } => format!("Rebase at step {step} of {total}"),
         InProgress::CherryPick => "Cherry-pick in progress".to_owned(),
         InProgress::Revert => "Revert in progress".to_owned(),
+        InProgress::Patches { step, total } => format!("Patch {step} of {total}"),
         InProgress::Bisect => "Bisect in progress".to_owned(),
     }
 }

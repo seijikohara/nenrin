@@ -34,10 +34,18 @@ impl ChangesPage {
         let title = self.versions.as_ref().and_then(|versions| versions.title());
         let conflicts = snapshot.conflicts();
         let is_search = in_progress == InProgress::Bisect;
-        let can_skip = matches!(
-            in_progress,
-            InProgress::Rebase { .. } | InProgress::CherryPick
-        );
+        let is_patch = matches!(in_progress, InProgress::Patches { .. });
+        let can_skip = is_patch
+            || matches!(
+                in_progress,
+                InProgress::Rebase { .. } | InProgress::CherryPick
+            );
+        // Git can refuse a patch without a conflict. It then needs the changes of the user.
+        let has_staged = || {
+            let mut changes = snapshot.status.changes.iter();
+            changes.any(|change| change.staged.is_some())
+        };
+        let needs_changes = is_patch && conflicts == 0 && !has_staged();
         let is_running = self.model.read(cx).is_performing(|request| {
             matches!(
                 request,
@@ -46,7 +54,7 @@ impl ChangesPage {
                 )
             )
         });
-        let icon = if conflicts > 0 {
+        let icon = if conflicts > 0 || needs_changes {
             IconName::GitMergeConflict
         } else {
             IconName::GitMerge
@@ -56,6 +64,9 @@ impl ChangesPage {
                 "Resolve the conflicts in {} to continue.",
                 format::count(conflicts, "file")
             )
+        } else if needs_changes {
+            "Git cannot apply the patch. Change the files and stage them, or skip the patch."
+                .to_owned()
         } else if is_search {
             "Use git bisect in a terminal to continue.".to_owned()
         } else {
@@ -85,10 +96,15 @@ impl ChangesPage {
                         .outline()
                         .small()
                         .label("Skip")
-                        .tooltip("Leave out this commit")
+                        .tooltip(if is_patch {
+                            "Leave out this patch"
+                        } else {
+                            "Leave out this commit"
+                        })
                         .disabled(is_running)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.confirm_skip(Operation::Skip { step }, window, cx);
+                            let part = if is_patch { "patch" } else { "commit" };
+                            this.confirm_skip(part, Operation::Skip { step }, window, cx);
                         })),
                 )
             })
@@ -98,7 +114,7 @@ impl ChangesPage {
                         .primary()
                         .small()
                         .label("Continue")
-                        .disabled(is_running || conflicts > 0)
+                        .disabled(is_running || conflicts > 0 || needs_changes)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.perform(Operation::Continue { step }, cx);
                         })),
@@ -116,7 +132,7 @@ impl ChangesPage {
                     .child(caption(explanation, cx).truncate()),
             )
             .child(buttons);
-        let color = if conflicts > 0 {
+        let color = if conflicts > 0 || needs_changes {
             cx.theme().red
         } else {
             cx.theme().yellow
@@ -136,12 +152,21 @@ impl ChangesPage {
         );
     }
 
-    /// Asks before Git leaves out a commit, for the same reason.
-    fn confirm_skip(&self, skip: Operation, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks before Git leaves out a commit or a patch, for the same reason.
+    fn confirm_skip(
+        &self,
+        part: &str,
+        skip: Operation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let effect = format!(
+            "Git leaves out the changes of this {part}. The conflicts that you resolved for it \
+             are lost."
+        );
         self.confirm(
-            Style::new("Skip this commit?", "Skip"),
-            "Git leaves out the changes of this commit. The conflicts that you resolved for it \
-             are lost.",
+            Style::new(format!("Skip this {part}?"), "Skip"),
+            &effect,
             skip,
             window,
             cx,

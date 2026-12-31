@@ -216,6 +216,28 @@ impl Scene<'_> {
         self.show(Destination::Repository(folder))
     }
 
+    /// Opens a repository with patches from emails, the first of which has a conflict.
+    fn open_patched_repository(&mut self) -> Result<TestRepository> {
+        let test = TestRepository::new();
+        test.commit_file("src/tide.rs", "const STEP: f64 = 0.5;\n", "feat: start");
+        test.git(&["switch", "--quiet", "--create", "patches"]);
+        test.commit_file(
+            "src/tide.rs",
+            "const STEP: f64 = 0.1;\n",
+            "fix: calculate ten samples in each hour",
+        );
+        test.commit_file("src/moon.rs", "//! The moon.\n", "feat: add the moon");
+        test.git(&["switch", "--quiet", "main"]);
+        test.commit_file(
+            "src/tide.rs",
+            "const STEP: f64 = 0.25;\n",
+            "fix: calculate four samples in each hour",
+        );
+        test.start_patches("main..patches");
+        self.show(Destination::Repository(test.repository().root().to_owned()))?;
+        Ok(test)
+    }
+
     fn update(&mut self, act: impl FnOnce(&mut Window, &mut gpui_kit::App)) -> Result<()> {
         self.cx.update_window(self.window, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -283,6 +305,16 @@ const OTHER: &[(&str, Act)] = &[
         scene.show_copy(demo::REBASE_FOLDER)
     }),
     ("other-changes-lfs", |scene| scene.open_lfs_repository()),
+    ("other-changes-patch-conflict", |scene| {
+        scene.other = Some(scene.open_patched_repository()?);
+        Ok(())
+    }),
+    ("other-changes-patch-refused", |scene| {
+        let test = scene.open_patched_repository()?;
+        test.git(&["checkout", "HEAD", "--", "src/tide.rs"]);
+        scene.other = Some(test);
+        scene.press("cmd-r")
+    }),
     ("other-changes-clean", |scene| {
         scene.show_copy(demo::CLEAN_FOLDER)
     }),

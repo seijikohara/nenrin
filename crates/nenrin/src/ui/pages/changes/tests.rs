@@ -816,6 +816,53 @@ fn a_rebase_can_leave_out_a_commit(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn patches_have_their_own_steps(cx: &mut TestAppContext) {
+    let test = branches();
+    test.start_patches("main..feature");
+    let mut scene = Scene::open(&test, cx);
+    assert_eq!(scene.files(), ["Conflicts a.txt"]);
+    assert!(scene.is_disabled("continue"));
+    scene.click("use-theirs");
+    scene.click("perform");
+    scene.click("continue");
+    assert!(scene.files().is_empty());
+    assert_eq!(
+        subject(&test),
+        test.git(&["log", "-1", "--format=%s", "feature"])
+    );
+    assert_eq!(test.read("a.txt").unwrap(), "start\ntwo\nend\n");
+
+    test.git(&["reset", "--hard", "HEAD~1"]);
+    let before = test.tip("main");
+    test.start_patches("main..feature");
+    scene.refresh();
+    scene.click("skip");
+    scene.click("perform");
+    assert!(scene.files().is_empty());
+    assert!(!scene.has("skip"));
+    assert_eq!(test.tip("main"), before);
+}
+
+#[gpui_kit::test]
+fn a_refused_patch_needs_staged_changes(cx: &mut TestAppContext) {
+    let test = branches();
+    test.start_patches("main..feature");
+    // Without a merge, Git leaves the files as they were.
+    test.git(&["checkout", "HEAD", "--", "a.txt"]);
+    let mut scene = Scene::open(&test, cx);
+    assert!(scene.files().is_empty());
+    assert!(scene.is_disabled("continue"));
+    test.write("a.txt", "by hand\n");
+    scene.refresh();
+    assert!(scene.is_disabled("continue"));
+    scene.press("cmd-a space");
+    assert!(!scene.is_disabled("continue"));
+    scene.click("continue");
+    assert!(!scene.has("continue"));
+    assert_eq!(test.read("a.txt").unwrap(), "by hand\n");
+}
+
+#[gpui_kit::test]
 fn a_clean_branch_shows_the_next_step(cx: &mut TestAppContext) {
     let test = TestRepository::new();
     test.commit_file("a.txt", "one\n", "Add a file");

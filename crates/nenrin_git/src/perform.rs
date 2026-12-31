@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 use crate::{
     Control, Error, JournalEntry, Oid, Operation, Repository, ResetMode,
     change::{Change, Rename},
-    interruption::Interruption,
+    interruption::{Interruption, InterruptionKind},
     invocation::Invocation,
     journal::{Attempt, Journal, Pending, Record, now},
     recovery::{Running, StepStart},
@@ -122,7 +122,15 @@ impl Repository {
         let mut attempt = match plan.footprint.clone() {
             _ if is_step => {
                 let running = journal.running.take().map(|running| running.attempt);
-                running.or_else(|| Some(journal.pending.as_ref()?.attempt.clone()))
+                let known = running.or_else(|| Some(journal.pending.as_ref()?.attempt.clone()));
+                let kind = interruption.as_ref().map(|interruption| interruption.kind);
+                // Another program always starts the application of patches.
+                if known.is_none() && operation.is_step() && kind == Some(InterruptionKind::Patches)
+                {
+                    self.attempt_of_patches(journal.new_id())?
+                } else {
+                    known
+                }
             }
             Some(footprint) => {
                 let before = self.capture(&footprint.files, &plan.untracked, None)?;
@@ -391,7 +399,7 @@ impl Repository {
     }
 
     /// Returns the paths that have no file in a snapshot.
-    fn paths_without_file(
+    pub(crate) fn paths_without_file(
         &self,
         paths: &BTreeSet<PathBuf>,
         snapshot: &Snapshot,

@@ -31,6 +31,7 @@ const PROCESS_STATUS: &str = "/bin/ps";
 /// The first words of the entries that the steps of an interrupted operation add to the
 /// reflog.
 const STEP_ACTIONS: &[&str] = &[
+    "am",
     "cherry-pick",
     "checkout",
     "commit",
