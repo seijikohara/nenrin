@@ -176,12 +176,17 @@ When you open the repository again, a message with the button **Restore…** app
 
 - **Return:** To return to the state after the forced quit, press <kbd>⇧⌘Z</kbd>.
 - **Kept state:** If you keep the state, the operation stays in the list.
-- **Later work:** The restore refuses to remove later commits, branches, and stashes. The section [How an undo works](#how-an-undo-works) contains the messages.
+- **Later work:** The restore keeps later branches, tags, and stashes, and later changes in other files.
+- **Same branch or same file:** If the restore would remove a later commit or a later change of a file, nothing changes. A message [shows the reason](#how-an-undo-works).
 - **Git continues:** Git can still run after the forced quit. Nenrin starts no operation in the repository until Git ends.
 
 > [!CAUTION]
-> The restore also replaces later changes of the same files after a merge, a rebase, a cherry-pick, a revert, or discarded lines.
-> The operations write combined content, and Nenrin cannot tell your changes from the combined content.
+> The restore can replace later changes of a file in the following situations:
+>
+> - The file has a conflict.
+> - Git stopped in the middle of a rebase, a cherry-pick, a revert, or patches, and the operation changes the file.
+>
+> Git combines the content of the files, so Nenrin cannot recognize your changes. Press <kbd>⇧⌘Z</kbd> to get the changes back.
 
 ## See the Git commands
 
@@ -910,6 +915,7 @@ If the solution in the tables does not help, [report the problem](https://github
 | **Nenrin cannot write …** | Check the permissions of the file and the free space of the disk. |
 | **Git cannot …** | Read the reason below the message, and press <kbd>⌘R</kbd>. If the message stays, run `git status` in a terminal. |
 | **Git still runs the operation. Wait until the process … ends** | The app stopped during the operation, but Git continues. Wait, and press <kbd>⌘R</kbd>. If the process does not end, stop the process in the app **Activity Monitor**. |
+| **Nenrin cannot read the result of …, so no other operation can start** | The app stopped during an operation, and Nenrin cannot read a file or the repository. Solve the problem in the last sentence of the message, and repeat your command. |
 | **Nenrin stopped in the middle of …. Abort it to restore the state before it** | The app stopped during **Continue**, **Skip**, or **Abort**. Click **Abort** on the page **Changes**. |
 
 ## Keyboard shortcuts

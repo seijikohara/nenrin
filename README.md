@@ -166,7 +166,7 @@ The [user guide](docs/guide.md) explains all pages, the settings, and all keyboa
 - **Content without undo:** An undo does not restore the content of submodules, the reflog, or the extended attributes of files.
 - **Interrupted operations:** An undo cannot restore what you discard or reset during an interrupted merge or rebase. Nenrin asks first.
 - **Operations of other apps:** You cannot undo a merge or a rebase that another app started.
-- **Forced quit:** Nenrin can restore the state before an operation that the app did not finish. The restore can also replace changes that you make to the same files before Nenrin starts again.
+- **Forced quit:** Nenrin can restore the state before an operation that the app did not finish. If Git stopped in the middle of a merge or a rebase, the restore can also replace later changes of the same files.
 - **Ignored files:** Git can move an added file into a folder that the other branch renamed. If the folder contains an ignored file with the same name, Git replaces the ignored file, and an undo does not restore the ignored file.
 
 ### Files
