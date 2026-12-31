@@ -98,14 +98,9 @@ impl Repository {
         let waits = interruption
             .as_ref()
             .map(|interruption| waiting_for(interruption.kind));
-        let pending = match journal.pending {
-            Some(pending)
-                if unfinished.is_none() && self.waits_for(&pending, interruption.as_ref())? =>
-            {
-                Some(pending)
-            }
-            _ => None,
-        };
+        let pending = journal
+            .pending
+            .filter(|pending| unfinished.is_none() && pending.waits_at(interruption.as_ref()));
         let objects = journal
             .entries
             .iter()

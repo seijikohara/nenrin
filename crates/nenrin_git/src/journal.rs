@@ -15,7 +15,7 @@ use crate::{
     Error, Oid, Repository,
     change::Change,
     flush::flush,
-    interruption::{Interruption, InterruptionKind, read_if_exists},
+    interruption::{Interruption, InterruptionKind, Mark, read_if_exists},
     recovery::Running,
     snapshot::{Footprint, Snapshot},
 };
@@ -73,8 +73,20 @@ pub(crate) struct Attempt {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Pending {
     pub kind: InterruptionKind,
-    pub identity: String,
+    /// The first versions of the app did not write the mark.
+    #[serde(default)]
+    pub mark: Option<Mark>,
     pub attempt: Attempt,
+}
+
+impl Pending {
+    /// Returns whether Git still waits for the same operation. The user can end an operation
+    /// in a terminal, and start another one. An operation without a mark counts as another
+    /// one, because an undo could remove later work.
+    pub fn waits_at(&self, interruption: Option<&Interruption>) -> bool {
+        interruption
+            .is_some_and(|end| end.kind == self.kind && end.mark.is_some() && end.mark == self.mark)
+    }
 }
 
 impl Default for Journal {
@@ -115,26 +127,6 @@ pub(crate) fn now() -> i64 {
 }
 
 impl Repository {
-    /// Returns whether Git still waits for the same operation. The user can end an
-    /// operation in a terminal, and start another one.
-    pub(crate) fn waits_for(
-        &self,
-        pending: &Pending,
-        interruption: Option<&Interruption>,
-    ) -> Result<bool, Error> {
-        let Pending {
-            kind,
-            identity,
-            attempt,
-        } = pending;
-        match interruption {
-            Some(end) if (kind, identity) == (&end.kind, &end.identity) => {
-                self.has_start(end, &attempt.before)
-            }
-            _ => Ok(false),
-        }
-    }
-
     /// Returns the folder for the files of this crate.
     pub(crate) fn data_folder(&self) -> io::Result<PathBuf> {
         let folder = self.git_folder().join("nenrin");

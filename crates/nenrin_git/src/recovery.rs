@@ -119,7 +119,7 @@ impl Running {
     fn wait(&self, end: &Interruption) -> Pending {
         Pending {
             kind: end.kind,
-            identity: end.identity.clone(),
+            mark: end.mark,
             attempt: self.attempt.clone(),
         }
     }

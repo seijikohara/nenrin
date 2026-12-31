@@ -18,6 +18,7 @@ use crate::{
 
 mod crashes;
 mod endings;
+mod identity;
 mod large_files;
 mod later_work;
 mod patches;

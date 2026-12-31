@@ -117,11 +117,8 @@ impl Repository {
             journal.running = None;
             self.write_journal(&journal)?;
         }
-        if let Some(pending) = &journal.pending
-            && !self.waits_for(pending, interruption.as_ref())?
-        {
-            journal.pending = None;
-        }
+        let is_waiting = |pending: &mut Pending| pending.waits_at(interruption.as_ref());
+        journal.pending.take_if(|pending| !is_waiting(pending));
         let plan = self.plan(operation, interruption.as_ref())?;
         // The state between two steps of an interrupted operation is not complete.
         // The journal contains such an operation as a whole.
@@ -480,7 +477,7 @@ impl Repository {
             recorded.entry = Some(JournalEntry::waiting(&attempt, None));
             journal.pending = Some(Pending {
                 kind: end.kind,
-                identity: end.identity,
+                mark: end.mark,
                 attempt,
             });
         } else if !matches!(operation, Operation::Abort { .. }) || is_partial {
