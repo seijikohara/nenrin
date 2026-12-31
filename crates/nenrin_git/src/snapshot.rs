@@ -5,6 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs::{self, File},
     io,
     os::unix::ffi::OsStrExt as _,
@@ -518,7 +519,7 @@ impl Repository {
     /// Reads paths that end with NUL.
     pub(crate) fn paths<I>(&self, arguments: I) -> Result<BTreeSet<PathBuf>, Error>
     where
-        I: IntoIterator<Item: Into<std::ffi::OsString>>,
+        I: IntoIterator<Item: Into<OsString>>,
     {
         self.call(arguments)
             .output()
@@ -761,6 +762,28 @@ impl<'a> TemporaryIndex<'a> {
             .input(paths)
             .run(&Control::default())
             .map(drop)
+    }
+
+    /// Writes files from the index to another folder, as a checkout writes them. A file is
+    /// missing afterwards if its filter fails.
+    pub fn copy_files(&self, paths: &[PathBuf], folder: &Path) {
+        let mut prefix = OsString::from("--prefix=");
+        prefix.push(folder);
+        prefix.push("/");
+        let call = self
+            .call(["checkout-index", "--force", "-z", "--stdin"])
+            .args([prefix])
+            .input(nul_separated(paths));
+        if let Err(error) = call.output() {
+            if let [path] = paths {
+                log::warn!("Git cannot write {} again: {error}", path.display());
+                return;
+            }
+            // The first error ends the run. The other files need another one.
+            let (first, second) = paths.split_at(paths.len() / 2);
+            self.copy_files(first, folder);
+            self.copy_files(second, folder);
+        }
     }
 
     pub fn write_tree(&self) -> Result<Oid, Error> {

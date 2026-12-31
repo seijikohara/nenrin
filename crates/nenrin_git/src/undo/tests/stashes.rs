@@ -15,6 +15,8 @@ struct SharedList {
     queue: PathBuf,
     /// The file that replaces `kept.txt` before the next command.
     change: PathBuf,
+    /// The file that replaces `kept.txt` after the next command.
+    later_change: PathBuf,
     /// The folder with the program that runs instead of Git.
     _folder: tempfile::TempDir,
 }
@@ -25,20 +27,28 @@ impl SharedList {
         let queue = folder.path().join("queue");
         fs::write(&queue, "").unwrap();
         let change = folder.path().join("change");
+        let later_change = folder.path().join("later-change");
         let program = folder.path().join("git");
         let script = format!(
             "#!/bin/sh\n\
              case \" $* \" in *' stash push '* | *' stash apply '* | *' stash pop '* | \
-             *' stash drop '*)\n\
+             *' stash drop '* | *' merge '*)\n\
              if read -r id < '{queue}'; then\n\
              /usr/bin/sed -i '' 1d '{queue}'\n\
              '{git}' stash store --message 'On main: Other' \"$id\"\n\
              fi\n\
-             test ! -e '{change}' || /bin/mv '{change}' kept.txt;;\n\
+             test ! -e '{change}' || /bin/mv '{change}' kept.txt\n\
+             if test -e '{later_change}'; then\n\
+             '{git}' \"$@\"\n\
+             code=$?\n\
+             /bin/mv '{later_change}' kept.txt\n\
+             exit $code\n\
+             fi;;\n\
              esac\n\
              exec '{git}' \"$@\"\n",
             queue = queue.display(),
             change = change.display(),
+            later_change = later_change.display(),
             git = git().program().display(),
         );
         fs::write(&program, script).unwrap();
@@ -50,6 +60,7 @@ impl SharedList {
             test,
             queue,
             change,
+            later_change,
             _folder: folder,
         }
     }
@@ -336,4 +347,177 @@ fn an_undo_returns_the_other_files_that_an_applied_stash_changes() {
         }
         assert_eq!(test.read("build/a.o"), files);
     }
+}
+
+/// The earlier version of the saved file exists only in the stash.
+#[test]
+fn a_new_stash_stays_if_the_user_saves_a_file_during_the_operation() {
+    let cases = [
+        ("save", "later\n", 0o644),
+        ("save all", "later\n", 0o644),
+        ("save", "kept\n", 0o755),
+        ("merge", "later\n", 0o644),
+    ];
+    for (name, content, mode) in cases {
+        println!("{name}, {mode:o}");
+        let shared = SharedList::new();
+        let (test, repository) = (&shared.test, shared.test.repository());
+        test.git(&["switch", "--create", "feature"]);
+        test.commit_file("shared.txt", "feature\n", "Change on feature");
+        test.git(&["switch", "main"]);
+        test.git(&["config", "merge.autoStash", "true"]);
+        test.write("shared.txt", "mine\n");
+        if name != "merge" {
+            test.write("kept.txt", "mine\n");
+        }
+        fs::write(&shared.later_change, content).unwrap();
+        fs::set_permissions(&shared.later_change, fs::Permissions::from_mode(mode)).unwrap();
+        let operation = match name {
+            "merge" => merge(repository, "feature", MergeMode::Automatic),
+            _ => save_stash(name == "save all"),
+        };
+        perform(repository, &operation);
+        let after = state(repository);
+        let stashes = shared.list();
+        assert_eq!(stashes.len(), 1);
+        for _ in 0..2 {
+            undo(repository).unwrap();
+            assert_eq!(test.read("shared.txt").as_deref(), Some("mine\n"));
+            assert_eq!(test.read("kept.txt").as_deref(), Some(content));
+            assert_eq!(shared.list(), stashes);
+            redo(repository).unwrap();
+            pretty_assert(&state(repository), &after);
+        }
+    }
+}
+
+/// Lets Git compare the content of all new files. Otherwise, Git reports a file whose
+/// commit has another form only if it wrote the index in the same second.
+pub(super) fn keep_index_old(test: &TestRepository) {
+    let command = "touch -A -0100 .git/index";
+    add_hook(test, "post-index-change", command);
+}
+
+/// Commits only the given files.
+fn commit_paths(test: &TestRepository, paths: &[&str]) {
+    test.git(&[&["add"], paths].concat());
+    test.git(&["commit", "--message", "Change files"]);
+}
+
+/// Creates a repository in which `doc.txt` and `plain.txt` have another form than the one
+/// that Git would add. Git therefore reports both files as changed directly after a
+/// checkout. `main` and `feature` changed the same line of `shared.txt`.
+fn with_other_forms() -> TestRepository {
+    let test = TestRepository::new();
+    keep_index_old(&test);
+    test.write("shared.txt", "start\n");
+    test.write("plain.txt", "one\r\ntwo\r\n");
+    test.commit_file("doc.txt", "one\ntwo\n", "Start");
+    test.git(&["config", "filter.quote.clean", "sed 's/^/> /'"]);
+    test.git(&["config", "filter.quote.smudge", "sed 's/^> //'"]);
+    test.git(&["config", "filter.quote.required", "true"]);
+    test.write(".gitattributes", "doc.txt filter=quote\nplain.txt text\n");
+    commit_paths(&test, &[".gitattributes"]);
+    test.git(&["switch", "--create", "feature"]);
+    test.write("shared.txt", "feature\n");
+    commit_paths(&test, &["shared.txt"]);
+    test.git(&["switch", "main"]);
+    test.write("main.txt", "main\n");
+    commit_paths(&test, &["main.txt"]);
+    test.git(&["branch", "--set-upstream-to", "feature"]);
+    test.git(&["config", "merge.autoStash", "true"]);
+    test
+}
+
+#[test]
+fn an_undo_returns_the_changes_of_a_file_whose_commit_has_another_form() {
+    for name in [
+        "save",
+        "save all",
+        "reset",
+        "reset to parent",
+        "merge",
+        "pull",
+    ] {
+        println!("{name}");
+        let test = with_other_forms();
+        let repository = test.repository();
+        for path in ["doc.txt", "plain.txt", "shared.txt"] {
+            test.write(path, "mine\n");
+        }
+        test.write("untracked.txt", "untracked\n");
+        let before = state(repository);
+        let operation = match name {
+            "save" => save_stash(false),
+            "save all" => save_stash(true),
+            "reset" => reset(repository, "HEAD", ResetMode::Hard),
+            "reset to parent" => reset(repository, "HEAD~1", ResetMode::Hard),
+            "merge" => merge(repository, "feature", MergeMode::Automatic),
+            _ => pull(repository, PullMode::Rebase),
+        };
+        let result = repository.perform(&operation, &Control::default()).result;
+        // Git does not start a rebase with files that it reports as changed.
+        assert_eq!(result.is_err(), name == "pull", "{result:?}");
+        assert_eq!(test.read("doc.txt").as_deref(), Some("one\ntwo\n"));
+        assert_eq!(test.read("plain.txt").as_deref(), Some("one\r\ntwo\r\n"));
+        assert_eq!(
+            stash_ids(repository).len(),
+            usize::from(!name.starts_with("reset"))
+        );
+        // The redo writes the file with the line breaks of its attributes.
+        let after = state(repository).replace("\\r\\n", "\\n");
+        undo(repository).unwrap();
+        pretty_assert(&state(repository), &before);
+        redo(repository).unwrap();
+        pretty_assert(&state(repository), &after);
+        undo(repository).unwrap();
+        pretty_assert(&state(repository), &before);
+    }
+}
+
+/// Nothing shows whether Git or the user wrote a file if its filter fails.
+#[test]
+fn a_failed_filter_keeps_only_its_own_file_and_the_stash() {
+    let test = with_other_forms();
+    let repository = test.repository();
+    // Only the operation itself can write the file.
+    let command = "test ! -e .git/used && touch .git/used && sed 's/^> //'";
+    test.git(&["config", "filter.quote.smudge", command]);
+    test.write("doc.txt", "mine\n");
+    test.write("plain.txt", "mine\n");
+    done(repository, &save_stash(false));
+    let stashes = stash_ids(repository);
+    undo(repository).unwrap();
+    assert_eq!(test.read("plain.txt").as_deref(), Some("mine\n"));
+    assert_eq!(test.read("doc.txt").as_deref(), Some("one\ntwo\n"));
+    assert_eq!(stash_ids(repository), stashes);
+    assert_eq!(test.git(&["show", "stash@{0}:doc.txt"]), "> mine");
+}
+
+/// An operation that Git interrupts in the middle leaves files that differ from the index.
+/// A file with another form also differs, but Git wrote it completely.
+#[test]
+fn a_refused_merge_can_continue_with_a_file_whose_commit_has_another_form() {
+    let test = TestRepository::new();
+    keep_index_old(&test);
+    test.commit_file(".gitattributes", "new.txt text\n", "Start");
+    test.git(&["switch", "--create", "feature"]);
+    test.write("new.txt", "one\r\ntwo\r\n");
+    let id = test.git(&["hash-object", "-w", "--no-filters", "new.txt"]);
+    let entry = format!("100644,{id},new.txt");
+    test.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    test.git(&["commit", "--message", "Add a file"]);
+    fs::remove_file(test.repository().root().join("new.txt")).unwrap();
+    test.git(&["switch", "--force", "main"]);
+    test.commit_file("main.txt", "main\n", "Work on main");
+    add_hook(&test, "pre-merge-commit", "exit 1");
+    let repository = test.repository();
+    let before = state(repository);
+    let operation = merge(repository, "feature", MergeMode::Automatic);
+    interrupted(repository, &operation);
+    assert_eq!(test.git(&["status", "--short"]), "AM new.txt");
+    add_hook(&test, "pre-merge-commit", "exit 0");
+    done(repository, &proceed(repository));
+    undo(repository).unwrap();
+    pretty_assert(&state(repository), &before);
 }

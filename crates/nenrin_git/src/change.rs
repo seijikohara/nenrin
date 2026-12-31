@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Error, Oid, Repository,
-    disk::lowercase,
+    disk::{has_same_content, lowercase},
     snapshot::{
         FileChange, FileFootprint, Footprint, IndexState, Position, Setting, Snapshot,
         StashFootprint, StashRecord, TemporaryIndex, branch_ref,
@@ -184,6 +184,9 @@ impl Repository {
     /// Compares two snapshots, but only the parts in the footprint. `autostash` is the commit
     /// with the changes that the operation put aside. The files in the change do not contain
     /// the new ones that can be older than the operation. The index contains them.
+    ///
+    /// The change also leaves out the files that the user saved during the operation. Only the
+    /// new stash can contain their earlier versions, so the change then leaves out the stash.
     pub(crate) fn change(
         &self,
         before: Snapshot,
@@ -192,12 +195,13 @@ impl Repository {
         autostash: Option<Oid>,
         new_files: &NewFiles,
     ) -> Result<Change, Error> {
-        let files = match (&before.files, &after.files) {
-            (Some(tree), Some(_)) => Transition::between(
-                *tree,
-                self.files_without_other_changes(&before, &after, &footprint.files, new_files)?,
-            ),
-            _ => None,
+        let (files, has_saved_files) = match (&before.files, &after.files) {
+            (Some(tree), Some(_)) => {
+                let (files, has_saved_files) =
+                    self.files_without_other_changes(&before, &after, &footprint.files, new_files)?;
+                (Transition::between(*tree, files), has_saved_files)
+            }
+            _ => (None, false),
         };
         let mut names = footprint.refs.clone();
         if footprint.files.has_index() {
@@ -228,6 +232,9 @@ impl Repository {
             .collect();
         let stashes = match footprint.stashes {
             StashFootprint::None => before.stashes.clone(),
+            StashFootprint::OnlyAutostash | StashFootprint::New { .. } if has_saved_files => {
+                before.stashes.clone()
+            }
             StashFootprint::OnlyAutostash => {
                 stashes_after(&before.stashes, after.stashes, autostash)
             }
@@ -402,34 +409,66 @@ impl Repository {
     ///
     /// A checkout changes a file together with its entry in the index, or it
     /// returns the file to the version in the index. All other changes come from
-    /// the user. An undo must not remove them.
+    /// the user. An undo must not remove them. The result also shows whether the user saved a
+    /// file.
     fn files_without_other_changes(
         &self,
         before: &Snapshot,
         after: &Snapshot,
         footprint: &FileFootprint,
         new_files: &NewFiles,
-    ) -> Result<Oid, Error> {
+    ) -> Result<(Oid, bool), Error> {
         let (Some(files_before), Some(files_after)) = (before.files, after.files) else {
             unreachable!("both snapshots contain the files");
         };
         let (Some(index_before), Some(index_after)) = (&before.index, &after.index) else {
             // The operation changes only the files in its arguments.
-            return Ok(files_after);
+            return Ok((files_after, false));
         };
         let mut changes = self.changes_between(files_before, files_after)?;
-        let (in_index, unstaged) = match footprint {
-            FileFootprint::Checkout => (
-                self.index_changes(index_before, index_after)?,
-                self.changes_between(index_after.tree, files_after)?,
-            ),
-            _ => <_>::default(),
-        };
+        let mut saved = BTreeMap::new();
+        if *footprint == FileFootprint::Checkout {
+            let in_index = self.index_changes(index_before, index_after)?;
+            saved = self.changes_between(index_after.tree, files_after)?;
+            saved.retain(|path, _| changes.contains_key(path) && !in_index.contains_key(path));
+            self.leave_out_files_from_git(index_after.tree, &mut saved)?;
+        }
         changes.retain(|path, (before, _)| {
-            before.is_none() && new_files.can_be_older(path)
-                || !in_index.contains_key(path) && unstaged.contains_key(path)
+            before.is_none() && new_files.can_be_older(path) || saved.contains_key(path)
         });
-        self.replace_files(files_after, changes)
+        let files = self.replace_files(files_after, changes)?;
+        Ok((files, !saved.is_empty()))
+    }
+
+    /// Removes the files that have the content from a checkout of the tree `index`. `unstaged`
+    /// contains the differences between the tree and the files on the disk.
+    ///
+    /// Git reports a file as changed directly after a checkout if the commit contains another
+    /// form than the one that Git would add. An example is a large file without a pointer of
+    /// Git LFS. A file stays in the list if Git cannot write it again.
+    pub(crate) fn leave_out_files_from_git(
+        &self,
+        index: Oid,
+        unstaged: &mut BTreeMap<PathBuf, FileChange>,
+    ) -> Result<(), Error> {
+        let has_equal_mode = |(staged, file): &FileChange| match (staged, file) {
+            (Some(staged), Some(file)) => staged.mode == file.mode && !staged.is_submodule(),
+            _ => false,
+        };
+        let candidates = unstaged.iter().filter(|(_, change)| has_equal_mode(change));
+        let candidates: Vec<_> = candidates.map(|(path, _)| path.clone()).collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let folder = tempfile::tempdir()?;
+        TemporaryIndex::from_tree(self, index)?.copy_files(&candidates, folder.path());
+        for path in candidates {
+            let files = [self.root(), folder.path()].map(|folder| folder.join(&path));
+            if has_same_content(&files[0], &files[1]).unwrap_or(false) {
+                unstaged.remove(&path);
+            }
+        }
+        Ok(())
     }
 
     /// Returns the change of an operation that an earlier version of the app recorded. The
