@@ -187,6 +187,7 @@ impl CommitForm {
         Draft {
             message: message.unwrap_or_else(text).to_string(),
             amended: self.amended_message(cx),
+            ..Draft::default()
         }
     }
 

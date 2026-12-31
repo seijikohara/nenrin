@@ -154,8 +154,7 @@ These times come from the same repository. The test program contains no window:
 - **Merges with conflicts:** An undo cannot restore what you discard or reset during an interrupted merge or rebase. Nenrin asks first. Merges and rebases from other apps have no undo.
 - **Forced quit:** Nenrin can restore the state before an operation that the app did not finish. The restore can also replace changes that you make to the same files before Nenrin starts again.
 - **Ignored files:** Git can move a new file into a folder that the other branch renamed. If an ignored file is already there, Git replaces it. An undo does not restore this ignored file.
-- **Conflicts:** Nenrin shows the versions of each conflict, and you select from them. To write another text, open the file in an editor.
-- **Large files:** Lines have no syntax colors in files over 1 MiB. Nenrin does not show changes over 20,000 lines or 8 MiB.
+- **Large files:** Lines have no syntax colors in files over 1 MiB. Nenrin does not show changes over 20,000 lines or 8 MiB. You can edit the result of a conflict in files up to 1 MiB.
 - **Trust:** Open only repositories that you trust. Git runs the programs that the settings of a repository name, such as filters and hooks.
 - **Submodules:** Nenrin does not update submodules by itself. Use the command **Update submodules**. With the setting `submodule.recurse=true`, a push also sends the commits of the submodules.
 - **Git LFS:** Nenrin shows the size of a file in Git LFS instead of its lines, and stages only the whole file. After `git lfs prune`, an undo cannot restore the discarded content of the file.

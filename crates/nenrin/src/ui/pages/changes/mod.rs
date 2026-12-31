@@ -6,20 +6,21 @@ mod conflict;
 mod detail;
 mod list;
 mod message;
+mod result;
 mod rows;
 #[cfg(test)]
 mod tests;
 mod versions;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollStrategy,
     Styled as _, Subscription, UniformListScrollHandle, Window,
     component::{
@@ -32,14 +33,14 @@ use gpui_kit::{
 use nenrin_git::{DiffOptions, DiffTarget, Error, FileDiff, Operation, PatchTarget};
 
 use self::{
-    conflict::ConflictView,
+    conflict::{ConflictEvent, ConflictView},
     message::CommitForm,
     rows::{FileRow, Key, Mark, Row, Section, rows, successor},
     versions::Versions,
 };
 use crate::{
     assets::IconName,
-    drafts::Draft,
+    drafts::{Draft, EditedResult},
     model::{RepositoryModel, Request, Snapshot},
     settings::Settings,
     ui::{
@@ -77,7 +78,9 @@ pub struct ChangesPage {
     conflict: Option<Entity<ConflictView>>,
     /// The views of all conflicts that the page showed. They contain the choices of the
     /// user until Git reports no conflict in the file any more.
-    conflicts: HashMap<PathBuf, Entity<ConflictView>>,
+    conflicts: HashMap<PathBuf, (Entity<ConflictView>, Subscription)>,
+    /// The edited texts from an earlier page. Each one waits for the view of its file.
+    results: BTreeMap<PathBuf, EditedResult>,
     /// The names of both sides of a conflict. The page reads them only while an
     /// operation waits for the user.
     versions: Option<Versions>,
@@ -89,6 +92,12 @@ pub struct ChangesPage {
     ignores_spaces: bool,
     _subscriptions: [Subscription; 5],
 }
+
+/// The user changed a text that belongs to the draft. The form for the commit informs
+/// its own observers.
+pub struct DraftChanged;
+
+impl EventEmitter<DraftChanged> for ChangesPage {}
 
 impl Focusable for ChangesPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -141,6 +150,7 @@ impl ChangesPage {
             shown: None,
             conflict: None,
             conflicts: HashMap::new(),
+            results: BTreeMap::new(),
             versions: None,
             request: 0,
             revision: 0,
@@ -162,13 +172,29 @@ impl ChangesPage {
         &self.form
     }
 
-    /// Returns the messages that no commit contains yet.
+    /// Returns the texts that no commit and no file contains yet.
     pub fn draft(&self, cx: &App) -> Draft {
-        self.form.read(cx).draft(cx)
+        let mut draft = self.form.read(cx).draft(cx);
+        draft.results.clone_from(&self.results);
+        for (path, (view, _)) in &self.conflicts {
+            if let Some(result) = view.read(cx).result(cx) {
+                draft.results.insert(path.clone(), result);
+            }
+        }
+        draft
     }
 
-    /// Shows the messages that the user wrote before.
-    pub fn restore_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the texts that the user wrote before.
+    pub fn restore_draft(&mut self, mut draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        for (path, result) in std::mem::take(&mut draft.results) {
+            match self.conflicts.get(&path) {
+                Some((view, _)) => view.update(cx, |view, cx| view.restore(result, cx)),
+                None => {
+                    self.results.insert(path, result);
+                }
+            }
+        }
+        self.forget_resolved(cx);
         self.form
             .update(cx, |form, cx| form.restore(draft, window, cx));
     }
@@ -201,16 +227,22 @@ impl ChangesPage {
         self.show_selection(cx);
     }
 
-    /// Drops the choices in files without a conflict. Another operation can cause a
-    /// conflict in the same file later.
-    fn forget_resolved(&mut self, cx: &App) {
+    /// Drops the choices and the texts for files without a conflict. Another operation
+    /// can cause a conflict in the same file later.
+    fn forget_resolved(&mut self, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot(cx) else {
             return;
         };
-        self.conflicts.retain(|path, _| {
+        let has_conflict = |path: &Path| {
             let mut changes = snapshot.status.changes.iter();
-            changes.any(|change| change.conflict.is_some() && change.path == *path)
-        });
+            changes.any(|change| change.conflict.is_some() && change.path == path)
+        };
+        let count = self.conflicts.len() + self.results.len();
+        self.conflicts.retain(|path, _| has_conflict(path));
+        self.results.retain(|path, _| has_conflict(path));
+        if self.conflicts.len() + self.results.len() < count {
+            cx.emit(DraftChanged);
+        }
     }
 
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
@@ -348,14 +380,20 @@ impl ChangesPage {
             return;
         };
         let view = match self.conflicts.get(&change.path) {
-            Some(view) => {
+            Some((view, _)) => {
                 view.update(cx, |view, cx| view.update(&change, versions, cx));
                 view.clone()
             }
             None => {
-                let model = self.model.clone();
-                let view = cx.new(|cx| ConflictView::new(model, &change, versions, cx));
-                self.conflicts.insert(change.path, view.clone());
+                let (model, list) = (self.model.clone(), self.focus.clone());
+                let view = cx.new(|cx| ConflictView::new(model, &change, versions, list, cx));
+                if let Some(result) = self.results.remove(&change.path) {
+                    view.update(cx, |view, cx| view.restore(result, cx));
+                }
+                let events = cx.subscribe(&view, |_, _, _: &ConflictEvent, cx| {
+                    cx.emit(DraftChanged);
+                });
+                self.conflicts.insert(change.path, (view.clone(), events));
                 view
             }
         };

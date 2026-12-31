@@ -33,8 +33,8 @@ If an operation fails in the meantime, the window stays open and shows the reaso
 
 If you quit again, the app does not wait. At the next start, you can [restore the state before the operation](#restore-the-state-after-a-forced-quit).
 
-If Nenrin cannot save the message of the next commit, it does not quit, and shows the reason.
-Copy the message, or quit again to discard it.
+If Nenrin cannot save the message of the next commit or the edited result of a conflict, it does not quit, and shows the reason.
+Copy the text, or quit again to discard it.
 
 ## Open a repository
 
@@ -506,7 +506,19 @@ Nenrin then shows the page **Changes**. A bar at the top describes the operation
 Your selections stay while the page shows another file.
 Select the versions again after another app changed the file, or after the window showed another repository or worktree.
 
-To write another text, click **Open in editor**. Remove the conflict markers, save the file, and click **Mark as resolved**.
+To write another text:
+
+1. Click **Edit result**. The editor contains your selected versions. The other conflicts keep their conflict markers.
+2. Change the text, and remove the conflict markers. The line below the editor names the lines with markers.
+3. Press <kbd>⌘S</kbd>, or click **Save**. If the text still has conflict markers, Nenrin asks first.
+4. Click **Mark as resolved**.
+
+- **File format:** Nenrin keeps the line endings, the byte order mark, and the end of the file.
+- **Unsaved text:** Your text stays while the window shows another file, page, or repository, and after you quit. Nenrin discards the text when the conflict ends, for example after **Abort**.
+- **Changes of other apps:** If another app changed the file in the meantime, Nenrin asks before it replaces the file.
+- **Other files:** **Edit result** is not available for files that are not UTF-8 text, for links, for submodules, and for files over 1 MiB.
+
+You can also click **Open in editor** to use another app. Save the file in the other app, and click **Mark as resolved**.
 For a file in Git LFS, Nenrin shows the sizes of both versions. Select one of them for the whole file.
 
 The bar at the top has these buttons:
@@ -650,7 +662,7 @@ The window uses the light or the dark appearance of macOS.
 | Content | Location |
 | --- | --- |
 | The settings, the list of your last 100 repositories, and the position of the window | `~/Library/Preferences/io.github.seijikohara.nenrin.plist` |
-| The messages that you wrote, but that no commit contains yet | `~/Library/Application Support/Nenrin/drafts.json` |
+| The messages that no commit contains yet, and the results of conflicts that you did not save yet | `~/Library/Application Support/Nenrin/drafts.json` |
 | The undo records of a repository | `.git/nenrin/journal.json` in the repository |
 | The undo records of another worktree | `.git/worktrees/<name>/nenrin/journal.json` in the repository |
 | The number of the Git process that runs an operation | The file `git-process` beside `journal.json` |
@@ -658,7 +670,7 @@ The window uses the light or the dark appearance of macOS.
 
 If Nenrin cannot read its settings, it starts with the default ones.
 The previous text stays in the same file under the key `settings.damaged`.
-If Nenrin cannot read the file `drafts.json`, it renames the file to `drafts.damaged.json` and starts without messages.
+If Nenrin cannot read the file `drafts.json`, it renames the file to `drafts.damaged.json` and starts without your texts.
 Later unreadable files get a number, such as `drafts.damaged-2.json`.
 
 Each worktree has its own list of operations. A list contains at most 100 operations, and you can undo each one for 14 days.
@@ -701,11 +713,12 @@ If an operation fails, a message appears at the bottom right. Click **Show detai
 | **… is a submodule. Discard the changes in the submodule itself** | Open the folder of the submodule as a repository. |
 | **… is a repository of its own, so the undo could not restore it** | Delete the folder in the Finder if you do not need it. |
 | **… is in the place of …. Move or delete it first** | Move the named file, and discard the change again. |
+| **Replace the changed file?** | Another app changed or deleted the file while you edited the result of its conflict. To keep the file on the disk, click **Cancel**, and then **Discard edits**. |
 | **The file changed on the disk** | Another app changed the file. Select the versions again. |
 | **… Nothing changed. Check …, and try again** | Another app or a second window changed the repository. The window shows the new state. Repeat the operation if you still need it. |
 | **… The fetch is complete, but Nenrin added no commits to a branch …** | The branch or its upstream changed while the server sent the commits. Check the branch, and pull again. |
 | **Nenrin cannot write …** | Check the permissions of the file and the free space of the disk. |
-| **Nenrin cannot save your message**, **Nenrin cannot save the message of the commit** | Check the permissions of the folder `~/Library/Application Support/Nenrin` and the free space of the disk. Nenrin tries again after each change of the message. |
+| **Nenrin cannot save your text** | Check the permissions of the folder `~/Library/Application Support/Nenrin` and the free space of the disk. Nenrin tries again after each change of the text. |
 | **This repository has no website** | The remote has no address of GitHub, GitLab, or Bitbucket. |
 | **Nenrin found no terminal**, **Nenrin found no editor** | Select another app in the [settings](#change-the-settings). |
 | **Nenrin cannot create a repository in …** | Read the reason below the message, and select another folder. |
@@ -731,6 +744,7 @@ If the solution does not help, [report the problem](https://github.com/seijikoha
 | Commit | <kbd>⌘↩</kbd> |
 | Stage or unstage all files | <kbd>⇧⌘A</kbd>, <kbd>⇧⌘U</kbd> |
 | Stash the changes | <kbd>⇧⌘S</kbd> |
+| Save the result of a conflict | <kbd>⌘S</kbd> |
 | Fetch, pull, or push | <kbd>⇧⌘F</kbd>, <kbd>⇧⌘L</kbd>, <kbd>⇧⌘P</kbd> |
 | Switch to another branch | <kbd>⌘B</kbd> |
 | Create or merge a branch | <kbd>⇧⌘N</kbd>, <kbd>⇧⌘M</kbd> |

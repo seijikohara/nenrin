@@ -22,7 +22,7 @@ use nenrin_git::{Error, Git, JournalEntry, Operation, Repository};
 
 use super::{
     dialogs, notices,
-    pages::{ChangesPage, HistoryPage, StashesPage, UndoPage, WorktreesPage},
+    pages::{ChangesPage, DraftChanged, HistoryPage, StashesPage, UndoPage, WorktreesPage},
     sidebar::Sidebar,
 };
 use crate::{
@@ -46,7 +46,7 @@ const DROP_GROUP: &str = "window";
 const SIDEBAR_WIDTH: f32 = 248.;
 const SIDEBAR_WIDTHS: (f32, f32) = (180., 420.);
 
-/// The time between a change of a message and its saving.
+/// The time between a change of a text and its saving.
 const DRAFT_PAUSE: Duration = Duration::from_secs(1);
 const CLOSING: &str = "Nenrin closes after the running operation…";
 
@@ -96,7 +96,7 @@ struct Open {
     undo: Entity<UndoPage>,
     /// The operation that ended together with the app, if the user knows about it.
     known_recovery: Option<u64>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 struct Background {
@@ -293,6 +293,9 @@ impl Shell {
             cx.observe_in(&form, window, |this, _, window, cx| {
                 this.save_draft_later(window, cx);
             }),
+            cx.subscribe_in(&changes, window, |this, _, _: &DraftChanged, window, cx| {
+                this.save_draft_later(window, cx);
+            }),
         ];
         let previous = self.open.replace(Open {
             sidebar: cx.new(|cx| Sidebar::new(model.clone(), cx)),
@@ -384,7 +387,7 @@ impl Shell {
         self.set_draft(root, draft, window, cx);
     }
 
-    /// Saves the message in the window soon. The user can lose only the latest words
+    /// Saves the texts in the window soon. The user can lose only the latest words
     /// if the app stops without a warning.
     fn save_draft_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving.is_some() {
@@ -397,7 +400,7 @@ impl Shell {
         }));
     }
 
-    /// Saves the message in the window.
+    /// Saves the texts in the window.
     fn save_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.saving = None;
         if let Some((root, draft)) = self.draft(cx) {
@@ -405,7 +408,7 @@ impl Shell {
         }
     }
 
-    /// Returns the folder of the worktree and the message in the window.
+    /// Returns the folder of the worktree and the texts in the window.
     fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
         let open = self.open.as_ref()?;
         let root = open.model.read(cx).repository().root().to_owned();
@@ -425,15 +428,15 @@ impl Shell {
             // The window has shown the reason already.
             Err(error) if is_known => log::warn!("the message is still not saved: {error}"),
             Err(error) => {
-                let title = "Nenrin cannot save the message of the commit";
+                let title = "Nenrin cannot save your text";
                 notices::show_error(title, &Error::Io(error), window, cx);
             }
         }
     }
 
-    /// Saves the message before the end of the app. If this is not possible, the
-    /// function tells the user, and returns `false`. It returns `true` for a message
-    /// that the user knows about.
+    /// Saves the texts before the end of the app. If this is not possible, the function
+    /// tells the user, and returns `false`. It returns `true` for texts that the user
+    /// knows about.
     fn can_forget_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.saving = None;
         let Some((root, draft)) = self.draft(cx) else {
@@ -579,7 +582,7 @@ impl Shell {
     /// A second request does not wait. The operations then continue without the
     /// app, and their undo information is lost.
     ///
-    /// The first request also fails if the app cannot save the message of the user.
+    /// The first request also fails if the app cannot save the texts of the user.
     pub fn can_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let can_forget_draft = self.can_forget_draft(window, cx);
         if self.is_closing {
@@ -1118,7 +1121,7 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt as _};
 
     use gpui_kit::TestAppContext;
-    use nenrin_git::{Control, testing::TestRepository};
+    use nenrin_git::{Control, MergeMode, testing::TestRepository};
 
     use super::*;
     use crate::ui::dialogs::testing::TestWindow;
@@ -1277,6 +1280,79 @@ mod tests {
         assert_eq!(notices(&mut window), 1);
         assert_eq!(draft(&window), "Add a file");
         assert!(close(&mut window));
+    }
+
+    /// Returns a repository that waits for the user, because `a.txt` has a conflict.
+    fn conflict() -> TestRepository {
+        let test = TestRepository::new();
+        test.commit_file("a.txt", "one\n", "Start");
+        test.git(&["switch", "--create", "feature"]);
+        test.commit_file("a.txt", "two\n", "Write two");
+        test.git(&["switch", "main"]);
+        test.commit_file("a.txt", "three\n", "Write three");
+        let merge = Operation::Merge {
+            source: "feature".to_owned(),
+            mode: MergeMode::Automatic,
+            head: test.repository().head().unwrap(),
+        };
+        let execution = test.repository().perform(&merge, &Control::default());
+        execution.result.unwrap();
+        test
+    }
+
+    #[gpui_kit::test]
+    fn the_edited_result_of_a_conflict_survives(cx: &mut TestAppContext) {
+        let (test, other) = (conflict(), repository());
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("drafts.json");
+        let result = |window: &mut TestWindow| {
+            window.settle();
+            window.shell.read_with(&window.cx, |shell, cx| {
+                let draft = shell.draft(cx).unwrap().1;
+                draft
+                    .results
+                    .get(Path::new("a.txt"))
+                    .map(|it| it.text.clone())
+            })
+        };
+        let mut window = window_with_drafts(&file, &test, cx);
+        window.click("Edit result");
+        assert_eq!(result(&mut window), None, "the text has no change");
+        window.write_to("Result", "two and three\n");
+        // The app saves the text without a request to quit.
+        window.cx.executor().advance_clock(DRAFT_PAUSE);
+        window.settle();
+        let content = fs::read_to_string(&file).unwrap();
+        assert!(content.contains("two and three"), "{content}");
+        show(&mut window, &other);
+        show(&mut window, &test);
+        assert_eq!(result(&mut window).as_deref(), Some("two and three\n"));
+        assert!(close(&mut window));
+
+        let mut window = window_with_drafts(&file, &test, cx);
+        assert_eq!(result(&mut window).as_deref(), Some("two and three\n"));
+        window.click("Save");
+        assert_eq!(test.read("a.txt").unwrap(), "two and three\n");
+        assert_eq!(result(&mut window), None);
+        assert!(close(&mut window));
+        let drafts = Drafts::open(file);
+        assert!(drafts.is_empty(), "the file on the disk has the text");
+    }
+
+    #[gpui_kit::test]
+    fn the_app_does_not_quit_before_the_user_knows_about_an_unsaved_result(
+        cx: &mut TestAppContext,
+    ) {
+        let test = conflict();
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("Nenrin"), "").unwrap();
+        let file = folder.path().join("Nenrin/drafts.json");
+        let mut window = window_with_drafts(&file, &test, cx);
+        window.click("Edit result");
+        assert!(close(&mut window), "there is no text");
+        window.write_to("Result", "two and three\n");
+        assert!(!close(&mut window));
+        assert!(close(&mut window), "the user knows the consequence");
     }
 
     #[gpui_kit::test]

@@ -215,6 +215,43 @@ impl Scene<'_> {
         self.show(Destination::Repository(folder))
     }
 
+    /// Opens a repository with a conflict.
+    fn open_conflict(&mut self) -> Result<()> {
+        let test = TestRepository::new();
+        let content = |step: &str| {
+            format!(
+                "//! The tide of a harbor.\n\n{}/// Returns the times of the samples.\n\
+                 pub fn samples(hours: u32) -> impl Iterator<Item = f64> {{\n    \
+                 let step = {step};\n    (0..).map(move |index| f64::from(index) * step)\n        \
+                 .take_while(move |&time| time < f64::from(hours))\n}}\n",
+                "/// The names of the harbors.\npub mod names {}\n\n".repeat(10),
+            )
+        };
+        test.commit_file("src/tide.rs", &content("0.5"), "feat: start");
+        test.git(&["switch", "--quiet", "--create", "feat/ten-samples"]);
+        test.commit_file("src/tide.rs", &content("0.1"), "fix: add samples");
+        test.git(&["switch", "--quiet", "main"]);
+        test.commit_file("src/tide.rs", &content("0.25"), "fix: add some samples");
+        let merge = Operation::Merge {
+            source: "feat/ten-samples".to_owned(),
+            mode: MergeMode::Automatic,
+            head: test.repository().head()?,
+        };
+        test.repository()
+            .perform(&merge, &Control::default())
+            .result?;
+        self.show(Destination::Repository(test.repository().root().to_owned()))?;
+        self.other = Some(test);
+        Ok(())
+    }
+
+    /// Opens a repository with a conflict, and changes the text of its result.
+    fn edit_conflict(&mut self) -> Result<()> {
+        self.open_conflict()?;
+        self.update(|window, cx| window.click("edit-result", cx))?;
+        self.write("    // Four samples in each hour are sufficient.\n")
+    }
+
     /// Opens a repository with patches from emails, the first of which has a conflict.
     fn open_patched_repository(&mut self) -> Result<TestRepository> {
         let test = TestRepository::new();
@@ -307,6 +344,14 @@ const OTHER: &[(&str, Act)] = &[
     ("other-changes-patch-conflict", |scene| {
         scene.other = Some(scene.open_patched_repository()?);
         Ok(())
+    }),
+    ("other-changes-conflict-small", |scene| {
+        scene.open_conflict()
+    }),
+    ("other-changes-conflict-edit", |scene| scene.edit_conflict()),
+    ("other-changes-conflict-save-small", |scene| {
+        scene.edit_conflict()?;
+        scene.press("cmd-s")
     }),
     ("other-changes-patch-refused", |scene| {
         let test = scene.open_patched_repository()?;

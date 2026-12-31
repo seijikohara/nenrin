@@ -2,26 +2,33 @@
 
 use std::{
     fs, io,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
-        diff::{Diff, DiffEvent, DiffFile, DiffState},
+        diff::{Diff, DiffConflictResolution, DiffEvent, DiffFile, DiffState},
         h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
+    px,
 };
 use nenrin_git::{Change, Conflict, Error, LfsFile, Operation, Repository, Side, StepId, Version};
 
-use super::{open_in_editor, versions::Versions};
+use super::{
+    open_in_editor,
+    result::{self, EDITABLE_SIZE, ResultEditor, ResultEvent},
+    versions::Versions,
+};
 use crate::{
     assets::IconName,
+    drafts::EditedResult,
     format,
     model::RepositoryModel,
     settings::Settings,
@@ -36,6 +43,9 @@ use crate::{
 /// Git writes these characters around the versions, followed by a name.
 const OUR_MARKER: &str = "<<<<<<<";
 const THEIR_MARKER: &str = ">>>>>>>";
+/// The width in pixels that the longest usual state needs, such as "Conflict markers in
+/// lines 36, 38, and 40".
+const STATE_WIDTH: f32 = 250.;
 /// The name of the file for the library. The view shows only one file.
 const EXTENSION_ONLY: &str = "file";
 
@@ -77,8 +87,20 @@ pub struct ConflictView {
     revision: u64,
     content: Content,
     state: Entity<DiffState>,
+    /// The editor for the result, which replaces the other parts of the view.
+    editor: Option<(Entity<ResultEditor>, Subscription)>,
+    /// A text from an earlier view. The next drawing opens the editor with it, because
+    /// an editor needs the window.
+    restored: Option<EditedResult>,
+    /// The list of the files. It gets the focus after the end of the editor.
+    list: FocusHandle,
     _choice: Subscription,
 }
+
+/// The user changed, saved, or discarded the text in the editor.
+pub struct ConflictEvent;
+
+impl EventEmitter<ConflictEvent> for ConflictView {}
 
 enum Content {
     Reading,
@@ -90,8 +112,17 @@ enum Content {
     },
     /// The user can only select one of both versions.
     Whole(SharedString),
-    /// The file has no conflict any more, but Git waits for the decision.
-    Edited(SharedString),
+    /// The conflict markers are not complete, so the view cannot show the places.
+    Damaged {
+        reason: SharedString,
+        original: String,
+    },
+    /// The file has no conflict any more, but Git waits for the decision. A submodule has
+    /// no text.
+    Edited {
+        reason: SharedString,
+        original: Option<String>,
+    },
 }
 
 /// The conflicts of a file as the disk contains them.
@@ -101,12 +132,19 @@ enum Reading {
         original: String,
     },
     Whole(String),
-    Edited(String),
+    Damaged {
+        reason: String,
+        original: String,
+    },
+    Edited {
+        reason: String,
+        original: Option<String>,
+    },
 }
 
 /// What the app did with the resolved file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Written {
+pub(super) enum Written {
     Done,
     /// Another app changed the file after this app read it.
     Outdated,
@@ -114,7 +152,10 @@ enum Written {
 
 impl Focusable for ConflictView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.state.focus_handle(cx)
+        match &self.editor {
+            Some((editor, _)) => editor.focus_handle(cx),
+            None => self.state.focus_handle(cx),
+        }
     }
 }
 
@@ -123,6 +164,7 @@ impl ConflictView {
         model: Entity<RepositoryModel>,
         change: &Change,
         versions: Versions,
+        list: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Self {
         let state = cx.new(|cx| DiffState::new([], cx));
@@ -138,6 +180,9 @@ impl ConflictView {
             revision: 0,
             content: Content::Reading,
             state,
+            editor: None,
+            restored: None,
+            list,
             _choice: choice,
         };
         view.read(change, cx);
@@ -153,6 +198,62 @@ impl ConflictView {
             self.content = Content::Reading;
         }
         self.read(change, cx);
+    }
+
+    /// Shows a text that the user wrote before.
+    pub fn restore(&mut self, result: EditedResult, cx: &mut Context<Self>) {
+        self.restored = Some(result);
+        cx.notify();
+    }
+
+    /// Returns the text in the editor if the user changed it.
+    pub fn result(&self, cx: &App) -> Option<EditedResult> {
+        let editor = self.editor.as_ref();
+        self.restored
+            .clone()
+            .or_else(|| editor.and_then(|(editor, _)| editor.read(cx).result(cx)))
+    }
+
+    #[cfg(test)]
+    pub fn editor(&self) -> Option<&Entity<ResultEditor>> {
+        self.editor.as_ref().map(|(editor, _)| editor)
+    }
+
+    /// Opens the editor with the choices of the user.
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(original) = self.content.text().map(str::to_owned) else {
+            return;
+        };
+        let state = self.state.read(cx);
+        let text = match (&self.content, state.files().first()) {
+            (Content::Places { name, .. }, Some(file)) => with_choices(&original, file, |index| {
+                state.conflict_resolution(name, index)
+            }),
+            _ => original.clone(),
+        };
+        let text = result::for_editor(&text);
+        self.open_editor(EditedResult { original, text }, true, window, cx);
+        self.focus_handle(cx).focus(window, cx);
+    }
+
+    fn open_editor(
+        &mut self,
+        result: EditedResult,
+        is_new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (model, path, list) = (self.model.clone(), self.path.clone(), self.list.clone());
+        let editor = cx.new(|cx| ResultEditor::new(model, path, result, is_new, list, window, cx));
+        let events = cx.subscribe(&editor, |this, _, event, cx| {
+            if matches!(event, ResultEvent::Closed) {
+                this.editor = None;
+                cx.notify();
+            }
+            cx.emit(ConflictEvent);
+        });
+        self.editor = Some((editor, events));
+        cx.notify();
     }
 
     fn read(&mut self, change: &Change, cx: &mut Context<Self>) {
@@ -188,7 +289,14 @@ impl ConflictView {
                 Content::Places { name, original }
             }
             Ok(Reading::Whole(reason)) => Content::Whole(reason.into()),
-            Ok(Reading::Edited(reason)) => Content::Edited(reason.into()),
+            Ok(Reading::Damaged { reason, original }) => Content::Damaged {
+                reason: reason.into(),
+                original,
+            },
+            Ok(Reading::Edited { reason, original }) => Content::Edited {
+                reason: reason.into(),
+                original,
+            },
             Err(error) => Content::Failed(error.to_string().into()),
         };
         cx.notify();
@@ -240,7 +348,7 @@ impl ConflictView {
         };
         let file = self.model.read(cx).repository().root().join(&self.path);
         let original = original.clone();
-        let writing = cx.background_spawn(async move { write(&file, &original, &text) });
+        let writing = cx.background_spawn(async move { write(&file, Some(&original), &text) });
         cx.spawn_in(window, async move |this, cx| {
             let result = writing.await;
             // The view can be gone.
@@ -305,8 +413,10 @@ impl ConflictView {
         match &self.content {
             Content::Reading => reading("Reading the file…", cx).into_any_element(),
             Content::Failed(error) => notice("Nenrin cannot read the file", error),
-            Content::Whole(reason) => notice("Select one of both versions", reason),
-            Content::Edited(reason) => notice("The file has no open place", reason),
+            Content::Whole(reason) | Content::Damaged { reason, .. } => {
+                notice("Select one of both versions", reason)
+            }
+            Content::Edited { reason, .. } => notice("The file has no open place", reason),
             Content::Places { .. } => Diff::new(&self.state)
                 .size_full()
                 .header_visible(false)
@@ -324,21 +434,16 @@ impl ConflictView {
         };
         let can_finish = match &self.content {
             Content::Places { .. } => count == 0,
-            Content::Edited(_) => true,
-            Content::Reading | Content::Failed(_) | Content::Whole(_) => false,
+            Content::Edited { .. } => true,
+            Content::Reading | Content::Failed(_) | Content::Whole(_) | Content::Damaged { .. } => {
+                false
+            }
         };
-        let has_button = !matches!(self.content, Content::Whole(_));
-        let theme = cx.theme();
-        h_flex()
+        let has_button = !matches!(self.content, Content::Whole(_) | Content::Damaged { .. });
+        let size = self.content.text().map(str::len);
+        let buttons = h_flex()
             .flex_none()
-            .h_11()
             .gap_2()
-            .px_4()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .text_size(BODY)
-            .child(div().flex_1().min_w_0().truncate().child(state))
             .child(
                 Button::new("open-in-editor")
                     .outline()
@@ -349,6 +454,23 @@ impl ConflictView {
                         open_in_editor(&file, cx);
                     })),
             )
+            .when_some(size, |this, size| {
+                let is_large = size > EDITABLE_SIZE;
+                this.child(
+                    Button::new("edit-result")
+                        .outline()
+                        .small()
+                        .label("Edit result")
+                        .disabled(is_large)
+                        .when(is_large, |button| {
+                            let limit = EDITABLE_SIZE / (1024 * 1024);
+                            button.tooltip(format!(
+                                "The file is larger than {limit} MiB. Open it in an editor."
+                            ))
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
+                )
+            })
             .when(has_button, |this| {
                 this.child(
                     Button::new("mark-as-resolved")
@@ -360,19 +482,35 @@ impl ConflictView {
                             this.mark_as_resolved(window, cx);
                         })),
                 )
-            })
+            });
+        footer(state, buttons, cx)
     }
 }
 
 impl Render for ConflictView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_sides = !matches!(self.content, Content::Edited(_));
-        v_flex()
-            .size_full()
-            .min_w_0()
-            .when(has_sides, |this| this.child(self.render_sides(cx)))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(result) = self.restored.take() {
+            self.open_editor(result, false, window, cx);
+        }
+        let view = v_flex().size_full().min_w_0();
+        if let Some((editor, _)) = &self.editor {
+            return view.child(editor.clone());
+        }
+        let has_sides = !matches!(self.content, Content::Edited { .. });
+        view.when(has_sides, |this| this.child(self.render_sides(cx)))
             .child(div().flex_1().min_h_0().child(self.render_content(cx)))
             .child(self.render_footer(cx))
+    }
+}
+
+impl Content {
+    /// Returns the text on the disk if the user can edit it.
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Places { original, .. } | Self::Damaged { original, .. } => Some(original),
+            Self::Edited { original, .. } => original.as_deref(),
+            Self::Reading | Self::Failed(_) | Self::Whole(_) => None,
+        }
     }
 }
 
@@ -380,10 +518,11 @@ impl Reading {
     /// Reads the file in the working tree. The function blocks.
     fn new(repository: &Repository, change: &Change, versions: &Versions) -> Result<Self, Error> {
         if change.is_submodule {
-            return Ok(Self::Edited(
-                "Check out the correct commit in the submodule. Then mark it as resolved."
+            return Ok(Self::Edited {
+                reason: "Check out the correct commit in the submodule. Then mark it as resolved."
                     .to_owned(),
-            ));
+                original: None,
+            });
         }
         if let Some(reason) = change
             .conflict
@@ -410,21 +549,52 @@ impl Reading {
         };
         let named = with_names(&original, versions.ours(), &versions.theirs());
         match DiffFile::parse_conflicts(library_name(&change.path), &named) {
-            Ok(file) if file.conflicts().is_empty() => Ok(Self::Edited(
-                "The file has no conflict markers. Mark it as resolved if its content is correct."
+            Ok(file) if file.conflicts().is_empty() => Ok(Self::Edited {
+                reason: "The file has no conflict markers. Mark it as resolved if its content is \
+                         correct."
                     .to_owned(),
-            )),
+                original: Some(original),
+            }),
             Ok(file) => Ok(Self::Places {
                 file: Box::new(file),
                 original,
             }),
-            Err(error) => Ok(Self::Whole(format!(
-                "The conflict markers in line {} are not complete. Correct them in an editor, \
-                 or select one of both versions.",
-                error.line()
-            ))),
+            Err(error) => Ok(Self::Damaged {
+                reason: format!(
+                    "The conflict markers in line {} are not complete. Edit the result, or \
+                     select one of both versions.",
+                    error.line()
+                ),
+                original,
+            }),
         }
     }
+}
+
+/// Returns the last line of the view. In a narrow window, the buttons get their own line
+/// below the state.
+pub(super) fn footer(state: String, buttons: Div, cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .flex_none()
+        .flex_wrap()
+        .min_h_11()
+        .gap_x_2()
+        .gap_y_1()
+        .px_4()
+        .py_2()
+        .border_t_1()
+        .border_color(theme.border)
+        .bg(theme.sidebar)
+        .text_size(BODY)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(STATE_WIDTH))
+                .truncate()
+                .child(state),
+        )
+        .child(buttons.ml_auto())
 }
 
 /// Explains a conflict in which one side has no version of the file.
@@ -475,19 +645,57 @@ fn with_names(text: &str, ours: &str, theirs: &str) -> String {
         .collect()
 }
 
+/// Replaces the places that have a choice. The other places keep their markers.
+fn with_choices(
+    text: &str,
+    file: &DiffFile,
+    choice: impl Fn(usize) -> Option<DiffConflictResolution>,
+) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    // The library counts the lines from one.
+    let part = |range: Range<usize>| lines[range.start - 1..range.end - 1].concat();
+    let mut result = String::with_capacity(text.len());
+    let mut next = 1;
+    for (index, conflict) in file.conflicts().iter().enumerate() {
+        let place = conflict.lines();
+        result.push_str(&part(next..place.start));
+        next = place.end;
+        let (current, incoming) = (conflict.current_lines(), conflict.incoming_lines());
+        result.push_str(&match choice(index) {
+            Some(DiffConflictResolution::Current) => part(current),
+            Some(DiffConflictResolution::Incoming) => part(incoming),
+            Some(DiffConflictResolution::Both) => part(current) + &part(incoming),
+            // The markers also stay for a choice that a later version of the library adds.
+            None | Some(_) => part(place),
+        });
+    }
+    result + &part(next..lines.len() + 1)
+}
+
 /// Returns a name that has the extension of the file. The library finds the
 /// language with it.
-fn library_name(path: &Path) -> String {
+pub(super) fn library_name(path: &Path) -> String {
     Path::new(EXTENSION_ONLY)
         .with_extension(path.extension().unwrap_or_default())
         .to_string_lossy()
         .into_owned()
 }
 
-/// Replaces the content of a file that still has the content `original`.
-fn write(file: &Path, original: &str, text: &str) -> io::Result<Written> {
-    if fs::read(file)? != original.as_bytes() {
-        return Ok(Written::Outdated);
+/// Replaces the content of a file. `expected` is the content that the file must still
+/// have, and `None` permits every content.
+pub(super) fn write(file: &Path, expected: Option<&str>, text: &str) -> io::Result<Written> {
+    if file.symlink_metadata().is_ok_and(|data| data.is_symlink()) {
+        // The target of the link can be outside the repository.
+        return Err(io::Error::other("the file is a symbolic link now"));
+    }
+    if let Some(expected) = expected {
+        let current = fs::read(file)?;
+        if current == text.as_bytes() {
+            return Ok(Written::Done);
+        }
+        if current != expected.as_bytes() {
+            return Ok(Written::Outdated);
+        }
     }
     fs::write(file, text)?;
     Ok(Written::Done)
@@ -546,6 +754,21 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_replaces_only_its_place() {
+        use DiffConflictResolution::{Both, Current, Incoming};
+        let place = "<<<<<<< HEAD\r\nb\r\n||||||| base\nx\n=======\r\nc\n>>>>>>> feature\n";
+        let text = format!("a\n{place}d\r\n{place}e");
+        let file = DiffFile::parse_conflicts("file", &text).unwrap();
+        let result = |choices: [_; 2]| with_choices(&text, &file, |index| choices[index]);
+        assert_eq!(result([None, None]), text);
+        assert_eq!(
+            result([Some(Current), None]),
+            format!("a\nb\r\nd\r\n{place}e")
+        );
+        assert_eq!(result([Some(Both), Some(Incoming)]), "a\nb\r\nc\nd\r\nc\ne");
+    }
+
+    #[test]
     fn the_library_gets_only_the_extension() {
         assert_eq!(library_name(Path::new("src/a \"b\".rs")), "file.rs");
         assert_eq!(library_name(Path::new("Makefile")), "file");
@@ -556,9 +779,27 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("a.txt");
         fs::write(&file, "old").unwrap();
-        assert_eq!(write(&file, "old", "new").unwrap(), Written::Done);
-        assert_eq!(write(&file, "old", "other").unwrap(), Written::Outdated);
+        assert_eq!(write(&file, Some("old"), "new").unwrap(), Written::Done);
+        assert_eq!(
+            write(&file, Some("old"), "other").unwrap(),
+            Written::Outdated
+        );
         assert_eq!(fs::read_to_string(&file).unwrap(), "new");
-        assert!(write(&folder.path().join("missing"), "", "").is_err());
+        // The file has the text already.
+        assert_eq!(write(&file, Some("old"), "new").unwrap(), Written::Done);
+        assert_eq!(write(&file, None, "other").unwrap(), Written::Done);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "other");
+        assert!(write(&folder.path().join("missing"), Some(""), "").is_err());
+    }
+
+    #[test]
+    fn a_link_is_not_followed() {
+        let folder = tempfile::tempdir().unwrap();
+        let (file, link) = (folder.path().join("file"), folder.path().join("link"));
+        fs::write(&file, "old").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(write(&link, Some("old"), "new").is_err());
+        assert!(write(&link, None, "new").is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old");
     }
 }

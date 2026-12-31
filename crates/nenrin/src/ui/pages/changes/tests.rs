@@ -17,6 +17,7 @@ use nenrin_git::{
 
 use super::{
     ChangesPage,
+    result::EDITABLE_SIZE,
     rows::{Key, Section},
 };
 use crate::{
@@ -648,6 +649,256 @@ fn the_choices_stay_while_the_page_shows_another_file(cx: &mut TestAppContext) {
     merge(&mut scene);
     show(&mut scene, 1, "Conflicts a.txt");
     assert!(scene.is_disabled("mark-as-resolved"));
+}
+
+/// Returns the text in the editor for the result of a conflict.
+fn result(scene: &mut Scene<'_>) -> Option<String> {
+    let page = scene.page.clone();
+    scene.act(|_, cx| {
+        let editor = page.read(cx).conflict.as_ref()?.read(cx).editor()?.clone();
+        Some(editor.read(cx).text(cx).to_string())
+    })
+}
+
+/// Replaces the text in the editor for the result of a conflict.
+fn write_result(scene: &mut Scene<'_>, text: &str) {
+    let page = scene.page.clone();
+    scene.act(|window, cx| {
+        let conflict = page.read(cx).conflict.clone().unwrap();
+        conflict.focus_handle(cx).focus(window, cx);
+    });
+    scene.press("cmd-a");
+    scene.write(text);
+}
+
+#[gpui_kit::test]
+fn the_user_writes_the_result_of_a_conflict(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let conflict = test.read("a.txt").unwrap();
+    scene.click("edit-result");
+    assert_eq!(result(&mut scene).as_deref(), Some(&*conflict));
+    assert!(!scene.has("use-ours"), "the editor replaces the versions");
+    // The editor has the focus.
+    scene.press("cmd-a");
+    scene.write("start\ntwo and three\nend\n");
+    assert_eq!(test.read("a.txt").unwrap(), conflict);
+    scene.press("cmd-s");
+    assert_eq!(test.read("a.txt").unwrap(), "start\ntwo and three\nend\n");
+    assert_eq!(result(&mut scene), None);
+    assert!(scene.is_list_focused());
+
+    scene.click("mark-as-resolved");
+    assert_eq!(scene.files(), ["Staged a.txt"]);
+    scene.click("continue");
+    assert_eq!(
+        test.git(&["show", "HEAD:a.txt"]).trim_end(),
+        "start\ntwo and three\nend"
+    );
+}
+
+#[gpui_kit::test]
+fn the_editor_starts_with_the_choices(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click(("accept-incoming", 0_usize));
+    scene.click("edit-result");
+    assert_eq!(result(&mut scene).as_deref(), Some("start\ntwo\nend\n"));
+    // Nothing is lost without a change, so no question appears.
+    scene.click("discard-edits");
+    assert_eq!(result(&mut scene), None);
+    assert!(!scene.is_disabled("mark-as-resolved"), "the choice stays");
+}
+
+#[gpui_kit::test]
+fn a_result_with_conflict_markers_needs_a_confirmation(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let conflict = test.read("a.txt").unwrap();
+    let edited = conflict.replace("start", "START");
+    scene.click("edit-result");
+    write_result(&mut scene, &edited);
+    scene.click("save-result");
+    scene.press("enter");
+    assert_eq!(
+        test.read("a.txt").unwrap(),
+        conflict,
+        "the first focus is on Cancel"
+    );
+    assert_eq!(result(&mut scene).as_deref(), Some(&*edited));
+
+    scene.click("save-result");
+    scene.click("perform");
+    assert_eq!(test.read("a.txt").unwrap(), edited);
+    assert_eq!(result(&mut scene), None);
+    assert!(
+        scene.is_disabled("mark-as-resolved"),
+        "the conflict is open"
+    );
+}
+
+#[gpui_kit::test]
+fn a_file_can_change_while_the_user_writes_its_result(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    test.write("a.txt", "theirs\n");
+    scene.refresh();
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+    scene.click("save-result");
+    scene.press("enter");
+    assert_eq!(test.read("a.txt").unwrap(), "theirs\n");
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+    scene.click("save-result");
+    scene.click("perform");
+    assert_eq!(test.read("a.txt").unwrap(), "mine\n");
+    assert_eq!(result(&mut scene), None);
+
+    // The editor also creates a deleted file again.
+    scene.click("edit-result");
+    write_result(&mut scene, "again\n");
+    fs::remove_file(test.repository().root().join("a.txt")).unwrap();
+    scene.click("save-result");
+    scene.click("perform");
+    assert_eq!(test.read("a.txt").unwrap(), "again\n");
+}
+
+#[gpui_kit::test]
+fn the_user_can_discard_the_edits(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let conflict = test.read("a.txt").unwrap();
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    scene.click("discard-edits");
+    scene.press("enter");
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+    scene.click("discard-edits");
+    scene.click("perform");
+    assert_eq!(result(&mut scene), None);
+    assert!(scene.is_list_focused());
+    assert_eq!(test.read("a.txt").unwrap(), conflict);
+}
+
+#[gpui_kit::test]
+fn the_edits_stay_while_the_page_shows_another_file(cx: &mut TestAppContext) {
+    let test = branches();
+    test.write("other.txt", "text\n");
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click(("file", 1_usize));
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    scene.press("escape");
+    assert!(scene.is_list_focused());
+    scene.click(("file", 3_usize));
+    assert_eq!(result(&mut scene), None);
+    scene.refresh();
+    scene.click(("file", 1_usize));
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+    // The Return key leads to the text.
+    scene.press("enter");
+    scene.press("cmd-a");
+    scene.write("other\n");
+    assert_eq!(result(&mut scene).as_deref(), Some("other\n"));
+
+    // The next conflict in the same file starts with its own text.
+    scene.click("abort");
+    scene.click("perform");
+    merge(&mut scene);
+    scene.click(("file", 1_usize));
+    assert_eq!(result(&mut scene), None);
+}
+
+#[gpui_kit::test]
+fn a_result_keeps_the_format_of_its_file(cx: &mut TestAppContext) {
+    let test = TestRepository::new();
+    let content = |word: &str| format!("\u{feff}start\r\n{word}\r\nend");
+    test.commit_file("a.txt", &content("one"), "Add a file");
+    test.git(&["switch", "--create", "feature"]);
+    test.commit_file("a.txt", &content("two"), "Write two");
+    test.git(&["switch", "main"]);
+    test.commit_file("a.txt", &content("three"), "Write three");
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    let text = result(&mut scene).unwrap();
+    assert!(!text.contains(['\r', '\u{feff}']), "{text:?}");
+    write_result(&mut scene, "start\ntwo\nthree\nend");
+    scene.press("cmd-s");
+    assert_eq!(
+        test.read("a.txt").unwrap(),
+        "\u{feff}start\r\ntwo\r\nthree\r\nend"
+    );
+}
+
+#[gpui_kit::test]
+fn the_editor_corrects_incomplete_markers(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let damaged = test.read("a.txt").unwrap().replace(">>>>>>>", "");
+    test.write("a.txt", &damaged);
+    scene.refresh();
+    assert!(!scene.has("mark-as-resolved"));
+    scene.click("edit-result");
+    assert_eq!(result(&mut scene).as_deref(), Some(&*damaged));
+    write_result(&mut scene, "start\ntwo\nend\n");
+    scene.press("cmd-s");
+    assert!(!scene.is_disabled("mark-as-resolved"));
+    // The user can change the text again.
+    scene.click("edit-result");
+    assert_eq!(result(&mut scene).as_deref(), Some("start\ntwo\nend\n"));
+}
+
+#[gpui_kit::test]
+fn a_large_file_needs_another_editor(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let conflict = test.read("a.txt").unwrap();
+    let rest = EDITABLE_SIZE - conflict.len();
+    test.write("a.txt", conflict.clone() + &"\n".repeat(rest));
+    scene.refresh();
+    assert!(!scene.is_disabled("edit-result"));
+    test.write("a.txt", conflict + &"\n".repeat(rest + 1));
+    scene.refresh();
+    assert!(scene.is_disabled("edit-result"));
+}
+
+#[gpui_kit::test]
+fn a_file_without_a_text_has_no_editor(cx: &mut TestAppContext) {
+    let pointer = |digit: &str| {
+        let hash = digit.repeat(64);
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize 10\n")
+    };
+    let test = TestRepository::new();
+    let commit = |digit: &str| {
+        test.write("binary.data", format!("a\0{digit}"));
+        test.commit_file("lfs.data", &pointer(digit), "Change the files");
+    };
+    commit("1");
+    test.git(&["switch", "--create", "feature"]);
+    commit("2");
+    test.git(&["switch", "main"]);
+    commit("3");
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    assert_eq!(
+        scene.files(),
+        ["Conflicts binary.data", "Conflicts lfs.data"]
+    );
+    for row in 1..=2_usize {
+        scene.click(("file", row));
+        assert!(scene.has("use-ours"));
+        assert!(!scene.has("edit-result"), "row {row}");
+    }
 }
 
 #[gpui_kit::test]

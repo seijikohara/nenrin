@@ -4509,6 +4509,7 @@ dependencies = [
  "nenrin_macos",
  "serde",
  "serde_json",
+ "similar",
  "syntect",
  "tempfile",
  "two-face",

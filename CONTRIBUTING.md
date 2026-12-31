@@ -79,7 +79,7 @@ These modules draw the app:
 | `nenrin/src/actions.rs` | The commands, the shortcuts, and the menus |
 | `nenrin/src/model` | The state of the open repository, and the running operations |
 | `nenrin/src/settings.rs` | The settings and the list of the repositories |
-| `nenrin/src/drafts.rs` | The messages that the user wrote, but that no commit contains yet |
+| `nenrin/src/drafts.rs` | The messages and the results of conflicts that the user wrote, but did not commit or save yet |
 | `nenrin/src/quit.rs` | The answer to macOS whether the app can quit now |
 | `nenrin/src/ui/pages` | One module for each page |
 | `nenrin/src/ui/dialogs` | The dialogs with the options of an operation |

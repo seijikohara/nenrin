@@ -113,14 +113,14 @@ pub fn show_error(
     push(failure(title, error), window, cx);
 }
 
-/// Explains why the app does not quit: it cannot save the message of the next commit.
-/// The user can copy the message, or quit again.
+/// Explains why the app does not quit: it cannot save the text of the user.
+/// The user can copy the text, or quit again.
 pub fn refuse_to_quit(error: io::Error, window: &mut Window, cx: &mut App) {
     let reason = sentence(&error.to_string());
-    let message = format!("{reason}. Copy the message, or quit again to discard it.");
+    let message = format!("{reason}. Copy the text, or quit again to discard it.");
     let notice = notice(
         NotificationType::Error,
-        "Nenrin cannot save your message",
+        "Nenrin cannot save your text",
         message,
     );
     push(notice.autohide(false), window, cx);
