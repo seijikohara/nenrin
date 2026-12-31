@@ -1367,6 +1367,104 @@ fn a_rebase_can_change_the_first_commit() {
 }
 
 #[test]
+fn the_first_commit_can_move_or_disappear() {
+    use RebaseAction::{Drop, Pick, Squash};
+    let (test, commits) = four_commits();
+    add_mixed_changes(&test);
+    let [first, second, third, fourth] = commits[..] else {
+        panic!("four commits");
+    };
+    let cases = [
+        (
+            vec![
+                step(fourth, Pick, None),
+                step(third, Pick, None),
+                step(second, Pick, None),
+                step(first, Pick, None),
+            ],
+            vec!["Commit 4", "Commit 3", "Commit 2", "Commit 1"],
+        ),
+        (
+            vec![
+                step(first, Drop, None),
+                step(second, Pick, None),
+                step(third, Drop, None),
+                step(fourth, Pick, Some("New 4")),
+            ],
+            vec!["Commit 2", "New 4"],
+        ),
+        (
+            vec![
+                step(first, Pick, None),
+                step(second, Squash, Some("Start")),
+                step(third, Squash, None),
+                step(fourth, Drop, None),
+            ],
+            vec!["Start\n\nCommit 3"],
+        ),
+    ];
+    let repository = test.repository();
+    for (steps, expected) in cases {
+        round_trip(repository, &rebase(repository, None, steps));
+        redo(repository).unwrap();
+        assert_eq!(messages(&test, "HEAD"), expected);
+        undo(repository).unwrap();
+    }
+}
+
+#[test]
+fn a_rebase_of_the_first_commit_can_stop() {
+    use RebaseAction::{Drop, Edit, Pick};
+    let test = TestRepository::new();
+    let commits: Vec<Oid> = (0..3)
+        .map(|number| test.commit_file("a.txt", &format!("{number}\n"), &format!("C{number}")))
+        .collect();
+    let repository = test.repository();
+    let before = state(repository);
+    let steps = |first| {
+        vec![
+            step(commits[0], first, None),
+            step(commits[1], Pick, None),
+            step(commits[2], Pick, None),
+        ]
+    };
+    // Without the first commit, the file of the second one is missing.
+    interrupted(repository, &rebase(repository, None, steps(Drop)));
+    done(repository, &abort(repository));
+    pretty_assert(&state(repository), &before);
+    interrupted(repository, &rebase(repository, None, steps(Drop)));
+    done(
+        repository,
+        &resolution(repository, &["a.txt"], Side::Theirs),
+    );
+    done(repository, &proceed(repository));
+    assert_eq!(messages(&test, "HEAD"), ["C1", "C2"]);
+    check_steps(repository, &before);
+
+    // The user can also create the commit.
+    interrupted(repository, &rebase(repository, None, steps(Drop)));
+    done(
+        repository,
+        &resolution(repository, &["a.txt"], Side::Theirs),
+    );
+    let own = Operation::Commit {
+        message: "Own".to_owned(),
+        amends: false,
+        head: head(repository),
+    };
+    done(repository, &own);
+    done(repository, &proceed(repository));
+    assert_eq!(messages(&test, "HEAD"), ["Own", "C2"]);
+    check_steps(repository, &before);
+
+    interrupted(repository, &rebase(repository, None, steps(Edit)));
+    done(repository, &amend(repository, "Start"));
+    done(repository, &proceed(repository));
+    assert_eq!(messages(&test, "HEAD"), ["Start", "C1", "C2"]);
+    check_steps(repository, &before);
+}
+
+#[test]
 fn impossible_steps_do_not_start_a_rebase() {
     use RebaseAction::{Drop, Fixup};
     let (test, commits) = four_commits();

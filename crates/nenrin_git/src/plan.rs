@@ -10,7 +10,7 @@ use crate::{
     Error, Fingerprint, LineSelection, Oid, Operation, PatchTarget, PullMode, RebaseAction,
     RebaseStep, Repository, ResetMode, Side,
     disk::{files_in_place_of, is_trackable},
-    interruption::{Interruption, InterruptionKind},
+    interruption::{Interruption, InterruptionKind, read_if_exists},
     invocation::{Invocation, KEEP_SUBMODULES, KEEP_SUBMODULES_IN_STEPS},
     operation::UPSTREAM,
     short_name,
@@ -23,6 +23,9 @@ use crate::{
 /// The length of the paths in the arguments of one command in bytes. macOS limits
 /// the arguments and the environment together to 1 MiB.
 const MAX_PATHS_LENGTH: usize = 256 * 1024;
+
+/// The name that Git gives to the commit at which a rebase stopped.
+const STOPPED_COMMIT: &str = "REBASE_HEAD";
 
 /// The runs of Git for an operation, and the parts of the repository that they can
 /// change.
@@ -137,7 +140,15 @@ impl Repository {
                 fingerprint,
                 ..
             } => self.plan_lines(*target, path, lines, *fingerprint)?,
-            Operation::Commit { .. } => Plan::recorded(known, FileFootprint::Index),
+            Operation::Commit { amends, .. } => {
+                let replaces = !amends && self.is_at_empty_start()?;
+                let options = replaces.then_some(["--amend", "--reset-author"]);
+                let run = |run| {
+                    let options = options.into_iter().flatten();
+                    options.fold(run, Invocation::argument)
+                };
+                Plan::recorded(known.into_iter().map(run).collect(), FileFootprint::Index)
+            }
             Operation::SwitchBranch { name } => self.plan_switch(name)?,
             Operation::SwitchCommit { target } => checkout(&[target], &[])?,
             Operation::CreateBranch {
@@ -238,7 +249,12 @@ impl Repository {
             Operation::CreateTag { name, .. } | Operation::DeleteTag { name } => {
                 Plan::recorded(known, FileFootprint::None).with_refs([tag_ref(name)])
             }
-            Operation::Continue { .. } | Operation::Skip { .. } | Operation::Abort { .. } => {
+            Operation::Continue { .. } => {
+                let next = self.next_step(operation, interruption)?;
+                let first = self.first_commit_of_rebase()?;
+                Plan::unrecorded(first.into_iter().chain([next]).collect())
+            }
+            Operation::Skip { .. } | Operation::Abort { .. } => {
                 Plan::unrecorded(vec![self.next_step(operation, interruption)?])
             }
             Operation::Resolve { paths, side, .. } => {
@@ -564,6 +580,37 @@ impl Repository {
             _ => KEEP_SUBMODULES_IN_STEPS,
         };
         Ok(Invocation::new(options.iter().copied().chain(arguments)))
+    }
+
+    /// Returns whether a rebase waits at the empty commit that Git creates for a rebase
+    /// of the first commit.
+    ///
+    /// Git replaces the empty commit if the first step has no conflict. After a conflict,
+    /// Git adds the resolved commit to the empty one, which would stay in the branch.
+    fn is_at_empty_start(&self) -> Result<bool, Error> {
+        let start = read_if_exists(&self.git_folder().join("rebase-merge/squash-onto"))?;
+        let Some(start) = start else {
+            return Ok(false);
+        };
+        let head = self.head()?.commit().map(|head| head.to_string());
+        Ok(head.is_some_and(|head| head.as_bytes() == start.trim_ascii()))
+    }
+
+    /// Describes how the first resolved commit replaces the empty commit of the rebase.
+    fn first_commit_of_rebase(&self) -> Result<Option<Invocation>, Error> {
+        // Git explains the conflicts that remain, and creates no commit without a change.
+        let is_ready = self.is_at_empty_start()?
+            && self.unmerged_entries()?.is_empty()
+            && self.exists(STOPPED_COMMIT)?
+            && self
+                .call(["diff", "--cached", "--quiet", "--no-ext-diff"])
+                .text_if_found()?
+                .is_none();
+        // `git rebase --continue` runs no hooks for the commit either.
+        Ok(is_ready.then(|| {
+            Invocation::new(["commit", "--amend", "--no-verify"])
+                .argument(format!("--reuse-message={STOPPED_COMMIT}"))
+        }))
     }
 
     /// Describes how files get the selected version.

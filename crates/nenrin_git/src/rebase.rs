@@ -37,8 +37,16 @@ impl Repository {
     ///
     /// # Errors
     ///
-    /// Returns an error if `base` or `tip` does not exist.
+    /// Returns an error if `base` or `tip` does not exist, or if the repository does not
+    /// contain the first commit.
     pub fn commits_to_rebase(&self, base: Option<Oid>, tip: Oid) -> Result<Vec<Commit>, Error> {
+        if base.is_none() && self.is_shallow()? {
+            return Err(Error::NotPossible(
+                "The repository contains only a part of the history. Run git fetch --unshallow \
+                 first"
+                    .to_owned(),
+            ));
+        }
         // Git uses the same order for the plan of a rebase.
         let arguments = ["--topo-order", "--reverse", "--no-merges"]
             .map(str::to_owned)
@@ -53,6 +61,13 @@ impl Repository {
         Ok(commits)
     }
 
+    /// Returns whether the history ends at a commit that has parents in the original
+    /// repository.
+    fn is_shallow(&self) -> Result<bool, Error> {
+        let call = self.call(["rev-parse", "--is-shallow-repository"]);
+        Ok(call.text()? == "true")
+    }
+
     /// Counts the merges after `base` that [`Self::commits_to_rebase`] omits.
     /// Returns `None` if `tip` does not contain `base`. A rebase would then move the
     /// commits to another place.
@@ -60,13 +75,15 @@ impl Repository {
     /// # Errors
     ///
     /// Returns an error if `base` or `tip` does not exist.
-    pub fn merges_to_rebase(&self, base: Oid, tip: Oid) -> Result<Option<usize>, Error> {
-        let (tip, base) = (tip.to_string(), base.to_string());
-        let ancestor = self.call(["merge-base", "--is-ancestor", &base, &tip]);
-        if ancestor.text_if_found()?.is_none() {
-            return Ok(None);
+    pub fn merges_to_rebase(&self, base: Option<Oid>, tip: Oid) -> Result<Option<usize>, Error> {
+        let (tip, base) = (tip.to_string(), base.map(|base| base.to_string()));
+        if let Some(base) = &base {
+            let ancestor = self.call(["merge-base", "--is-ancestor", base, &tip]);
+            if ancestor.text_if_found()?.is_none() {
+                return Ok(None);
+            }
         }
-        let range = format!("{base}..{tip}");
+        let range = base.map_or_else(|| tip.clone(), |base| format!("{base}..{tip}"));
         let call = self.call(["rev-list", "--count", "--merges", &range]);
         let command = call.display();
         let count = call.text()?;
@@ -79,6 +96,7 @@ impl Repository {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::testing::TestRepository;
 
     #[test]
@@ -104,9 +122,24 @@ mod tests {
         assert!(commits.is_err());
 
         let merges = |base, tip| test.repository().merges_to_rebase(base, tip);
-        assert_eq!(merges(first, last).unwrap(), Some(1));
-        assert_eq!(merges(last, last).unwrap(), Some(0));
-        assert_eq!(merges(last, first).unwrap(), None);
-        assert!(merges(missing, last).is_err());
+        assert_eq!(merges(None, last).unwrap(), Some(1));
+        assert_eq!(merges(None, first).unwrap(), Some(0));
+        assert_eq!(merges(Some(first), last).unwrap(), Some(1));
+        assert_eq!(merges(Some(last), last).unwrap(), Some(0));
+        assert_eq!(merges(Some(last), first).unwrap(), None);
+        assert!(merges(Some(missing), last).is_err());
+    }
+
+    #[test]
+    fn a_partial_history_has_no_first_commit() {
+        let test = TestRepository::new();
+        let ids: Vec<_> = (0..3)
+            .map(|number| test.commit(&number.to_string()))
+            .collect();
+        // The same file marks the end of a history that `git clone --depth` creates.
+        test.write(".git/shallow", format!("{}\n", ids[1]));
+        let commits = |base| test.repository().commits_to_rebase(base, ids[2]);
+        assert!(matches!(commits(None), Err(Error::NotPossible(_))));
+        assert_eq!(commits(Some(ids[1])).unwrap().len(), 1);
     }
 }

@@ -1093,12 +1093,7 @@ fn open_rebase_again(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if let Operation::RebaseCommits {
-        base: Some(base),
-        steps,
-        head,
-    } = rebase
-    {
+    if let Operation::RebaseCommits { base, steps, head } = rebase {
         let (steps, head) = (steps.clone(), head.clone());
         dialogs::commits::rebase::open_again(model, *base, steps, head, window, cx);
     }

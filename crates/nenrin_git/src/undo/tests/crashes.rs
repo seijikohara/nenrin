@@ -73,6 +73,21 @@ fn operation(repository: &Repository, name: &str) -> Operation {
             ];
             rebase(repository, Some(ids[0]), steps)
         }
+        "edit the start" => {
+            let ids = ids("main");
+            let steps = vec![
+                step(ids[1], RebaseAction::Pick, None),
+                step(ids[0], RebaseAction::Pick, Some("Better")),
+                step(ids[2], RebaseAction::Fixup, None),
+            ];
+            rebase(repository, None, steps)
+        }
+        "remove the start" => {
+            // The file of the first remaining commit does not exist without the others.
+            let steps = ids("main~2..main").into_iter();
+            let steps = steps.map(|id| step(id, RebaseAction::Pick, None));
+            rebase(repository, None, steps.collect())
+        }
         "copy" => cherry_pick(repository, &ids("main..feature")),
         "reverse" => {
             let mut ids = ids("main~2..main");
@@ -284,7 +299,7 @@ fn a_merge_survives_the_end_of_the_app() {
 
 #[test]
 fn a_rebase_survives_the_end_of_the_app() {
-    for name in ["rebase", "edit"] {
+    for name in ["rebase", "edit", "edit the start"] {
         check_all(name, true, |_| {});
     }
 }
@@ -364,6 +379,7 @@ fn the_steps_of_a_merge_survive_the_end_of_the_app() {
 #[test]
 fn the_steps_of_a_rebase_survive_the_end_of_the_app() {
     check_steps(&["continue", "skip", "abort"], "rebase", |_| {});
+    check_steps(&["continue"], "remove the start", |_| {});
 }
 
 #[test]

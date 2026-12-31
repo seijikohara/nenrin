@@ -396,6 +396,19 @@ fn a_change_of_the_history_can_end_at_any_point() {
 }
 
 #[test]
+fn a_change_of_the_first_commit_can_end_at_any_point() {
+    check(|test| {
+        let ids = commits(test, "main");
+        let steps = vec![
+            step(ids[1], RebaseAction::Pick, None),
+            step(ids[0], RebaseAction::Pick, Some("Better")),
+            step(ids[2], RebaseAction::Pick, None),
+        ];
+        rebase(test.repository(), None, steps)
+    });
+}
+
+#[test]
 fn copied_commits_can_end_at_any_point() {
     check(|test| {
         // Git copies no commits if the index contains changes.

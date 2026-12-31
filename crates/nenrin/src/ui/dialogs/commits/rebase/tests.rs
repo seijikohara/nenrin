@@ -24,7 +24,7 @@ fn subjects(test: &TestRepository, name: &str) -> String {
 fn a_new_commit_stops_the_rebase_and_enters_its_list(cx: &mut TestAppContext) {
     let (test, base) = commits();
     let mut window = TestWindow::new(test.repository(), cx);
-    window.open(|model, window, cx| open(model, base, window, cx));
+    window.open(|model, window, cx| open(model, Some(base), window, cx));
     window.press("d");
     assert!(window.has("Drop: B"));
     test.commit_file("new.txt", "new\n", "New");
@@ -44,7 +44,7 @@ fn another_branch_stops_the_rebase(cx: &mut TestAppContext) {
     let (test, base) = commits();
     test.git(&["branch", "feature"]);
     let mut window = TestWindow::new(test.repository(), cx);
-    window.open(|model, window, cx| open(model, base, window, cx));
+    window.open(|model, window, cx| open(model, Some(base), window, cx));
     window.press("d");
     test.git(&["switch", "feature"]);
 
@@ -64,7 +64,7 @@ fn another_branch_stops_the_rebase(cx: &mut TestAppContext) {
 fn a_failure_without_a_change_keeps_the_steps_and_the_messages(cx: &mut TestAppContext) {
     let (test, base) = commits();
     let mut window = TestWindow::new(test.repository(), cx);
-    window.open(|model, window, cx| open(model, base, window, cx));
+    window.open(|model, window, cx| open(model, Some(base), window, cx));
     window.press("r");
     window.write_to("Message", "A long new message");
     // Another Git process works in the repository.
@@ -124,4 +124,30 @@ fn a_failure_in_the_background_keeps_the_steps_and_the_messages(cx: &mut TestApp
     show(&mut window, &other);
     show(&mut window, &test);
     assert!(!window.has("Rebase"));
+}
+
+#[gpui_kit::test]
+fn the_first_commit_can_change(cx: &mut TestAppContext) {
+    let (test, _) = commits();
+    let mut window = TestWindow::new(test.repository(), cx);
+    window.open(|model, window, cx| open(model, None, window, cx));
+    assert!(window.has("Keep: Base"));
+    // A branch without a commit does not exist.
+    for key in ["d", "up", "d", "up", "d"] {
+        window.press(key);
+    }
+    window.click("Rebase");
+    assert_eq!(subjects(&test, "main"), "B A Base");
+    // The first commit moves behind the others, and the second one disappears.
+    for key in ["p", "alt-down", "alt-down", "up", "p"] {
+        window.press(key);
+    }
+    test.commit_file("new.txt", "new\n", "New");
+    window.click("Rebase");
+    assert_eq!(subjects(&test, "main"), "New B A Base");
+    // The dialog appears again, and still contains the first commit.
+    assert!(window.has("Drop: A"));
+    assert!(window.has("Keep: Base"));
+    window.click("Rebase");
+    assert_eq!(subjects(&test, "main"), "New Base B");
 }

@@ -541,6 +541,16 @@ fn a_rebase_changes_the_commits_after_another_one(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_rebase_can_include_the_first_commit(cx: &mut TestAppContext) {
+    let test = TestRepository::new();
+    independent_commits(&test, &["base", "a", "b"]);
+    let fixture = Fixture::new(&test, cx);
+    fixture.choose(2, "Edit all commits of main…", cx);
+    fixture.press("home alt-down end f enter", cx);
+    assert_eq!(log(&test), ["base", "a"]);
+}
+
+#[gpui_kit::test]
 fn a_dragged_commit_moves(cx: &mut TestAppContext) {
     let test = TestRepository::new();
     independent_commits(&test, &["base", "a", "b", "c"]);

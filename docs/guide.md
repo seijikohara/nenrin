@@ -386,6 +386,7 @@ Right-click a commit to see these commands:
 | **Revert** | Creates a commit that reverses the changes |
 | **Reset main to here…** | Moves the current branch to the commit. The command contains the name of your branch. |
 | **Edit the commits after this one…** | Changes, combines, reorders, or removes the newer commits |
+| **Edit all commits of main…** | Changes the commits of the current branch, including the first one. Only the first commit of a repository has this command. |
 
 With several selected commits, the menu contains **Copy IDs** and the commands to cherry-pick or revert all of them.
 
@@ -403,6 +404,7 @@ You can undo a reset, except during an interrupted merge or rebase. The dialog t
 
 1. Right-click the commit before the first commit that you want to change.
 2. Select **Edit the commits after this one…**. The dialog shows the oldest commit at the top.
+   To change the first commit of the repository, right-click the first commit, and select **Edit all commits of main…**.
 3. Select what happens with each commit:
 
    | Choice | Key | Result |
@@ -685,6 +687,8 @@ If an operation fails, a message appears at the bottom right. Click **Show detai
 | **There are no new commits** | Your repository already has all commits of the remote. |
 | **There are no commits to edit** | Select an older commit. The command changes the commits after the selected one. |
 | **The commit is not in the current branch** | Switch to a branch that contains the commit. |
+| **The branch needs at least one commit** | Keep one or more commits in the list. |
+| **The repository contains only a part of the history** | Run `git fetch --unshallow` in a terminal. The first commit is then in the repository. |
 | **The first commit has no previous commit to combine with** | Select **Keep** for the first commit in the list, or move it down. |
 | **Resolve the conflicts first. Git cannot stash them** | [Resolve the conflicts](#resolve-conflicts), or click **Abort**. |
 | **All changed files are untracked. Include them in the stash** | Select **Include untracked files**. |
