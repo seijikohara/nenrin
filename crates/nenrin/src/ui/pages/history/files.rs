@@ -79,7 +79,7 @@ pub fn changed_lines((added, removed): (u32, u32), cx: &App) -> impl IntoElement
                 h_flex()
                     .w(px(24.))
                     .h(px(4.))
-                    .rounded_full()
+                    .rounded(theme.radius)
                     .overflow_hidden()
                     .child(div().h_full().w(share(added)).bg(green))
                     .child(div().h_full().w(share(removed)).bg(red)),

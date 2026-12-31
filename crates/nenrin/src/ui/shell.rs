@@ -1033,6 +1033,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (background, foreground, accent) = (theme.background, theme.foreground, theme.primary);
+        let radius = theme.radius_lg;
         let has_git = matches!(self.git, GitState::Found(_));
         let has_repository = self.open.is_some();
         let content = v_flex()
@@ -1073,7 +1074,7 @@ impl Render for Shell {
                     .absolute()
                     .inset_2()
                     .invisible()
-                    .rounded_lg()
+                    .rounded(radius)
                     .border_2()
                     .border_color(accent)
                     .bg(accent.opacity(0.12))

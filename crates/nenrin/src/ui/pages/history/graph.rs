@@ -182,7 +182,7 @@ impl View {
     }
 }
 
-/// Draws the lines and the circle of a row.
+/// Draws the lines and the circle of a row. GPUI Kit has no component for a graph of commits.
 ///
 /// `changes` is the half that contains a line to the changes that are not in a
 /// commit.
