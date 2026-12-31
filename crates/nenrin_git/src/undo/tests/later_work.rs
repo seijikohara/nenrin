@@ -272,6 +272,104 @@ fn an_undo_refuses_to_replace_later_changes_of_the_same_files() {
     }
 }
 
+/// Leaves a conflict in a file, as `git stash pop` with a stash from another branch does.
+/// Returns the entries of the file in the index.
+fn leave_conflict(repository: &Repository, path: &str) -> String {
+    let git = |arguments: &[&str], input: String| {
+        let call = repository.call(arguments).input(input);
+        String::from_utf8(call.output().unwrap()).unwrap()
+    };
+    let blob = |text: &str| git(&["hash-object", "-w", "--stdin"], text.to_owned());
+    let (base, theirs) = (blob("base\n"), blob("theirs\n"));
+    let (base, theirs) = (base.trim(), theirs.trim());
+    let ours = git(&["ls-files", "--stage", path], String::new());
+    let ours = ours.split(' ').nth(1).unwrap();
+    let entries = format!(
+        "0 {ours}\t{path}\n\
+         100644 {base} 1\t{path}\n\
+         100644 {ours} 2\t{path}\n\
+         100644 {theirs} 3\t{path}\n"
+    );
+    git(&["update-index", "--index-info"], entries);
+    let content = "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n";
+    fs::write(repository.root().join(path), content).unwrap();
+    unmerged(repository)
+}
+
+fn unmerged(repository: &Repository) -> String {
+    let call = repository.call(["ls-files", "--unmerged"]);
+    call.text().unwrap()
+}
+
+#[test]
+fn an_undo_keeps_later_conflicts_of_other_files() {
+    for name in OPERATIONS_BESIDE_CHANGES {
+        for is_recorded in [false, true] {
+            println!("{name}, {is_recorded}");
+            let (test, before) = perform_beside_changes_of(name, "untracked.md", "work\n");
+            let repository = test.repository();
+            if is_recorded {
+                // The next operation completes the record.
+                done(repository, &create_branch("other"));
+                undo(repository).unwrap();
+            }
+            let conflict = leave_conflict(repository, "kept.txt");
+            let content = test.read("kept.txt");
+            undo(repository).unwrap();
+            assert_eq!(unmerged(repository), conflict);
+            assert_eq!(test.read("kept.txt"), content);
+            test.git(&["checkout", "--ours", "kept.txt"]);
+            test.git(&["add", "kept.txt"]);
+            pretty_assert(&state(repository), &before);
+        }
+    }
+}
+
+#[test]
+fn an_undo_refuses_to_replace_later_conflicts_of_the_same_files() {
+    for name in OPERATIONS_BESIDE_CHANGES {
+        println!("{name}");
+        let (test, _) = perform_beside_changes(name);
+        leave_conflict(test.repository(), "shared.txt");
+        let text = refusal(test.repository());
+        assert!(text.contains("shared.txt changed"), "{text}");
+    }
+}
+
+/// Git does not wait for the user after these operations, but the conflict belongs to them.
+#[test]
+fn an_undo_separates_the_conflicts_of_an_operation_from_later_ones() {
+    for name in ["squash", "stash"] {
+        println!("{name}");
+        let test = conflicting_branches();
+        test.commit_file("kept.txt", "kept\n", "Add another file");
+        let repository = test.repository();
+        if name == "stash" {
+            test.write("file.txt", "stash\n");
+            test.git(&["stash", "push"]);
+            test.commit_file("file.txt", "again\n", "Change the same line");
+        }
+        let before = state(repository);
+        test.perform_unrecorded(&if name == "stash" {
+            let id = test.tip("stash@{0}");
+            Operation::ApplyStash { id, drops: true }
+        } else {
+            merge(repository, "feature", MergeMode::Squash)
+        });
+        assert!(unmerged(repository).contains("file.txt"));
+        leave_conflict(repository, "kept.txt");
+        let content = test.read("kept.txt");
+        undo(repository).unwrap();
+        let conflict = unmerged(repository);
+        assert!(!conflict.contains("file.txt"), "{conflict}");
+        assert!(conflict.contains("kept.txt"), "{conflict}");
+        assert_eq!(test.read("kept.txt"), content);
+        test.git(&["checkout", "--ours", "kept.txt"]);
+        test.git(&["add", "kept.txt"]);
+        pretty_assert(&state(repository), &before);
+    }
+}
+
 /// Git puts the uncommitted changes aside, and combines them with the result.
 #[test]
 fn an_undo_refuses_to_replace_later_changes_of_combined_files() {

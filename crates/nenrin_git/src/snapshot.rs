@@ -166,6 +166,14 @@ pub(crate) struct IndexState {
     pub unmerged: Vec<String>,
 }
 
+impl IndexState {
+    /// Removes the entries with a conflict in all other files.
+    pub fn retain_conflicts(&mut self, is_kept: impl Fn(&Path) -> bool) {
+        self.unmerged
+            .retain(|line| parse_unmerged(line).is_some_and(|(path, _)| is_kept(&path)));
+    }
+}
+
 /// A file in a tree or in an index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {

@@ -19,7 +19,7 @@ use crate::{
     Control, Error, Oid, Operation, PatchTarget, PullMode, Repository, ResetMode,
     interruption::InterruptionKind,
     plan::Plan,
-    snapshot::{Entry, Snapshot, TemporaryIndex, parse_paths},
+    snapshot::{Entry, IndexState, OURS, Snapshot, TemporaryIndex, conflicts, parse_paths},
 };
 
 /// The author and the time of a commit that only a comparison needs.
@@ -117,6 +117,11 @@ impl Origin {
     pub fn writes(&self, path: &Path) -> bool {
         let written = self.written.as_ref();
         written.is_none_or(|written| written.contains(path))
+    }
+
+    /// Returns whether the operation can have left a conflict in a file.
+    fn can_conflict(&self, path: &Path) -> bool {
+        self.is_started && self.combined.contains(path)
     }
 
     /// Adds files that get their version in the commit or the tree `id`.
@@ -224,9 +229,14 @@ impl Repository {
         if let Some(step) = &running.step_files {
             commits.extend(running.head.commit);
             origin.versions.extend(step.files);
-            origin
-                .versions
-                .extend(step.index.iter().map(|index| index.tree));
+            if let Some(index) = &step.index {
+                origin.versions.push(index.tree);
+                if !progress.is_complete() {
+                    // The conflicts remain until the step removes them.
+                    let conflicts = conflicts(&index.unmerged).into_keys();
+                    origin.add_combined(conflicts.collect());
+                }
+            }
         }
         for commit in commits {
             origin.add_version(commit, self.paths_changed(head, commit)?);
@@ -461,6 +471,37 @@ impl Repository {
         let command = call.display();
         let id = call.text()?.parse();
         id.map_err(|_| Error::UnknownOutput { command })
+    }
+
+    /// Replaces the conflicts that the operation cannot have left by the version of the
+    /// current branch. They come from the user, for example from another stash.
+    ///
+    /// An undo then finds another version in the index. It refuses to replace the file, or it
+    /// leaves the file alone.
+    pub(super) fn remove_later_conflicts(
+        &self,
+        before: &IndexState,
+        after: &mut IndexState,
+        origin: &Origin,
+    ) -> Result<(), Error> {
+        let known = conflicts(&before.unmerged);
+        let mut later = conflicts(&after.unmerged);
+        later
+            .retain(|path, entries| known.get(path) != Some(entries) && !origin.can_conflict(path));
+        if later.is_empty() {
+            return Ok(());
+        }
+        after.retain_conflicts(|path| !later.contains_key(path));
+        for entries in later.values_mut() {
+            entries.retain(|entry| entry.stage == OURS);
+            for entry in entries {
+                entry.stage = 0;
+            }
+        }
+        let index = TemporaryIndex::from_tree(self, after.tree)?;
+        index.set_entries(&later, after.tree)?;
+        after.tree = index.write_tree()?;
+        Ok(())
     }
 
     /// Returns the tree `after` an operation without the versions that the operation cannot

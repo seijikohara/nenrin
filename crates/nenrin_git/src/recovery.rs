@@ -445,10 +445,8 @@ impl Repository {
             *after = self.without_later_changes(before, *after, &origin)?;
         }
         if let (Some(before), Some(after)) = (&before.index, &mut after.index) {
+            self.remove_later_conflicts(before, after, &origin)?;
             after.tree = self.without_later_changes(before.tree, after.tree, &origin)?;
-            if !running.can_wait && !after.unmerged.is_empty() {
-                after.unmerged.clone_from(&before.unmerged);
-            }
         }
         Ok(after)
     }
