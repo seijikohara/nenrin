@@ -31,16 +31,15 @@ It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the window on
 
 ## Install
 
-You need a Mac with Apple silicon and macOS 14 or later.
-Nenrin does not support Macs with an Intel processor.
-Development and tests use macOS 26. Earlier versions are untested.
-
-Nenrin also needs Git 2.38 or later. To check your Mac, run `git --version` in a terminal.
-If the command reports an error or an earlier version, run `xcode-select --install`, or install Git with [Homebrew](https://formulae.brew.sh/formula/git).
+| Requirement | Value |
+| --- | --- |
+| Mac | Apple silicon. Nenrin does not support an Intel processor. |
+| macOS | 14 or later. Development and tests use macOS 26, and earlier versions are untested. |
+| Git | 2.38 or later. To see the version, run `git --version`. If Git is missing or older, run `xcode-select --install`, or install [Git with Homebrew](https://formulae.brew.sh/formula/git). |
 
 ### Install with Homebrew
 
-1. Run this command:
+1. Run the command:
 
    ```sh
    brew install --cask seijikohara/tap/nenrin
@@ -48,57 +47,64 @@ If the command reports an error or an earlier version, run `xcode-select --insta
 
 2. [Approve the app](#approve-the-app).
 
-To update the app, run `brew upgrade --cask nenrin`.
-The cask contains a new release within one day.
+| Task | Command |
+| --- | --- |
+| Update the app | `brew upgrade --cask nenrin` |
+| Remove the app | `brew uninstall --cask nenrin` |
+| Remove the app, your settings, the list of your repositories, and the commit messages without a commit | `brew uninstall --zap --cask nenrin` |
+| Install the nightly build | `brew install --cask seijikohara/tap/nenrin@nightly` |
+| Update the nightly build | `brew upgrade --cask nenrin@nightly` |
 
-To remove the app, run `brew uninstall --cask nenrin`.
-With the option `--zap`, Homebrew also removes your settings, the list of your repositories, and the messages that no commit contains yet.
-Your repositories stay. Each one keeps its [undo records](docs/guide.md#what-nenrin-stores) in its Git folder.
-
-For the nightly build, use the cask `seijikohara/tap/nenrin@nightly` instead.
-It contains the latest commit of the `develop` branch.
-A nightly build has no version for Homebrew, so `brew upgrade` skips it unless you name the cask.
-You can install only one of the two casks.
+- **Release:** The cask contains a new release within one day.
+- **Nightly build:** The build contains the latest commit of the `develop` branch. `brew upgrade` skips the build unless you name the cask, because the build has no version.
+- **One cask:** You can install only one of the two casks at the same time.
+- **Your repositories:** Homebrew never removes a repository. Each repository keeps its [undo records](docs/guide.md#what-nenrin-stores) in its Git folder.
 
 ### Install without Homebrew
 
-1. Download one of these builds:
+1. Download a build:
 
    | Build | Content | Download |
    | --- | --- | --- |
    | Release | The latest release, from the `main` branch | [`Nenrin-arm64.zip`](https://github.com/seijikohara/nenrin/releases/latest/download/Nenrin-arm64.zip) |
    | Nightly | The latest commit of the `develop` branch | [`Nenrin-nightly-arm64.zip`](https://github.com/seijikohara/nenrin/releases/download/nightly/Nenrin-nightly-arm64.zip) |
 
-2. Open the archive, and move **Nenrin** to the **Applications** folder.
-3. [Approve the app](#approve-the-app).
+2. Open the archive.
+3. Move **Nenrin** to the **Applications** folder.
+4. [Approve the app](#approve-the-app).
 
-To update the app, repeat these steps. Nenrin does not update itself.
+> [!NOTE]
+> Nenrin does not update itself. To update the app, repeat the steps.
 
 ### Approve the app
 
-Apple has not notarized Nenrin, so macOS blocks the first start.
-Notarization needs a paid Apple Developer account, which this project does not have.
-Approve the app only if you trust this repository:
+macOS blocks the first start of Nenrin, because Apple has not notarized the app.
 
-1. Open **Nenrin**. In the warning, select **Done**, not **Move to Trash**.
-2. Open **System Settings**, and select **Privacy & Security**.
-3. Scroll down to **Security**, and select **Open Anyway** next to the message about Nenrin. The button disappears about one hour after step 1.
-4. Enter your login password.
+- **Reason:** The notarization needs a paid Apple Developer account, which the project does not have.
+- **Repetition:** macOS asks again after each update, because macOS cannot recognize two builds as the same app.
 
-macOS asks again after each update, because it cannot recognize two builds as the same app.
-[Apple describes these steps](https://support.apple.com/en-us/102445) in more detail.
+> [!IMPORTANT]
+> Approve the app only if you trust the repository.
+
+1. Open **Nenrin**. macOS shows a warning.
+2. In the warning, select **Done**, not **Move to Trash**.
+3. Open **System Settings** > **Privacy & Security**.
+4. Under **Security**, select **Open Anyway** next to the message about Nenrin. The button disappears about one hour after step 1.
+5. Enter your login password.
+
+Apple describes the steps in [Safely open apps on your Mac](https://support.apple.com/en-us/102445).
 
 ### Verify the download
 
 GitHub signs a record of the origin of each build.
-To make sure that this repository produced your download, run this command before you open the archive:
+Before you open the archive, run the command to make sure that the repository produced your download:
 
 ```sh
 gh attestation verify Nenrin-arm64.zip --repo seijikohara/nenrin
 ```
 
-For the nightly build, use the name of its archive.
-If the command reports an error, delete the archive and download it again.
+- **Nightly build:** Use the name of the nightly archive, `Nenrin-nightly-arm64.zip`.
+- **Error:** If the command reports an error, delete the archive, and download the archive again.
 
 ## First steps
 
@@ -173,5 +179,5 @@ Nenrin is an independent project. It contains no code from these products.
 
 ## License
 
-Nenrin uses the [MIT license](LICENSE).
-The app bundle contains the licenses of all dependencies in `Contents/Resources/ThirdPartyLicenses.txt`.
+- **Nenrin:** [MIT license](LICENSE)
+- **Dependencies:** The app contains the licenses in `Contents/Resources/ThirdPartyLicenses.txt`.
