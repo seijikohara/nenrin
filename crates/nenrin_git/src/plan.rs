@@ -130,8 +130,10 @@ impl Repository {
         interruption: Option<&Interruption>,
     ) -> Result<Plan, Error> {
         let known = operation.invocations().unwrap_or_default();
+        // Git can put the changes aside first. It then writes the files of the current commit
+        // again, also the ones that the user removed only from the index.
         let checkout = |targets: &[&str], commits: &[Oid]| {
-            let files = self.written_files(targets, commits)?;
+            let files = self.written_files(&[&["HEAD"], targets].concat(), commits)?;
             let plan = Plan::recorded(known.clone(), FileFootprint::Checkout);
             Ok::<_, Error>(plan.with_files(files))
         };

@@ -306,3 +306,52 @@ fn a_worktree_does_not_change_the_submodules_of_others() {
     perform(test.repository(), &remove);
     assert_eq!(library(&test), content);
 }
+
+/// Git does not list the files of a submodule as untracked.
+#[test]
+fn an_undo_keeps_the_files_of_a_submodule_that_became_a_usual_folder() {
+    let test = conflicting_branches();
+    let repository = test.repository();
+    add_library(&test);
+    test.commit("Add the library");
+    let operation = merge(repository, "feature", MergeMode::Automatic);
+    interrupted(repository, &operation);
+    resolve(&test, "resolved\n");
+    let folder = repository.root().join("library");
+    fs::remove_file(folder.join(".git")).unwrap();
+    test.write("library/changed.txt", "mine\n");
+    test.git(&["rm", "--cached", "library"]);
+    test.git(&["add", "library"]);
+    done(repository, &proceed(repository));
+    let after = state(repository);
+    for _ in 0..2 {
+        undo(repository).unwrap();
+        assert_eq!(test.read("library/version.txt").as_deref(), Some("two\n"));
+        assert_eq!(test.read("library/changed.txt").as_deref(), Some("mine\n"));
+        assert_eq!(test.read("more.txt"), None);
+        let entry = test.git(&["ls-files", "--stage", "library"]);
+        assert!(entry.starts_with("160000 "), "{entry}");
+        redo(repository).unwrap();
+        pretty_assert(&state(repository), &after);
+    }
+}
+
+/// The folder of a submodule is empty until the user downloads the content.
+#[test]
+fn an_undo_deletes_the_files_that_a_switch_creates_in_place_of_an_empty_submodule() {
+    let test = TestRepository::new();
+    let repository = test.repository();
+    test.commit_file("a.txt", "a\n", "Start");
+    test.git(&["switch", "--create", "usual"]);
+    test.commit_file("library/version.txt", "usual\n", "Add a folder");
+    test.git(&["switch", "main"]);
+    add_library(&test);
+    test.commit("Add the library");
+    test.git(&["submodule", "deinit", "--force", "library"]);
+    let folder = repository.root().join("library");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    round_trip(repository, &switch("usual"));
+    // The folder itself can also be missing.
+    assert!(!folder.exists());
+    round_trip(repository, &switch("usual"));
+}

@@ -143,8 +143,8 @@ The page **Undo history** lists the operations with their Git commands. The newe
 
 - **Record:** Nenrin records the state of the branches and the files before and after each operation.
 - **Undo:** An undo restores only the parts that the operation changed. Your later work in other files and branches stays.
-- **Untracked files:** An undo keeps the files that Git did not track before the operation, also if you stage or commit the files later.
-- **Stashes:** The undo of **Stash changes** deletes the stash only if exactly one stash contains the recorded changes. Otherwise, the changes return to the files, and the stash stays in the list.
+- **Untracked files:** An undo keeps the files that Git did not track before the operation, also if you stage or commit the files later. If Git added a new file to a folder that contained only untracked files, the new file also stays.
+- **Stashes:** The undo of **Stash changes** deletes the stash only if exactly one stash contains the recorded changes. Otherwise, the changes return to the files, and the stash stays in the list. A new stash also stays if you or another app saved a file during the operation, because only the stash contains the earlier version.
 - **Earlier versions:** An operation of an earlier version of Nenrin has no list of the untracked files. The undo keeps the files that the operation added, and Git does not track the files afterwards.
 
 Nenrin does not undo an operation in the following situations:

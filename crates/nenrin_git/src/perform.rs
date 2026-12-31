@@ -389,7 +389,7 @@ impl Repository {
     }
 
     /// Lists the files with new differences between the index and the disk. The result
-    /// does not contain the files with a conflict.
+    /// contains neither the files with a conflict nor the ones that Git wrote completely.
     fn unstaged_since(
         &self,
         before: &Snapshot,
@@ -410,6 +410,7 @@ impl Repository {
         let changes = self.changes_between(files_before, files)?;
         unstaged
             .retain(|path, _| !unstaged_before.contains_key(path) || changes.contains_key(path));
+        self.leave_out_files_from_git(index.tree, &mut unstaged)?;
         Ok(unstaged.into_keys().collect())
     }
 

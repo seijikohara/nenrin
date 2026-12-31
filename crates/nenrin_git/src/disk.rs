@@ -1,7 +1,8 @@
 //! The files on the disk, whether Git tracks them or not.
 
 use std::{
-    fs, io,
+    fs::{self, File},
+    io::{self, BufRead as _, BufReader},
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
 };
@@ -38,12 +39,46 @@ pub(crate) fn has_file(root: &Path, path: &Path) -> io::Result<bool> {
     Ok(matches!(occupant(root, path)?, Occupant::File(file) if file == path))
 }
 
+/// Returns whether `path` is a folder with at least one file or folder.
+pub(crate) fn has_entries(root: &Path, path: &Path) -> io::Result<bool> {
+    match occupant(root, path)? {
+        Occupant::Folder => Ok(fs::read_dir(root.join(path))?.next().is_some()),
+        Occupant::Nothing | Occupant::File(_) => Ok(false),
+    }
+}
+
 /// Returns the numbers that identify a file with all its names.
 ///
 /// On most Macs, `README` and `Readme` are names of the same file.
 pub(crate) fn file_id(root: &Path, path: &Path) -> Option<(u64, u64)> {
     let metadata = fs::symlink_metadata(root.join(path)).ok()?;
     Some((metadata.dev(), metadata.ino()))
+}
+
+/// Returns whether two files have the same bytes, or whether two links have the same target.
+pub(crate) fn has_same_content(first: &Path, second: &Path) -> io::Result<bool> {
+    let types = [fs::symlink_metadata(first)?, fs::symlink_metadata(second)?];
+    if types.iter().all(fs::Metadata::is_symlink) {
+        return Ok(fs::read_link(first)? == fs::read_link(second)?);
+    }
+    if !types.iter().all(fs::Metadata::is_file) || types[0].len() != types[1].len() {
+        return Ok(false);
+    }
+    // A large file does not fit into the memory.
+    let mut first = BufReader::new(File::open(first)?);
+    let mut second = BufReader::new(File::open(second)?);
+    loop {
+        let parts = (first.fill_buf()?, second.fill_buf()?);
+        let length = parts.0.len().min(parts.1.len());
+        if length == 0 {
+            return Ok(parts.0.len() == parts.1.len());
+        }
+        if parts.0[..length] != parts.1[..length] {
+            return Ok(false);
+        }
+        first.consume(length);
+        second.consume(length);
+    }
 }
 
 /// Returns the folder at `path` or above it that is a repository of its own, such as a
@@ -176,6 +211,20 @@ mod tests {
         assert!(has_file(root, Path::new("a/d")).unwrap());
         assert!(!has_file(root, Path::new("link/d")).unwrap());
         assert!(!has_file(root, Path::new("a")).unwrap());
+        fs::create_dir(root.join("empty")).unwrap();
+        for (path, expected) in [
+            ("a", true),
+            ("empty", false),
+            ("a/d", false),
+            ("link", false),
+        ] {
+            assert_eq!(
+                has_entries(root, Path::new(path)).unwrap(),
+                expected,
+                "{path}"
+            );
+        }
+        assert!(!has_entries(root, Path::new("missing")).unwrap());
     }
 
     #[test]
@@ -197,6 +246,30 @@ mod tests {
             assert_eq!(around(path).as_deref(), Some(Path::new("nested")), "{path}");
         }
         assert_eq!(around("e/module/x").as_deref(), Some(Path::new("e/module")));
+    }
+
+    #[test]
+    fn compares_the_content_of_files_and_links() {
+        /// More bytes than one part of a file.
+        const LENGTH: usize = 20_000;
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        let mut content = vec![b'a'; LENGTH];
+        fs::write(path("a"), &content).unwrap();
+        fs::write(path("b"), &content).unwrap();
+        content[LENGTH - 1] = b'b';
+        fs::write(path("c"), &content).unwrap();
+        fs::write(path("d"), &content[1..]).unwrap();
+        symlink("a", path("link")).unwrap();
+        symlink("a", path("same")).unwrap();
+        symlink("b", path("other")).unwrap();
+        let is_same = |first: &str, second: &str| has_same_content(&path(first), &path(second));
+        assert!(is_same("a", "b").unwrap());
+        assert!(is_same("link", "same").unwrap());
+        for (first, second) in [("a", "c"), ("c", "d"), ("link", "other"), ("a", "link")] {
+            assert!(!is_same(first, second).unwrap(), "{first}, {second}");
+        }
+        assert!(is_same("a", "missing").is_err());
     }
 
     #[test]

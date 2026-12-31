@@ -281,3 +281,46 @@ fn the_undo_of_patches_keeps_a_file_that_no_patch_contains() {
     done(repository, &proceed(repository));
     check_steps(repository, &before);
 }
+
+/// Git writes each file of the current commit again when it puts the changes aside, also a
+/// file that the user removed only from the index.
+#[test]
+fn an_undo_returns_the_changes_of_a_file_that_git_does_not_track_any_more() {
+    for name in ["save", "save all", "merge", "merge with a conflict"] {
+        for is_ignored in [false, true] {
+            println!("{name}, {is_ignored}");
+            let test = two_branches();
+            let repository = test.repository();
+            test.git(&["config", "merge.autoStash", "true"]);
+            test.commit_file("folder/settings.txt", "old\n", "Add settings");
+            test.git(&["rm", "--cached", "kept.txt", "folder/settings.txt"]);
+            test.write("kept.txt", "mine\n");
+            test.write("folder/settings.txt", "mine\n");
+            test.write("main.txt", "mine\n");
+            if name.ends_with("conflict") {
+                test.write("shared.txt", "1\n2\n3\n4\nmine\n");
+            }
+            if is_ignored {
+                test.write(".git/info/exclude", "kept.txt\nfolder/\n");
+            }
+            let before = state(repository);
+            let is_merge = name.starts_with("merge");
+            let operation = if is_merge {
+                merge(repository, "feature", MergeMode::Automatic)
+            } else {
+                Operation::SaveStash {
+                    message: "Mine".to_owned(),
+                    includes_untracked: name == "save all",
+                }
+            };
+            let result = repository.perform(&operation, &Control::default()).result;
+            // Git puts the changes aside, but a merge replaces only ignored files.
+            assert_eq!(result.is_err(), is_merge && !is_ignored, "{result:?}");
+            assert_eq!(
+                stash_ids(repository).len(),
+                usize::from(name != "merge" || !is_ignored)
+            );
+            check_steps(repository, &before);
+        }
+    }
+}

@@ -75,6 +75,31 @@ fn large_files_come_back() {
     round_trip(repository, &commit_all(&test, "Change large files"));
 }
 
+/// The commit contains the content itself, because the file is older than the use of Git LFS.
+#[test]
+fn the_changes_of_a_large_file_without_a_pointer_come_back() {
+    let Some(git) = git_with_lfs() else {
+        return;
+    };
+    let test = TestRepository::with_git(&git);
+    let repository = test.repository();
+    stashes::keep_index_old(&test);
+    test.git(&["lfs", "install", "--local"]);
+    test.commit_file("data.bin", "one\n", "Start");
+    test.git(&["lfs", "track", "*.bin"]);
+    test.git(&["add", ".gitattributes"]);
+    test.git(&["commit", "--message", "Use Git LFS"]);
+    test.write("data.bin", "changed\n");
+    let save = Operation::SaveStash {
+        message: String::new(),
+        includes_untracked: false,
+    };
+    for operation in [save, reset(repository, "HEAD", ResetMode::Hard)] {
+        round_trip(repository, &operation);
+        assert_eq!(test.read("data.bin").as_deref(), Some("changed\n"));
+    }
+}
+
 #[test]
 fn a_part_of_a_large_file_cannot_change() {
     let Some(test) = with_large_file() else {

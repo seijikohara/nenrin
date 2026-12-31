@@ -5,6 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs::{self, File},
     io,
     os::unix::ffi::OsStrExt as _,
@@ -16,7 +17,7 @@ use tempfile::TempDir;
 
 use crate::{
     Control, Error, Head, Oid, Repository,
-    disk::{file_id, has_file, is_trackable, lowercase},
+    disk::{file_id, has_entries, has_file, is_trackable, lowercase},
     git::{Call, path_from_bytes},
     invocation::nul_separated,
 };
@@ -412,7 +413,7 @@ impl Repository {
     ///
     /// With `includes_untracked`, the stash must also contain all untracked files of the
     /// snapshot. Otherwise it must contain none, because Git does not put them aside for an
-    /// operation.
+    /// operation. A file that the user removed only from the index is a part of the changes.
     pub(crate) fn contains_changes(
         &self,
         stash: Oid,
@@ -438,24 +439,30 @@ impl Repository {
         let unstaged = self.changes_between(index.tree, files)?;
         let is_untracked = |path: &PathBuf| matches!(unstaged.get(path), Some((None, _)));
         let mut different = self.changes_between(stash, files)?;
+        // The untracked files that only the third parent can contain.
+        let mut separate = BTreeSet::new();
         if !different.is_empty() {
             let tags = self.tracked_files()?;
             different.retain(|path, (stashed, _)| {
-                let is_untracked = stashed.is_none() && is_untracked(path);
+                if stashed.is_none() && is_untracked(path) {
+                    separate.insert(path.clone());
+                    return false;
+                }
                 // Git does not notice changes of hidden files, but a snapshot contains them.
-                !is_untracked && !tags.get(path).is_some_and(|tag| is_hidden(*tag))
+                !tags.get(path).is_some_and(|tag| is_hidden(*tag))
             });
         }
         if !different.is_empty() {
             return Ok(false);
         }
         let Some(stored) = stored else {
-            return Ok(!includes_untracked || !unstaged.keys().any(is_untracked));
+            return Ok(!includes_untracked || separate.is_empty());
         };
         // All files in the tree have their content from the snapshot, and no file is missing.
         let others = self.changes_between(stored, files)?;
         let mut others = others.iter();
-        Ok(includes_untracked && others.all(|(path, (it, _))| it.is_none() && !is_untracked(path)))
+        Ok(includes_untracked
+            && others.all(|(path, (it, _))| it.is_none() && !separate.contains(path)))
     }
 
     /// Lists the parents of a commit.
@@ -480,8 +487,18 @@ impl Repository {
 
     /// Lists the files that Git does not track, also the ones that it ignores. A folder
     /// without a tracked file is one entry, so its size does not matter.
+    ///
+    /// The list also contains the submodules with a file, because Git does not list the files in
+    /// them. The user can replace a submodule by a usual folder with the same files.
     pub(crate) fn untracked_names(&self) -> Result<Vec<PathBuf>, Error> {
-        let names = self.paths(["ls-files", "--others", "--directory", "-z"])?;
+        let mut names = self.paths(["ls-files", "--others", "--directory", "-z"])?;
+        let index = self.call(["ls-files", "--stage", "-z"]).output()?;
+        for submodule in parse_entries(&index).1 {
+            // Git can create files in an empty folder. An undo must delete them.
+            if has_entries(self.root(), &submodule)? {
+                names.insert(submodule);
+            }
+        }
         Ok(names.into_iter().collect())
     }
 
@@ -518,7 +535,7 @@ impl Repository {
     /// Reads paths that end with NUL.
     pub(crate) fn paths<I>(&self, arguments: I) -> Result<BTreeSet<PathBuf>, Error>
     where
-        I: IntoIterator<Item: Into<std::ffi::OsString>>,
+        I: IntoIterator<Item: Into<OsString>>,
     {
         self.call(arguments)
             .output()
@@ -761,6 +778,28 @@ impl<'a> TemporaryIndex<'a> {
             .input(paths)
             .run(&Control::default())
             .map(drop)
+    }
+
+    /// Writes files from the index to another folder, as a checkout writes them. A file is
+    /// missing afterwards if its filter fails.
+    pub fn copy_files(&self, paths: &[PathBuf], folder: &Path) {
+        let mut prefix = OsString::from("--prefix=");
+        prefix.push(folder);
+        prefix.push("/");
+        let call = self
+            .call(["checkout-index", "--force", "-z", "--stdin"])
+            .args([prefix])
+            .input(nul_separated(paths));
+        if let Err(error) = call.output() {
+            if let [path] = paths {
+                log::warn!("Git cannot write {} again: {error}", path.display());
+                return;
+            }
+            // The first error ends the run. The other files need another one.
+            let (first, second) = paths.split_at(paths.len() / 2);
+            self.copy_files(first, folder);
+            self.copy_files(second, folder);
+        }
     }
 
     pub fn write_tree(&self) -> Result<Oid, Error> {
