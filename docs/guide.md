@@ -582,7 +582,10 @@ Connect the disk, and open the worktree again.
 
 To remove several worktrees, click **Remove 2 finished worktrees…**. The button appears if at least two worktrees are finished.
 A worktree is finished if it has no changes and the default branch contains its own commits.
-After a fast-forward, Nenrin finds the commits in the reflog of the branch. Without a reflog, the branch counts as new.
+After a fast-forward, the latest entry in the reflog of the branch decides:
+
+- **Finished:** The entry is a commit, a cherry-pick, a revert, a patch, or a rebase of commits.
+- **New:** The entry is another movement, such as a reset or a fast-forward to the default branch. A branch without a reflog also counts as new.
 
 Nenrin does not remove these worktrees:
 

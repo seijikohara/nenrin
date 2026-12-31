@@ -1,7 +1,7 @@
 //! The working trees of a repository.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ops::ControlFlow,
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
@@ -15,10 +15,12 @@ use crate::{
 
 /// The first words of reflog entries for a new commit on the branch.
 const COMMIT_ACTIONS: [&str; 4] = ["am", "cherry-pick", "commit", "revert"];
-/// The part of reflog entries for a merge that is not a fast-forward.
-const MERGE_COMMIT: &str = ": Merge made by ";
-/// The part of reflog entries for a completed rebase, also of a pull.
+/// The first words of reflog entries for a rebase.
+const REBASE_ACTIONS: [&str; 2] = ["pull", "rebase"];
+/// The part of reflog entries for a completed rebase.
 const REBASE_END: &str = " (finish): ";
+/// The part of reflog entries for a completed rebase before the hash of the new position.
+const REBASE_POSITION: &str = " onto ";
 
 /// A working tree of a repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,8 +63,8 @@ pub struct WorktreeOverview {
     pub merged: Merged,
     /// Whether the branch has commits that nobody made on the default branch. A new
     /// branch has none, but its state is also [`Merged::Commits`]. After a
-    /// fast-forward, only the reflog of the branch contains the answer. Without a
-    /// reflog, the value is `false`.
+    /// fast-forward, only the latest entry in the reflog of the branch contains the
+    /// answer. Without a reflog, the value is `false`.
     pub has_own_commits: bool,
     /// The first line of the message of the latest commit.
     pub subject: String,
@@ -244,7 +246,7 @@ impl Repository {
                 (Merged::Commits, Some(tip), Some(default)) => {
                     !self.is_on_direct_line(tip, default.tip)?
                         || match worktree.head.branch() {
-                            Some(branch) => self.has_commits_in_reflog(branch, tip)?,
+                            Some(branch) => self.has_commit_in_reflog(branch, tip)?,
                             None => false,
                         }
                 }
@@ -294,36 +296,30 @@ impl Repository {
         Ok(if is_same { Merged::Changes } else { Merged::No })
     }
 
-    /// Returns whether somebody made a commit on the branch that `tip` still contains.
+    /// Returns whether the latest movement of the branch to `tip` made a commit.
     ///
-    /// Other movements are no work: a new branch can also follow the default branch. The
-    /// answer is `false` without a reflog.
-    fn has_commits_in_reflog(&self, branch: &str, tip: Oid) -> Result<bool, Error> {
-        let log = self
-            .call(["log", "--walk-reflogs", "--format=%H %gs"])
+    /// Other movements are no work: a new branch can follow the default branch, and the
+    /// user can start the next work in the same folder. The answer is `false` without a
+    /// reflog, and also for an unknown movement.
+    fn has_commit_in_reflog(&self, branch: &str, tip: Oid) -> Result<bool, Error> {
+        let latest = self
+            .call(["log", "--walk-reflogs", "--max-count=1", "--format=%H %gs"])
             .args([&format!("refs/heads/{branch}"), "--"])
             .text()?;
-        let mut commits = Vec::new();
-        // The newest entry is the first.
-        for entry in log.lines().rev() {
-            let (id, text) = entry.split_once(' ').unwrap_or((entry, ""));
-            let action = text.split([' ', ':']).next().unwrap_or_default();
-            let creates = COMMIT_ACTIONS.contains(&action) || text.contains(MERGE_COMMIT);
-            // A rebase copies the earlier commits.
-            if creates || (!commits.is_empty() && text.contains(REBASE_END)) {
-                commits.push(id);
-            }
-        }
-        if commits.is_empty() {
+        let Some((id, text)) = latest.trim_end().split_once(' ') else {
             return Ok(false);
-        }
-        let ids: String = commits.iter().map(|id| format!("{id}\n")).collect();
-        let lost = self
-            .call(["rev-list", "--stdin"])
-            .input(format!("{ids}^{tip}\n"))
-            .text()?;
-        let lost: HashSet<&str> = lost.lines().collect();
-        Ok(commits.iter().any(|id| !lost.contains(id)))
+        };
+        let action = text.split([' ', ':']).next().unwrap_or_default();
+        // A rebase without a commit moves the branch only to the new position.
+        let has_rebased_commits = || {
+            let position = text
+                .split_once(REBASE_END)
+                .and_then(|(_, names)| names.rsplit_once(REBASE_POSITION));
+            position.is_some_and(|(_, position)| position != id)
+        };
+        let is_commit = COMMIT_ACTIONS.contains(&action)
+            || (REBASE_ACTIONS.contains(&action) && has_rebased_commits());
+        Ok(is_commit && id == tip.to_string())
     }
 
     /// Returns whether the first parents of `tip` lead to its ancestor `id`.
@@ -602,6 +598,92 @@ mod tests {
         test.git(&["merge", "--ff-only", "rebased"]);
         // Git sorts the working trees: merged, moved, rebased, reverted, updated.
         assert_eq!(own_commits(&test), [true, false, true, false, false]);
+    }
+
+    #[test]
+    fn a_used_working_tree_starts_new_work() {
+        let test = TestRepository::new();
+        test.commit("Start");
+        let next: [(&str, &[&str]); 5] = [
+            ("fast-forward", &["merge", "--ff-only", "main"]),
+            ("pull", &["pull", "--ff-only", ".", "main"]),
+            ("rebased", &["rebase", "main"]),
+            ("recreated", &["switch", "-C", "recreated", "main"]),
+            ("reset", &["reset", "--hard", "main"]),
+        ];
+        let paths = next.map(|(name, _)| {
+            let path = add(&test, name, &["-b", name]);
+            commit_in(&test, &path, name, "Work");
+            // The next branch starts from the merged work.
+            test.git(&["merge", "--ff-only", name]);
+            path
+        });
+        assert_eq!(own_commits(&test), [true; 5]);
+        test.commit("Later work");
+        assert_eq!(own_commits(&test), [true; 5]);
+        for (path, (_, arguments)) in paths.iter().zip(next) {
+            test.git_in(path, arguments);
+        }
+        assert_eq!(own_commits(&test), [false; 5]);
+
+        // The next work is complete, too.
+        commit_in(&test, &paths[4], "next", "Next work");
+        test.git(&["merge", "--ff-only", "reset"]);
+        assert_eq!(own_commits(&test), [false, false, false, false, true]);
+    }
+
+    #[test]
+    fn each_way_to_make_a_commit_is_work() {
+        let test = TestRepository::new();
+        test.commit_file("a", "start\n", "Start");
+        let path = add(&test, "topic", &["-b", "topic"]);
+        let conflict = |arguments: &[&str]| {
+            let call = test.repository().git().call(&path, arguments);
+            assert!(call.run(&Default::default()).is_err(), "{arguments:?}");
+            fs::write(path.join("a"), "resolved\n").unwrap();
+            test.git_in(&path, &["add", "a"]);
+        };
+        let check = |name: &str| {
+            test.git(&["merge", "--ff-only", "topic"]);
+            assert_eq!(own_commits(&test), [true], "{name}");
+            // The next step starts without work.
+            test.commit(name);
+            test.git_in(&path, &["reset", "--hard", "main"]);
+            assert_eq!(own_commits(&test), [false], "{name}");
+        };
+        commit_in(&test, &path, "b", "Work");
+        test.git_in(&path, &["commit", "--amend", "--message", "Better work"]);
+        check("commit (amend)");
+        test.git_in(&path, &["revert", "--no-edit", "main~1"]);
+        check("revert");
+
+        test.git(&["switch", "--create", "other"]);
+        test.commit_file("a", "other\n", "Change the file");
+        test.commit_file("c", "", "Add a file");
+        test.commit_file("d", "text\n", "Add another file");
+        let patch = test.beside("patch");
+        fs::write(&patch, test.git(&["format-patch", "--stdout", "-1"])).unwrap();
+        test.git(&["switch", "main"]);
+        test.git_in(&path, &["cherry-pick", "other~1"]);
+        check("cherry-pick");
+        test.git_in(&path, &["am", &patch.to_string_lossy()]);
+        check("am");
+        test.commit_file("a", "main\n", "Change the same line");
+        test.git_in(&path, &["reset", "--hard", "main"]);
+        conflict(&["merge", "other"]);
+        test.git_in(&path, &["commit", "--no-edit"]);
+        check("commit (merge)");
+
+        for pulls in [false, true] {
+            commit_in(&test, &path, &format!("pulls {pulls}"), "Work");
+            test.commit("Other work");
+            if pulls {
+                test.git_in(&path, &["pull", "--rebase", ".", "main"]);
+            } else {
+                test.git_in(&path, &["rebase", "main"]);
+            }
+            check("rebase");
+        }
     }
 
     #[test]
