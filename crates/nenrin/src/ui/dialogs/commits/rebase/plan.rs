@@ -1,6 +1,8 @@
 //! The order and the actions of the commits in a rebase.
 
-use nenrin_git::{Commit, RebaseAction, RebaseStep};
+use std::collections::HashMap;
+
+use nenrin_git::{Commit, Oid, RebaseAction, RebaseStep};
 
 /// What the user selected for a commit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -108,17 +110,24 @@ impl Plan {
     /// Lists the commits in the order of earlier steps, and with the same choices. A
     /// commit without a step follows the others.
     pub fn new(commits: Vec<Commit>, earlier: &[RebaseStep]) -> Self {
-        let position = |step: &Step| earlier.iter().position(|it| it.id == step.commit.id);
+        let earlier: HashMap<Oid, (usize, Choice)> = earlier
+            .iter()
+            .enumerate()
+            .map(|(position, step)| (step.id, (position, Choice::of(step))))
+            .collect();
         let steps = commits.into_iter().enumerate().map(|(original, commit)| {
-            let step = earlier.iter().find(|step| step.id == commit.id);
+            let known = earlier.get(&commit.id);
             Step {
-                choice: step.map(Choice::of).unwrap_or_default(),
+                choice: known.map(|(_, choice)| *choice).unwrap_or_default(),
                 commit,
                 original,
             }
         });
         let mut steps: Vec<_> = steps.collect();
-        steps.sort_by_key(|step| position(step).unwrap_or(usize::MAX));
+        steps.sort_by_key(|step| {
+            let known = earlier.get(&step.commit.id);
+            known.map_or(usize::MAX, |(position, _)| *position)
+        });
         Self { steps }
     }
 

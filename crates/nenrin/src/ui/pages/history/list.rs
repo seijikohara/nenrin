@@ -4,22 +4,23 @@ use std::{collections::HashMap, ops::Range};
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Rems,
-    Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window,
+    InteractiveElement as _, IntoElement, Modifiers, MouseButton, OngoingScroll,
+    ParentElement as _, Pixels, Rems, Render, Role, ScrollEvent, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
+    bounds,
     component::{
         ActiveTheme as _, button::Button, h_flex, list::ListItem, menu::ContextMenuExt as _,
         scroll::Scrollbar, tooltip::Tooltip,
     },
-    div,
+    div, point,
     prelude::FluentBuilder as _,
-    px, rems, uniform_list,
+    px, rems, size, uniform_list,
 };
 use nenrin_git::{Commit, Error, Filter, GraphRow, Half, LogQuery, Oid, Scope};
 
 use super::{
     details::Subject,
-    graph::{self, Node, graph},
+    graph::{self, GraphScroll, Node, graph},
     labels::{self, Label},
     rows::{Reading, Rows},
 };
@@ -49,6 +50,12 @@ const WIDTH_FOR_AUTHOR: Rems = rems(33.);
 const WIDTH_FOR_ID: Rems = rems(46.);
 /// The largest part of the list that the lines of the history can take.
 const GRAPH_SHARE: f32 = 0.3;
+/// The largest width of the lines until the width of the list is known.
+const FIRST_GRAPH_WIDTH: Pixels = px(140.);
+/// The space before the lines of the history.
+const GRAPH_MARGIN: Pixels = px(8.);
+/// The space before the text of a row without lines.
+const TEXT_MARGIN: Pixels = px(16.);
 /// The number of names beside a commit in a narrow and in a wide list.
 const LABEL_LIMITS: (usize, usize) = (1, 2);
 
@@ -93,6 +100,10 @@ pub struct CommitList {
     /// The rows that the last frame contained.
     visible: Range<usize>,
     scroll: UniformListScrollHandle,
+    /// The visible lanes of a graph that needs more space than the list has.
+    pub(super) graph_scroll: GraphScroll,
+    /// The direction of the running gesture on the trackpad.
+    gesture: OngoingScroll,
     focus: FocusHandle,
     _refresh: Subscription,
 }
@@ -145,6 +156,8 @@ impl CommitList {
             wanted: None,
             visible: 0..0,
             scroll: UniformListScrollHandle::new(),
+            graph_scroll: GraphScroll::default(),
+            gesture: OngoingScroll::default(),
             focus: cx.focus_handle().tab_stop(true),
             _refresh: refresh,
         }
@@ -174,6 +187,7 @@ impl CommitList {
         self.selection.clear();
         self.wanted = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.graph_scroll.reset();
         self.read(false, cx);
         cx.emit(ListEvent::Selected);
     }
@@ -326,6 +340,40 @@ impl CommitList {
         self.wanted = None;
         let row = position + usize::from(self.has_changes_row());
         self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        self.show_lane(position);
+    }
+
+    /// Moves the graph so that it shows the circle of a commit.
+    fn show_lane(&self, position: usize) {
+        if let Some(row) = self.rows.graph.get(position) {
+            self.update_graph_scroll();
+            self.graph_scroll.show(row.lane);
+        }
+    }
+
+    /// Tells the graph the number of its lanes and its place in the window.
+    fn update_graph_scroll(&self) {
+        let Some(width) = self.graph_width() else {
+            return;
+        };
+        let list = self.scroll.0.borrow().base_handle.bounds();
+        let origin = point(list.left() + GRAPH_MARGIN, list.top());
+        let column = bounds(origin, size(width, list.size.height));
+        self.graph_scroll.set_size(self.rows.lanes, column);
+    }
+
+    /// Moves the graph during a horizontal gesture. The list handles the other gestures.
+    fn scroll_graph(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let mut delta = event.delta.pixel_delta(window.line_height());
+        self.gesture.filter(&mut delta, event.touch_phase);
+        if delta.x == px(0.) {
+            return;
+        }
+        // The list would interpret the movement as a vertical one.
+        cx.stop_propagation();
+        if self.graph_scroll.move_by(delta.x) {
+            cx.notify();
+        }
     }
 
     /// Returns whether the first row stands for the changes without a commit.
@@ -359,6 +407,10 @@ impl CommitList {
 
     fn change_selection(&mut self, cx: &mut Context<Self>) {
         self.wanted = None;
+        let cursor = self.selection.cursor();
+        if let Some(position) = cursor.and_then(|id| self.rows.position(*id)) {
+            self.show_lane(position);
+        }
         cx.emit(ListEvent::Selected);
         cx.notify();
     }
@@ -404,11 +456,10 @@ impl CommitList {
     fn graph_width(&self) -> Option<Pixels> {
         (self.query.filter == Filter::None).then(|| {
             let width = self.width();
-            // The width of the list is unknown before the first frame.
             let limit = if width > px(0.) {
                 width * GRAPH_SHARE
             } else {
-                Pixels::MAX
+                FIRST_GRAPH_WIDTH
             };
             graph::width(self.rows.lanes, limit)
         })
@@ -416,6 +467,12 @@ impl CommitList {
 
     fn width(&self) -> Pixels {
         self.scroll.0.borrow().base_handle.bounds().size.width
+    }
+
+    /// Returns the number of the first visible row.
+    #[cfg(test)]
+    pub fn first_row(&self) -> usize {
+        self.visible.start
     }
 
     /// Returns whether a line connects the changes with the first commit.
@@ -433,9 +490,9 @@ impl CommitList {
             .h(px(ROW_HEIGHT))
             .py_0()
             .pl(if self.graph_width().is_some() {
-                px(8.)
+                GRAPH_MARGIN
             } else {
-                px(16.)
+                TEXT_MARGIN
             })
             // The scrollbar covers the end of the row.
             .pr_4()
@@ -448,7 +505,13 @@ impl CommitList {
                             .h_full()
                             .w(width)
                             .overflow_hidden()
-                            .child(graph(&GraphRow::default(), Node::Changes, connection, cx))
+                            .child(graph(
+                                &GraphRow::default(),
+                                Node::Changes,
+                                connection,
+                                &self.graph_scroll,
+                                cx,
+                            ))
                     }))
                     .child(div().flex_none().child("Uncommitted changes"))
                     .child(caption(files, cx)),
@@ -494,7 +557,7 @@ impl CommitList {
                             .h_full()
                             .w(width)
                             .overflow_hidden()
-                            .child(graph(row, node, connection, cx))
+                            .child(graph(row, node, connection, &self.graph_scroll, cx))
                     }),
             )
             .when(!labels.is_empty(), |this| {
@@ -544,9 +607,9 @@ impl CommitList {
             .h(px(ROW_HEIGHT))
             .py_0()
             .pl(if self.graph_width().is_some() {
-                px(8.)
+                GRAPH_MARGIN
             } else {
-                px(16.)
+                TEXT_MARGIN
             })
             // The scrollbar covers the end of the row.
             .pr_4()
@@ -713,11 +776,20 @@ impl Render for CommitList {
         if count == 0 {
             return list.child(self.render_empty(cx)).into_any_element();
         }
+        self.update_graph_scroll();
+        let scrolls = self.graph_width().is_some() && self.graph_scroll.is_needed();
         list.child(
             uniform_list("rows", count, cx.processor(Self::render_rows))
                 .size_full()
                 .track_scroll(&self.scroll),
         )
+        .when(scrolls, |this| {
+            let events = div().absolute().inset_0();
+            this.child(events.on_scroll(cx.listener(|this, event, window, cx| {
+                this.scroll_graph(event, window, cx);
+            })))
+            .child(Scrollbar::horizontal(&self.graph_scroll))
+        })
         .child(Scrollbar::vertical(&self.scroll))
         .into_any_element()
     }

@@ -11,6 +11,8 @@ use crate::ui::held_keys;
 pub const WINDOW_CONTEXT: &str = "Nenrin";
 /// The key context of a list with rows that the user can select.
 pub const LIST_CONTEXT: &str = "NenrinList";
+/// The key context of the editor for the result of a conflict.
+pub const EDITOR_CONTEXT: &str = "NenrinEditor";
 
 /// The website of the project.
 pub const WEBSITE: &str = env!("CARGO_PKG_REPOSITORY");
@@ -138,6 +140,8 @@ actions!(
         Remove,
         /// Copies the main value of the selected row.
         CopyRow,
+        /// Writes the result of a conflict to its file.
+        SaveResult,
     ]
 );
 
@@ -210,6 +214,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("backspace", Remove, list),
         KeyBinding::new("delete", Remove, list),
         KeyBinding::new("cmd-c", CopyRow, list),
+        KeyBinding::new("cmd-s", SaveResult, Some(EDITOR_CONTEXT)),
     ]);
     held_keys::init(cx);
     cx.set_menus(menus());

@@ -52,15 +52,16 @@ const MESSAGE_ROWS: usize = 4;
 struct Source {
     /// The position with the commits.
     head: Head,
-    /// The commit before the first one.
-    base: Oid,
+    /// The commit before the first one. The first commit of the branch has none.
+    base: Option<Oid>,
     commits: Vec<Commit>,
     /// The number of merges that the rebase removes.
     merges: usize,
 }
 
-/// Reads the commits after `base`, and lets the user change them.
-pub fn open(model: &Entity<RepositoryModel>, base: Oid, window: &mut Window, cx: &mut App) {
+/// Reads the commits after `base`, and lets the user change them. `None` starts at the
+/// first commit of the branch.
+pub fn open(model: &Entity<RepositoryModel>, base: Option<Oid>, window: &mut Window, cx: &mut App) {
     let read = move |repository: &Repository| Source::read(repository.head()?, base, repository);
     open_source(model, read, Vec::new(), window, cx);
 }
@@ -69,7 +70,7 @@ pub fn open(model: &Entity<RepositoryModel>, base: Oid, window: &mut Window, cx:
 /// the branch had changed. The user keeps the steps, and new commits enter the list.
 pub fn open_again(
     model: &Entity<RepositoryModel>,
-    base: Oid,
+    base: Option<Oid>,
     steps: Vec<RebaseStep>,
     head: Head,
     window: &mut Window,
@@ -131,7 +132,7 @@ fn open_source(
 
 impl Source {
     /// Returns `None` if the commits of `head` do not contain `base`.
-    fn read(head: Head, base: Oid, repository: &Repository) -> Result<Option<Self>, Error> {
+    fn read(head: Head, base: Option<Oid>, repository: &Repository) -> Result<Option<Self>, Error> {
         let Some(tip) = head.commit() else {
             return Ok(None);
         };
@@ -139,7 +140,7 @@ impl Source {
             return Ok(None);
         };
         Ok(Some(Self {
-            commits: repository.commits_to_rebase(Some(base), tip)?,
+            commits: repository.commits_to_rebase(base, tip)?,
             head,
             base,
             merges,
@@ -150,7 +151,7 @@ impl Source {
 struct Rebase {
     model: Entity<RepositoryModel>,
     head: Head,
-    base: Oid,
+    base: Option<Oid>,
     plan: Plan,
     /// The number of merges that the rebase removes.
     merges: usize,
@@ -178,9 +179,12 @@ impl Form for Rebase {
         if let Some(problem) = self.plan.problem() {
             return Err(problem.into());
         }
+        if self.base.is_none() && self.plan.result_count() == 0 {
+            return Err("The branch needs at least one commit".into());
+        }
         let steps = self.plan.steps().iter();
         Ok(Operation::RebaseCommits {
-            base: Some(self.base),
+            base: self.base,
             steps: steps
                 .map(|step| self.step(step, cx))
                 .collect::<Result<_, _>>()?,

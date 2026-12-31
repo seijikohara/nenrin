@@ -11,9 +11,9 @@ use gpui_kit::{
     },
     div, px,
 };
-use nenrin_git::{Error, Operation, Outcome};
+use nenrin_git::{Error, JournalEntry, Operation, Outcome};
 
-use super::elements::copy;
+use super::{dialogs, elements::copy};
 use crate::model::{Destination, Page, Report, RepositoryModel, Request};
 
 /// The time that a message with the button Undo stays visible.
@@ -67,7 +67,7 @@ pub fn show(
             };
             let notice = notice(NotificationType::Success, title, message);
             let notice = match undoable {
-                Some(entry) => with_undo(notice, entry.id, model.clone()).timeout(Some(UNDO_TIME)),
+                Some(entry) => with_undo(notice, entry, model).timeout(Some(UNDO_TIME)),
                 None => notice,
             };
             push(notice, window, cx);
@@ -92,7 +92,7 @@ pub fn show(
             let notice = notice(NotificationType::Warning, title, remains.clone());
             // The user has to read where the uncommitted changes are.
             let notice = match undoable {
-                Some(entry) => with_undo(notice, entry.id, model.clone()),
+                Some(entry) => with_undo(notice, entry, model),
                 None => notice,
             };
             push(notice.autohide(false), window, cx);
@@ -113,14 +113,14 @@ pub fn show_error(
     push(failure(title, error), window, cx);
 }
 
-/// Explains why the app does not quit: it cannot save the message of the next commit.
-/// The user can copy the message, or quit again.
+/// Explains why the app does not quit: it cannot save the text of the user.
+/// The user can copy the text, or quit again.
 pub fn refuse_to_quit(error: io::Error, window: &mut Window, cx: &mut App) {
     let reason = sentence(&error.to_string());
-    let message = format!("{reason}. Copy the message, or quit again to discard it.");
+    let message = format!("{reason}. Copy the text, or quit again to discard it.");
     let notice = notice(
         NotificationType::Error,
-        "Nenrin cannot save your message",
+        "Nenrin cannot save your text",
         message,
     );
     push(notice.autohide(false), window, cx);
@@ -136,7 +136,25 @@ pub fn inform(
     push(notice(NotificationType::Info, title, message), window, cx);
 }
 
-/// Removes the message with the button Undo before the window shows another repository.
+/// Informs the user about an operation that ended together with the app. The button shows
+/// what the undo changes, because it can also remove later work.
+pub fn offer_recovery(
+    entry: &JournalEntry,
+    model: &Entity<RepositoryModel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let notice = notice(
+        NotificationType::Warning,
+        format!("Nenrin stopped during “{}”", entry.title),
+        "You can return to the state before the operation.",
+    );
+    let notice = with_undo(notice, entry, model);
+    push(notice.autohide(false), window, cx);
+}
+
+/// Removes the message with the button Undo, for example before the window shows another
+/// repository.
 pub fn forget_undo(window: &mut Window, cx: &mut App) {
     window.remove_notification::<UndoNotice>(cx);
 }
@@ -184,17 +202,26 @@ fn notice(
     }
 }
 
-/// Adds the button Undo to the message about the operation with the number `id`.
-fn with_undo(notice: Notification, id: u64, model: Entity<RepositoryModel>) -> Notification {
+/// Adds the button Undo to the message about an operation.
+fn with_undo(
+    notice: Notification,
+    entry: &JournalEntry,
+    model: &Entity<RepositoryModel>,
+) -> Notification {
+    let (entry, model) = (entry.clone(), model.clone());
     notice.id::<UndoNotice>().action(move |_, _, cx| {
-        let model = model.clone();
+        let (entry, model) = (entry.clone(), model.clone());
         Button::new("undo-operation")
             .outline()
             .small()
-            .label("Undo")
+            .label(if entry.is_unfinished {
+                "Restore…"
+            } else {
+                "Undo"
+            })
             .on_click(cx.listener(move |notice, _, window, cx| {
-                model.update(cx, |model, cx| model.undo(id, cx));
                 notice.dismiss(window, cx);
+                dialogs::recovery::undo(&entry, &model, window, cx);
             }))
     })
 }
@@ -282,7 +309,7 @@ fn excerpt(message: &str) -> String {
 }
 
 /// Starts a message with a capital letter.
-fn sentence(message: &str) -> String {
+pub fn sentence(message: &str) -> String {
     let mut letters = message.chars();
     match letters.next() {
         Some(first) => first.to_uppercase().chain(letters).collect(),

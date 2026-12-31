@@ -4,7 +4,9 @@ use std::{
     fs,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     io,
+    os::unix::fs::MetadataExt as _,
     path::Path,
+    time::UNIX_EPOCH,
 };
 
 use serde::{Deserialize, Serialize};
@@ -30,6 +32,34 @@ const STEP_FILES: [&str; 8] = [
 /// next commit, and every other operation, has another number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepId(u64);
+
+/// The identity of the file or the folder in which Git keeps an interrupted operation.
+///
+/// Git creates it once at the start of the operation, and deletes it at the end. The same
+/// operation has another mark after an abort and a new start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Mark {
+    inode: u64,
+    /// The time of the creation in seconds since 1970, and the nanoseconds.
+    created_at: (u64, u32),
+}
+
+impl Mark {
+    /// Returns `None` if the file does not exist.
+    fn read(path: &Path) -> io::Result<Option<Self>> {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let time = metadata.created()?.duration_since(UNIX_EPOCH);
+        let time = time.unwrap_or_default();
+        Ok(Some(Self {
+            inode: metadata.ino(),
+            created_at: (time.as_secs(), time.subsec_nanos()),
+        }))
+    }
+}
 
 /// The kind of an interrupted operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -66,6 +96,8 @@ impl InterruptionKind {
     }
 }
 
+/// The file with the commit before the copy or the reversal of several commits.
+const SEQUENCE_START: &str = "sequencer/head";
 /// The name of the commit with the changes that a merge put aside.
 const MERGE_AUTOSTASH: &str = "MERGE_AUTOSTASH";
 /// The files with the changes that a rebase put aside.
@@ -75,9 +107,11 @@ const REBASE_AUTOSTASHES: [&str; 2] = ["rebase-merge/autostash", "rebase-apply/a
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Interruption {
     pub kind: InterruptionKind,
-    /// A text that is the same in all steps of the operation. It contains the
-    /// commit before the operation, and the commit that Git combines with it.
+    /// A text that is the same in all steps of the operation. It contains the commit before
+    /// the operation, or the commit that Git combines with the branch. A rebase has both.
     pub identity: String,
+    /// The mark is `None` if Git keeps the operation in no file of its own.
+    pub mark: Option<Mark>,
     /// Whether Git can continue and abort the operation. A run that ends early can
     /// leave only a part of the files that Git needs.
     pub is_usable: bool,
@@ -117,17 +151,28 @@ impl Repository {
         } else {
             return Ok(None);
         };
+        let mark = match kind {
+            InterruptionKind::Rebase if exists("rebase-merge") => "rebase-merge",
+            InterruptionKind::Rebase | InterruptionKind::Patches => "rebase-apply",
+            InterruptionKind::Merge => "MERGE_HEAD",
+            // The other files change with every commit of a sequence.
+            _ if exists("sequencer") => "sequencer",
+            // The storage format `reftable` has no files for single commits.
+            _ if self.has_reftable() => "MERGE_MSG",
+            InterruptionKind::CherryPick => "CHERRY_PICK_HEAD",
+            InterruptionKind::Revert => "REVERT_HEAD",
+        };
         let names: &[&str] = match kind {
             InterruptionKind::Rebase if exists("rebase-merge") => {
                 &["rebase-merge/orig-head", "rebase-merge/onto"]
             }
             InterruptionKind::Rebase => &["rebase-apply/orig-head", "rebase-apply/onto"],
+            InterruptionKind::Patches => &["rebase-apply/last", "ORIG_HEAD"],
             // The other files change with every commit of a sequence.
-            _ if exists("sequencer/head") => &["sequencer/head"],
+            _ if exists(SEQUENCE_START) => &[SEQUENCE_START],
             InterruptionKind::Merge => &["MERGE_HEAD"],
             InterruptionKind::CherryPick => &["CHERRY_PICK_HEAD"],
             InterruptionKind::Revert => &["REVERT_HEAD"],
-            InterruptionKind::Patches => &["rebase-apply/last"],
         };
         let needed: &[&str] = match kind {
             InterruptionKind::Rebase if exists("rebase-merge") => &[
@@ -142,7 +187,8 @@ impl Repository {
                 "rebase-apply/orig-head",
                 "rebase-apply/next",
             ],
-            _ if exists("sequencer") => &["sequencer/head", "sequencer/todo"],
+            InterruptionKind::Patches => &["rebase-apply/next", "rebase-apply/last"],
+            _ if exists("sequencer") => &[SEQUENCE_START, "sequencer/todo"],
             _ => &[],
         };
         let texts = |names: &[&str]| -> Result<Vec<_>, Error> {
@@ -155,6 +201,7 @@ impl Repository {
                 .flatten()
                 .collect::<Vec<_>>()
                 .join(" "),
+            mark: Mark::read(&self.git_folder().join(mark))?,
             is_usable: needed.iter().all(|name| exists(name)),
             has_commit: match kind {
                 InterruptionKind::CherryPick => self.step_text("CHERRY_PICK_HEAD")?.is_some(),
@@ -211,6 +258,11 @@ impl Repository {
     /// Adds changes that Git put aside to the stashes, unless the working tree
     /// contains them. An abort that ends early can forget the changes.
     pub(crate) fn keep_autostash(&self, id: Oid) -> Result<(), Error> {
+        if !self.missing_objects(&[id].into())?.is_empty() {
+            // The next operations must not wait for changes that do not exist any more.
+            log::warn!("Git has deleted the commit {id} with the changes that it put aside");
+            return Ok(());
+        }
         if self.stash_records()?.iter().any(|record| record.id == id) {
             return Ok(());
         }
@@ -226,20 +278,32 @@ impl Repository {
         if own.is_disjoint(&different) {
             return Ok(());
         }
-        self.store_stash(&StashRecord {
+        let stash = StashRecord {
             id,
             message: AUTOSTASH_MESSAGE.to_owned(),
             stored_at: now(),
-        })
+        };
+        self.store_stash(&stash, &mut |run, control| run.run(self, control))
     }
 
     /// Returns whether an abort returns to the commit before the operation. Git
     /// refuses to move the branch if the current commit is not the last one that
-    /// Git itself recorded.
-    pub(crate) fn is_reversible(&self, interruption: &Interruption) -> Result<bool, Error> {
-        let expected = self.step_text("sequencer/abort-safety")?;
-        let current = interruption.head.map(|id| id.to_string());
-        Ok(expected.is_none_or(|expected| Some(expected) == current))
+    /// Git itself recorded. For a single commit, Git records nothing, and it never
+    /// moves the branch. `start` is the commit before the operation.
+    pub(crate) fn is_reversible(
+        &self,
+        interruption: &Interruption,
+        start: Option<Oid>,
+    ) -> Result<bool, Error> {
+        let file = match interruption.kind {
+            InterruptionKind::Rebase => return Ok(true),
+            InterruptionKind::Patches => "rebase-apply/abort-safety",
+            _ => "sequencer/abort-safety",
+        };
+        Ok(match self.step_text(file)? {
+            Some(expected) => Some(expected) == interruption.head.map(|id| id.to_string()),
+            None => interruption.head == start,
+        })
     }
 
     /// Reads a file with the progress of an operation.
@@ -248,12 +312,17 @@ impl Repository {
             return Ok(Some(String::from_utf8_lossy(&content).trim().to_owned()));
         }
         // The storage format `reftable` has no files for single commits.
-        if !name.contains('/') && self.common_folder().join("reftable").exists() {
+        if !name.contains('/') && self.has_reftable() {
             return self
                 .call(["rev-parse", "--quiet", "--verify", name])
                 .text_if_found();
         }
         Ok(None)
+    }
+
+    /// Returns whether Git keeps the branches in the storage format `reftable`.
+    fn has_reftable(&self) -> bool {
+        self.common_folder().join("reftable").exists()
     }
 
     /// Returns whether the user searches for a faulty commit with `git bisect`.
@@ -279,26 +348,34 @@ pub(crate) fn read_if_exists(path: &Path) -> io::Result<Option<Vec<u8>>> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
     use crate::testing::TestRepository;
+
+    /// Creates a repository with another storage format for the branches.
+    fn create(test: &TestRepository, format: &str) -> Repository {
+        let path = test.beside(format);
+        let option = format!("--ref-format={format}");
+        test.git(&["init", &option, &path.to_string_lossy()]);
+        Repository::open(test.repository().git(), &path).unwrap()
+    }
 
     /// Starts an operation that has a conflict.
     fn conflict(format: &str, arguments: &[&str]) -> (TestRepository, Repository) {
         let test = TestRepository::new();
-        let path = test.beside(format);
-        let option = format!("--ref-format={format}");
-        test.git(&["init", &option, &path.to_string_lossy()]);
+        let repository = create(&test, format);
+        let path = repository.root();
         let commit = |content: &str| {
             fs::write(path.join("a.txt"), content).unwrap();
-            test.git_in(&path, &["add", "--all"]);
-            test.git_in(&path, &["commit", "--message", content]);
+            test.git_in(path, &["add", "--all"]);
+            test.git_in(path, &["commit", "--message", content]);
         };
         commit("start");
-        test.git_in(&path, &["switch", "--create", "feature"]);
+        test.git_in(path, &["switch", "--create", "feature"]);
         commit("feature");
-        test.git_in(&path, &["switch", "main"]);
+        test.git_in(path, &["switch", "main"]);
         commit("main");
-        let repository = Repository::open(test.repository().git(), &path).unwrap();
         assert_eq!(repository.interruption().unwrap(), None);
         repository.call(arguments).output().unwrap_err();
         (test, repository)
@@ -328,5 +405,132 @@ mod tests {
                 assert_eq!(repository.interruption().unwrap(), None);
             }
         }
+    }
+
+    /// Checks that the mark stays the same until the operation ends, and that the same
+    /// operation has another mark after a new start.
+    fn check_marks(format: &str) {
+        for (arguments, has_second_step) in [
+            (&["merge", "feature"][..], false),
+            (&["rebase", "--autostash", "feature"], true),
+            (&["rebase", "--apply", "--autostash", "feature"], true),
+            (&["cherry-pick", "feature"], false),
+            (&["cherry-pick", "feature~1", "feature"], true),
+            (&["revert", "--no-edit", "HEAD~1"], false),
+            (&["revert", "--no-edit", "HEAD~1", "HEAD"], true),
+            (&["am", "--3way"], true),
+        ] {
+            let test = TestRepository::new();
+            let repository = create(&test, format);
+            let path = repository.root();
+            let write = |name: &str, content: &str| fs::write(path.join(name), content).unwrap();
+            let commit = |content: &str| {
+                write("a.txt", content);
+                test.git_in(path, &["commit", "--all", "--message", content]);
+            };
+            write("other.txt", "other\n");
+            write("a.txt", "start\n");
+            test.git_in(path, &["add", "--all"]);
+            commit("start\n");
+            test.git_in(path, &["switch", "--create", "feature"]);
+            commit("feature 1\n");
+            commit("feature 2\n");
+            test.git_in(path, &["switch", "main"]);
+            commit("main 1\n");
+            commit("main 2\n");
+            let patches = format!("--output-directory={}", test.beside("patches").display());
+            let patches = test.git_in(path, &["format-patch", &patches, "main..feature"]);
+            let command = arguments[0];
+            let run = |arguments: &[&str]| {
+                let call = repository.call(["-c", "core.editor=true"]);
+                call.args(arguments).output().is_ok()
+            };
+            let start = || {
+                let is_rebase = command == "rebase";
+                write("other.txt", if is_rebase { "changed\n" } else { "other\n" });
+                let patches = patches.lines().filter(|_| command == "am");
+                let arguments: Vec<_> = arguments.iter().copied().chain(patches).collect();
+                assert!(!run(&arguments), "{format} {arguments:?}");
+                repository.interruption().unwrap().unwrap().mark.unwrap()
+            };
+            let mark = start();
+            let check = |step: &str| {
+                let end = repository.interruption().unwrap();
+                let current = end.and_then(|end| end.mark);
+                assert_eq!(current, Some(mark), "{format} {arguments:?}: {step}");
+            };
+            assert!(run(&["status"]));
+            repository.status().unwrap();
+            check("status");
+            assert!(!run(&[command, "--continue"]));
+            check("refused continue");
+            write("a.txt", "resolved\n");
+            assert!(run(&["add", "a.txt"]));
+            check("resolution");
+            let hooks = repository.git_folder().join("hooks");
+            fs::create_dir_all(&hooks).unwrap();
+            let hooks =
+                ["pre-commit", "pre-merge-commit", "applypatch-msg"].map(|it| hooks.join(it));
+            for hook in &hooks {
+                fs::write(hook, "#!/bin/sh\nexit 1\n").unwrap();
+                fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            assert!(!run(&[command, "--continue"]));
+            check("failed hook");
+            for hook in &hooks {
+                fs::remove_file(hook).unwrap();
+            }
+            assert_eq!(run(&[command, "--continue"]), !has_second_step);
+            if has_second_step {
+                check("continue");
+                let skips = command != "am";
+                write("a.txt", "resolved again\n");
+                assert!(run(&["add", "a.txt"]));
+                check("second resolution");
+                run(&[command, if skips { "--skip" } else { "--continue" }]);
+            }
+            assert_eq!(repository.interruption().unwrap(), None);
+            test.git_in(path, &["reset", "--hard"]);
+            test.git_in(path, &["checkout", "-B", "main", "feature~2"]);
+            commit("main 1\n");
+            commit("main 2\n");
+            let next = start();
+            assert_ne!(next, mark, "{format} {arguments:?}");
+            test.git_in(path, &[command, "--abort"]);
+            assert_eq!(repository.interruption().unwrap(), None);
+            assert_ne!(start(), next, "{format} {arguments:?}");
+        }
+    }
+
+    #[test]
+    fn the_mark_identifies_an_operation() {
+        check_marks("files");
+    }
+
+    #[test]
+    fn the_mark_identifies_an_operation_in_the_storage_format_reftable() {
+        check_marks("reftable");
+    }
+
+    #[test]
+    fn patches_have_another_identity_after_a_commit() {
+        let test = TestRepository::new();
+        test.commit_file("a.txt", "start\n", "Start");
+        test.git(&["switch", "--create", "feature"]);
+        test.commit_file("a.txt", "feature\n", "Feature");
+        test.git(&["switch", "main"]);
+        test.commit_file("a.txt", "main\n", "Main");
+        let repository = test.repository();
+        let start = || {
+            test.start_patches("main..feature");
+            let interruption = repository.interruption().unwrap().unwrap();
+            assert_eq!(interruption.kind, InterruptionKind::Patches);
+            test.git(&["am", "--abort"]);
+            interruption.identity
+        };
+        let first = start();
+        assert_eq!(start(), first);
+        test.commit_file("b.txt", "later\n", "Later work");
+        assert_ne!(start(), first);
     }
 }

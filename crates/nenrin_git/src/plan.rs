@@ -9,28 +9,31 @@ use std::{
 use crate::{
     Error, Fingerprint, LineSelection, Oid, Operation, PatchTarget, PullMode, RebaseAction,
     RebaseStep, Repository, ResetMode, Side,
-    disk::{files_in_place_of, is_trackable},
-    interruption::{Interruption, InterruptionKind},
-    invocation::Invocation,
+    disk::{files_in_place_of, is_trackable, repository_around},
+    interruption::{Interruption, InterruptionKind, read_if_exists},
+    invocation::{Invocation, KEEP_SUBMODULES, KEEP_SUBMODULES_IN_STEPS},
     operation::UPSTREAM,
     short_name,
     snapshot::{
-        Entry, FileFootprint, Footprint, StashFootprint, branch_ref, conflicts, parse_changes,
-        parse_paths, tag_ref,
+        Entry, FileFootprint, Footprint, OURS, StashFootprint, THEIRS, branch_ref, conflicts,
+        parse_changes, parse_entries, parse_paths, tag_ref,
     },
 };
 
 /// The length of the paths in the arguments of one command in bytes. macOS limits
 /// the arguments and the environment together to 1 MiB.
 const MAX_PATHS_LENGTH: usize = 256 * 1024;
-/// The versions of a file in a conflict.
-const OURS: u8 = 2;
-const THEIRS: u8 = 3;
+
+/// The name that Git gives to the commit at which a rebase stopped.
+const STOPPED_COMMIT: &str = "REBASE_HEAD";
 
 /// The runs of Git for an operation, and the parts of the repository that they can
 /// change.
 pub(crate) struct Plan {
     pub invocations: Vec<Invocation>,
+    /// The stash that disappears after all runs, and its current name. Only the commit
+    /// identifies the stash, because the name can change during the runs.
+    pub deleted_stash: Option<(Oid, String)>,
     /// The parts to record. `None` means that the user cannot undo the operation.
     pub footprint: Option<Footprint>,
     /// The untracked files that the operation can replace or delete.
@@ -48,9 +51,18 @@ impl Plan {
         footprint.is_some_and(|footprint| footprint.files == FileFootprint::None)
     }
 
+    /// Returns the commands that will run, as the user would write them in a terminal.
+    pub fn commands(&self) -> Vec<String> {
+        let deletion = self.deleted_stash.iter();
+        let deletion = deletion.map(|(_, name)| Invocation::new(["stash", "drop", name]));
+        let runs = self.invocations.iter().cloned().chain(deletion);
+        runs.map(|run| run.display()).collect()
+    }
+
     fn unrecorded(invocations: Vec<Invocation>) -> Self {
         Self {
             invocations,
+            deleted_stash: None,
             footprint: None,
             untracked: Vec::new(),
             written: BTreeSet::new(),
@@ -76,12 +88,18 @@ impl Plan {
         self
     }
 
-    /// Adds all stashes to the parts to record.
-    fn with_stashes(mut self) -> Self {
+    /// Adds the change of the stashes to the parts to record.
+    fn with_stashes(mut self, stashes: StashFootprint) -> Self {
         if let Some(footprint) = &mut self.footprint {
-            footprint.stashes = StashFootprint::Any;
+            footprint.stashes = stashes;
         }
         self
+    }
+
+    /// Deletes a stash after all runs.
+    fn with_deletion(mut self, id: Oid, name: String) -> Self {
+        self.deleted_stash = Some((id, name));
+        self.with_stashes(StashFootprint::Deleted(id))
     }
 
     /// Adds the files that Git writes, and the untracked files in their place.
@@ -112,9 +130,12 @@ impl Repository {
         interruption: Option<&Interruption>,
     ) -> Result<Plan, Error> {
         let known = operation.invocations().unwrap_or_default();
+        // Git can put the changes aside first. It then writes the files of the current commit
+        // again, also the ones that the user removed only from the index.
         let checkout = |targets: &[&str], commits: &[Oid]| {
-            let files = self.written_files(targets, commits)?;
-            Ok::<_, Error>(Plan::recorded(known.clone(), FileFootprint::Checkout).with_files(files))
+            let files = self.written_files(&[&["HEAD"], targets].concat(), commits)?;
+            let plan = Plan::recorded(known.clone(), FileFootprint::Checkout);
+            Ok::<_, Error>(plan.with_files(files))
         };
         Ok(match operation {
             Operation::Discard { paths, .. } => self.plan_discard(paths)?,
@@ -125,7 +146,15 @@ impl Repository {
                 fingerprint,
                 ..
             } => self.plan_lines(*target, path, lines, *fingerprint)?,
-            Operation::Commit { .. } => Plan::recorded(known, FileFootprint::Index),
+            Operation::Commit { amends, .. } => {
+                let replaces = !amends && self.is_at_empty_start()?;
+                let options = replaces.then_some(["--amend", "--reset-author"]);
+                let run = |run| {
+                    let options = options.into_iter().flatten();
+                    options.fold(run, Invocation::argument)
+                };
+                Plan::recorded(known.into_iter().map(run).collect(), FileFootprint::Index)
+            }
             Operation::SwitchBranch { name } => self.plan_switch(name)?,
             Operation::SwitchCommit { target } => checkout(&[target], &[])?,
             Operation::CreateBranch {
@@ -192,33 +221,47 @@ impl Repository {
             Operation::SaveStash {
                 includes_untracked, ..
             } => {
-                let mut plan = checkout(&[], &[])?.with_stashes();
-                if *includes_untracked {
+                let includes_untracked = *includes_untracked;
+                let stashes = StashFootprint::New { includes_untracked };
+                let mut plan = checkout(&[], &[])?.with_stashes(stashes);
+                if includes_untracked {
                     plan.untracked.extend(parse_paths(&self.untracked_files()?));
                 }
                 plan
             }
             Operation::ApplyStash { id, drops } => {
                 let name = self.name_of_stash(*id)?;
-                let mut files = self.written_files(&[&name], &[])?;
+                let commit = id.to_string();
+                let mut files = self.written_files(&[&commit], &[])?;
                 // The third parent contains the untracked files. It is optional.
-                let stored = self.paths_if_exists(&format!("{name}^3"))?;
+                let third = format!("{commit}^3");
+                let stored = self.paths_if_exists(&third)?;
                 files.untracked.extend(stored.iter().cloned());
                 files.paths.extend(stored);
-                let verb = if *drops { "pop" } else { "apply" };
-                let run = Invocation::new(["stash", verb, &name]);
-                Plan::recorded(vec![run], FileFootprint::All)
-                    .with_stashes()
-                    .with_files(files)
+                // `git stash pop` needs a number. Another app can change the numbers.
+                let run = Invocation::new(["stash", "apply", &commit]);
+                let plan = Plan::recorded(vec![run], FileFootprint::All)
+                    .with_stashes(StashFootprint::None)
+                    .with_files(files);
+                if *drops {
+                    plan.with_deletion(*id, name)
+                } else {
+                    plan
+                }
             }
             Operation::DropStash { id } => {
-                let run = Invocation::new(["stash", "drop", &self.name_of_stash(*id)?]);
-                Plan::recorded(vec![run], FileFootprint::None).with_stashes()
+                let name = self.name_of_stash(*id)?;
+                Plan::recorded(Vec::new(), FileFootprint::None).with_deletion(*id, name)
             }
             Operation::CreateTag { name, .. } | Operation::DeleteTag { name } => {
                 Plan::recorded(known, FileFootprint::None).with_refs([tag_ref(name)])
             }
-            Operation::Continue { .. } | Operation::Skip { .. } | Operation::Abort { .. } => {
+            Operation::Continue { .. } => {
+                let next = self.next_step(operation, interruption)?;
+                let first = self.first_commit_of_rebase()?;
+                Plan::unrecorded(first.into_iter().chain([next]).collect())
+            }
+            Operation::Skip { .. } | Operation::Abort { .. } => {
                 Plan::unrecorded(vec![self.next_step(operation, interruption)?])
             }
             Operation::Resolve { paths, side, .. } => {
@@ -248,10 +291,21 @@ impl Repository {
     /// Git protects most untracked files. It replaces ignored files without a
     /// question, and a hard reset replaces all files. `targets` are the names of
     /// commits that Git checks out. `commits` are the commits that Git applies.
+    ///
+    /// Git changes no files in a submodule, so the lists do not contain its files.
     fn written_files(&self, targets: &[&str], commits: &[Oid]) -> Result<WrittenFiles, Error> {
+        let index = self.call(["ls-files", "--stage", "-z"]).output()?;
+        let (tracked, mut submodules) = parse_entries(&index);
         let mut paths = BTreeSet::new();
         for target in targets {
-            paths.extend(self.paths_if_exists(target)?);
+            let call = self.call(["ls-tree", "-r", "-z", "--full-tree", target]);
+            let entries = match call.output() {
+                // Git explains an unknown name when the operation runs.
+                Err(Error::Command { .. }) => continue,
+                output => parse_entries(&output?),
+            };
+            paths.extend(entries.0);
+            submodules.extend(entries.1);
         }
         if !commits.is_empty() {
             let ids: String = commits.iter().map(|id| format!("{id}\n")).collect();
@@ -262,7 +316,6 @@ impl Repository {
                 .output()?;
             paths.extend(parse_paths(&output));
         }
-        let tracked = self.paths(["ls-files", "-z"])?;
         // The user can have replaced a deleted file by a folder.
         let deleted = self.paths([
             "diff-files",
@@ -271,11 +324,13 @@ impl Repository {
             "-z",
             "--ignore-submodules=all",
         ])?;
+        let is_outside = |path: &Path| !path.ancestors().any(|folder| submodules.contains(folder));
+        paths.retain(|path| is_outside(path));
         let mut untracked = BTreeSet::new();
         for path in paths.iter().chain(&deleted) {
             untracked.extend(files_in_place_of(self.root(), path)?);
         }
-        untracked.retain(|file| !tracked.contains(file) && is_trackable(file));
+        untracked.retain(|file| !tracked.contains(file) && is_trackable(file) && is_outside(file));
         Ok(WrittenFiles {
             paths,
             untracked: untracked.into_iter().collect(),
@@ -284,7 +339,7 @@ impl Repository {
 
     /// Lists the files of a commit. The list is empty for an unknown name, because
     /// Git explains the error when the operation runs.
-    fn paths_if_exists(&self, name: &str) -> Result<BTreeSet<PathBuf>, Error> {
+    pub(crate) fn paths_if_exists(&self, name: &str) -> Result<BTreeSet<PathBuf>, Error> {
         match self.paths_in_tree(name) {
             Err(Error::Command { .. }) => Ok(BTreeSet::new()),
             result => result,
@@ -293,7 +348,7 @@ impl Repository {
 
     /// Lists the untracked files that Git does not ignore. A repository in a
     /// folder has a slash at the end.
-    fn untracked_files(&self) -> Result<Vec<u8>, Error> {
+    pub(crate) fn untracked_files(&self) -> Result<Vec<u8>, Error> {
         self.call(["ls-files", "--others", "--exclude-standard", "-z"])
             .output()
     }
@@ -395,6 +450,15 @@ impl Repository {
         let tracked: Vec<PathBuf> = changes.into_keys().collect();
 
         let files: BTreeSet<PathBuf> = untracked.iter().chain(&tracked).cloned().collect();
+        for path in &files {
+            if let Some(repository) = repository_around(self.root(), path)? {
+                return Err(Error::NotPossible(format!(
+                    "{} is a repository of its own, so the undo could not restore {}",
+                    repository.display(),
+                    path.display()
+                )));
+            }
+        }
         for path in &tracked {
             // Git would delete the other files without a question.
             let others = files_in_place_of(self.root(), path)?;
@@ -456,7 +520,7 @@ impl Repository {
         let mut branch = short.to_owned();
         // In contrast to the other commands, this one accepts only a short name. It
         // never means a tag.
-        let mut arguments = vec!["switch", short];
+        let mut arguments = vec!["switch", KEEP_SUBMODULES, short];
         let mut local = String::new();
         let remote = format!("refs/remotes/{short}");
         if is_remote || !self.exists(&target)? && self.exists(&remote)? {
@@ -464,10 +528,11 @@ impl Repository {
             // A local branch with the same name can have other commits. The user
             // decides later whether to combine them.
             if self.exists(&branch_ref(&local))? {
-                arguments = vec!["switch", &local];
+                arguments = vec!["switch", KEEP_SUBMODULES, &local];
                 target = branch_ref(&local);
             } else {
-                arguments = vec!["switch", "--create", &local, "--track", &remote];
+                arguments = vec!["switch", KEEP_SUBMODULES, "--create", &local];
+                arguments.extend(["--track", &remote]);
                 target.clone_from(&remote);
             }
             branch.clone_from(&local);
@@ -527,7 +592,42 @@ impl Repository {
             (Operation::Abort { .. }, Some(kind)) => [kind.command(), "--abort"],
             (_, Some(kind)) => [kind.command(), "--continue"],
         };
-        Ok(Invocation::new(arguments))
+        let options = match (operation, kind) {
+            (Operation::Continue { .. }, _) | (_, Some(InterruptionKind::Rebase)) => &[],
+            _ => KEEP_SUBMODULES_IN_STEPS,
+        };
+        Ok(Invocation::new(options.iter().copied().chain(arguments)))
+    }
+
+    /// Returns whether a rebase waits at the empty commit that Git creates for a rebase
+    /// of the first commit.
+    ///
+    /// Git replaces the empty commit if the first step has no conflict. After a conflict,
+    /// Git adds the resolved commit to the empty one, which would stay in the branch.
+    fn is_at_empty_start(&self) -> Result<bool, Error> {
+        let start = read_if_exists(&self.git_folder().join("rebase-merge/squash-onto"))?;
+        let Some(start) = start else {
+            return Ok(false);
+        };
+        let head = self.head()?.commit().map(|head| head.to_string());
+        Ok(head.is_some_and(|head| head.as_bytes() == start.trim_ascii()))
+    }
+
+    /// Describes how the first resolved commit replaces the empty commit of the rebase.
+    fn first_commit_of_rebase(&self) -> Result<Option<Invocation>, Error> {
+        // Git explains the conflicts that remain, and creates no commit without a change.
+        let is_ready = self.is_at_empty_start()?
+            && self.unmerged_entries()?.is_empty()
+            && self.exists(STOPPED_COMMIT)?
+            && self
+                .call(["diff", "--cached", "--quiet", "--no-ext-diff"])
+                .text_if_found()?
+                .is_none();
+        // `git rebase --continue` runs no hooks for the commit either.
+        Ok(is_ready.then(|| {
+            Invocation::new(["commit", "--amend", "--no-verify"])
+                .argument(format!("--reuse-message={STOPPED_COMMIT}"))
+        }))
     }
 
     /// Describes how files get the selected version.

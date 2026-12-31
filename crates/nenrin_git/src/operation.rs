@@ -6,7 +6,8 @@ use std::{
 };
 
 use crate::{
-    Error, Fingerprint, Head, LineSelection, Oid, RebaseStep, StepId, invocation::Invocation,
+    Error, Fingerprint, Head, LineSelection, Oid, RebaseStep, StepId,
+    invocation::{Invocation, KEEP_SUBMODULES},
     short_name,
 };
 
@@ -485,12 +486,14 @@ impl Operation {
                 let amend = amends.then_some("--amend");
                 Invocation::new(["commit"].into_iter().chain(amend).chain([&*message]))
             }
-            Self::SwitchCommit { target } => Invocation::new(["switch", "--detach", target]),
+            Self::SwitchCommit { target } => {
+                Invocation::new(["switch", KEEP_SUBMODULES, "--detach", target])
+            }
             Self::CreateBranch {
                 name,
                 start,
                 switches: true,
-            } => Invocation::new(["switch", "--create", name, start]),
+            } => Invocation::new(["switch", KEEP_SUBMODULES, "--create", name, start]),
             Self::CreateBranch { name, start, .. } => Invocation::new(["branch", name, start]),
             Self::RenameBranch { from, to } => Invocation::new(["branch", "--move", from, to]),
             Self::DeleteBranches { names } if names.is_empty() => return Some(Vec::new()),
@@ -545,13 +548,14 @@ impl Operation {
                 Invocation::new(options.into_iter().chain(ids))
             }
             Self::Reset { target, mode, .. } => {
-                let mode = match mode {
-                    ResetMode::Soft => "--soft",
-                    ResetMode::Mixed => "--mixed",
-                    ResetMode::Hard => "--hard",
+                let options: &[&str] = match mode {
+                    ResetMode::Soft => &["--soft"],
+                    ResetMode::Mixed => &["--mixed"],
+                    ResetMode::Hard => &["--hard", KEEP_SUBMODULES],
                 };
                 // The hyphens tell Git that the target is not a file.
-                Invocation::new(["reset", mode, target, "--"])
+                let arguments = ["reset"].iter().chain(options);
+                Invocation::new(arguments.copied().chain([target.as_str(), "--"]))
             }
             Self::SaveStash {
                 message,

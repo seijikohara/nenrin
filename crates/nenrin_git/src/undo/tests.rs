@@ -6,28 +6,46 @@ use std::{
     fs,
     os::unix::fs::{PermissionsExt as _, symlink},
     path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 use super::*;
 use crate::{
-    Control, Head, MergeMode, Oid, Operation, Outcome, PullMode, RebaseAction, RebaseStep,
-    ResetMode, Side,
+    Control, DiffOptions, DiffTarget, Head, MergeMode, Oid, Operation, Outcome, PatchTarget,
+    PullMode, RebaseAction, RebaseStep, ResetMode, Side,
     testing::{TestRepository, abort, proceed, redo, resolution, skip, undo},
 };
 
+mod crashes;
 mod endings;
+mod identity;
+mod large_files;
+mod patches;
+mod positions;
+mod recovery;
+mod results;
+mod stashes;
+mod submodules;
+mod untracked;
 
 /// Describes everything that an undo must restore: the position, the branches, the
 /// tags, their settings, the stashes, the index, and all files on the disk.
 fn state(repository: &Repository) -> String {
+    let list = ["stash", "list", "--date=unix", "--format=%H %gd %gs"];
+    let stashes = repository.call(list).text().unwrap();
+    format!("{list:?}\n{stashes}\n{}", state_without_stashes(repository))
+}
+
+/// Describes the state like [`state`], but without the stashes. The way back from an
+/// operation that ended together with the app deletes no stash.
+fn state_without_stashes(repository: &Repository) -> String {
     let git = |arguments: &[&str]| repository.call(arguments).text_if_found().unwrap();
-    let mut text = String::new();
+    // The file contains the name of the branch, or the commit without a branch.
+    let head = repository.git_folder().join("HEAD");
+    let mut text = format!("HEAD\n{}", fs::read_to_string(head).unwrap());
     for arguments in [
-        &["symbolic-ref", "--quiet", "HEAD"][..],
-        &["rev-parse", "--quiet", "--verify", "HEAD"],
-        &["for-each-ref", "refs/heads", "refs/tags"],
+        &["for-each-ref", "refs/heads", "refs/tags"][..],
         &["config", "--local", "--get-regexp", r"^branch\."],
-        &["stash", "list", "--date=unix", "--format=%H %gd %gs"],
         &["ls-files", "--stage"],
     ] {
         writeln!(
@@ -91,6 +109,29 @@ fn interrupted(repository: &Repository, operation: &Operation) {
     );
 }
 
+/// Returns the commits of the stashes.
+fn stash_ids(repository: &Repository) -> BTreeSet<Oid> {
+    let stashes = repository.stashes().unwrap().into_iter();
+    stashes.map(|stash| stash.id).collect()
+}
+
+/// Checks the way back from an operation that ended together with the app. An undo returns
+/// to `before` with all stashes in `stashes`, and a redo returns to the current state.
+fn check_restore(repository: &Repository, before: &str, stashes: &BTreeSet<Oid>) {
+    let found = state(repository);
+    let restore = || {
+        let entry = undo(repository).unwrap();
+        assert!(entry.is_undone && entry.is_unfinished, "{entry:?}");
+        pretty_assert(&state_without_stashes(repository), before);
+        assert!(stash_ids(repository).is_superset(stashes));
+    };
+    restore();
+    let entry = redo(repository).unwrap();
+    assert!(!entry.is_undone && entry.is_unfinished, "{entry:?}");
+    pretty_assert(&state(repository), &found);
+    restore();
+}
+
 /// Moves back and forth, and compares the state after every step.
 fn check_steps(repository: &Repository, before: &str) {
     let after = state(repository);
@@ -145,6 +186,26 @@ fn discard(paths: &[&str]) -> Operation {
     Operation::Discard {
         paths: paths.iter().map(PathBuf::from).collect(),
         without_undo: false,
+    }
+}
+
+/// Returns the operation that discards changed lines of a file. A selected line is the
+/// number of its part of the difference, and the number in the part.
+fn discard_lines(
+    repository: &Repository,
+    path: &str,
+    lines: &[(usize, usize)],
+    without_undo: bool,
+) -> Operation {
+    let path = PathBuf::from(path);
+    let target = DiffTarget::Unstaged { path: path.clone() };
+    let file = repository.diff(&target, DiffOptions::default()).unwrap();
+    Operation::ApplyLines {
+        target: PatchTarget::Discard,
+        path,
+        lines: lines.iter().copied().collect(),
+        fingerprint: file.fingerprint,
+        without_undo,
     }
 }
 
@@ -991,6 +1052,120 @@ fn conflicting_branches() -> TestRepository {
     test
 }
 
+#[test]
+fn lines_can_be_discarded_during_an_interrupted_operation() {
+    const LINES: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+    for name in ["merge", "rebase", "cherry-pick", "revert"] {
+        println!("{name}");
+        let test = conflicting_branches();
+        test.commit_file("second.txt", "second\n", "Continue on main");
+        let repository = test.repository();
+        for branch in ["feature", "main"] {
+            test.git(&["switch", branch]);
+            test.commit_file("lines.txt", LINES, "Add lines");
+        }
+        let before = state(repository);
+        interrupted(
+            repository,
+            &match name {
+                "merge" => merge(repository, "feature", MergeMode::Automatic),
+                "rebase" => rebase_onto(repository, "feature"),
+                "cherry-pick" => cherry_pick(repository, &[test.tip("feature~2")]),
+                _ => revert(repository, &[test.tip("main~3")]),
+            },
+        );
+        test.write("lines.txt", LINES.replace("1\n2", "one\nnew\n2") + "end\n");
+
+        let line = |without_undo| discard_lines(repository, "lines.txt", &[(0, 2)], without_undo);
+        let result = repository.perform(&line(false), &Control::default()).result;
+        assert!(matches!(result, Err(Error::Outdated(_))), "{result:?}");
+        done(repository, &line(true));
+        let content = LINES.replace("1\n2", "one\n2") + "end\n";
+        assert_eq!(test.read("lines.txt"), Some(content));
+        let part = discard_lines(repository, "lines.txt", &[(0, 0), (0, 1)], true);
+        done(repository, &part);
+        assert_eq!(test.read("lines.txt"), Some(format!("{LINES}end\n")));
+        let rest = discard_lines(repository, "lines.txt", &[(0, 3)], true);
+        done(repository, &rest);
+        assert_eq!(test.read("lines.txt").as_deref(), Some(LINES));
+
+        // The undo of the complete operation is the only way back.
+        assert_eq!(repository.journal().unwrap().len(), 1);
+        resolve(&test, "resolved\n");
+        while repository.interruption().unwrap().is_some() {
+            perform(repository, &proceed(repository));
+        }
+        check_steps(repository, &before);
+    }
+}
+
+/// Git compares the times of the files before an abort, but not their content.
+#[test]
+fn a_file_with_its_old_content_does_not_block_an_abort() {
+    const LINES: &str = "1\n2\n3\n4\n5\n";
+    for name in ["merge", "rebase", "cherry-pick", "revert"] {
+        for step in [abort, skip] {
+            for path in ["lines.txt", "new.txt"] {
+                let test = TestRepository::new();
+                let repository = test.repository();
+                test.write("lines.txt", LINES);
+                test.commit_file("file.txt", "start\n", "Start");
+                // The commit adds a file, or its reversal does.
+                let write = |content: &str, has_file: bool| {
+                    test.write("file.txt", format!("{content}\n"));
+                    test.write("lines.txt", LINES.replace('3', content));
+                    if has_file {
+                        test.write("new.txt", LINES);
+                    } else {
+                        fs::remove_file(repository.root().join("new.txt")).unwrap();
+                    }
+                    test.commit(content);
+                };
+                test.git(&["switch", "--create", "feature"]);
+                write("feature", true);
+                if name == "revert" {
+                    write("removal", false);
+                } else {
+                    test.git(&["switch", "main"]);
+                }
+                test.commit_file("file.txt", "main\n", "Change the same line");
+                let before = state(repository);
+                interrupted(
+                    repository,
+                    &match name {
+                        "merge" => merge(repository, "feature", MergeMode::Automatic),
+                        "rebase" => rebase_onto(repository, "feature"),
+                        "cherry-pick" => cherry_pick(repository, &[test.tip("feature")]),
+                        _ => revert(repository, &[test.tip("HEAD~1")]),
+                    },
+                );
+                let step = step(repository);
+                if name == "merge" && matches!(step, Operation::Skip { .. }) {
+                    continue;
+                }
+                println!("{name}, {}, {path}", step.title());
+                let content = test.read(path).unwrap();
+                test.write(path, format!("{content}more\n"));
+                done(
+                    repository,
+                    &discard_lines(repository, path, &[(0, 3)], true),
+                );
+                assert_eq!(test.read(path), Some(content));
+                let file = fs::File::options()
+                    .write(true)
+                    .open(repository.root().join(path));
+                file.unwrap().set_modified(UNIX_EPOCH).unwrap();
+                let is_abort = matches!(step, Operation::Abort { .. });
+                done(repository, &step);
+                assert_eq!(repository.interruption().unwrap(), None);
+                if is_abort || name != "rebase" {
+                    pretty_assert(&state(repository), &before);
+                }
+            }
+        }
+    }
+}
+
 /// Resolves the conflict in `file.txt` with a new content.
 fn resolve(test: &TestRepository, content: &str) {
     test.write("file.txt", content);
@@ -1359,6 +1534,104 @@ fn a_rebase_can_change_the_first_commit() {
     );
     let author = test.git(&["log", "--format=%an %at", "--reverse"]);
     assert!(author.starts_with("Test Author 1700000060\n"), "{author}");
+}
+
+#[test]
+fn the_first_commit_can_move_or_disappear() {
+    use RebaseAction::{Drop, Pick, Squash};
+    let (test, commits) = four_commits();
+    add_mixed_changes(&test);
+    let [first, second, third, fourth] = commits[..] else {
+        panic!("four commits");
+    };
+    let cases = [
+        (
+            vec![
+                step(fourth, Pick, None),
+                step(third, Pick, None),
+                step(second, Pick, None),
+                step(first, Pick, None),
+            ],
+            vec!["Commit 4", "Commit 3", "Commit 2", "Commit 1"],
+        ),
+        (
+            vec![
+                step(first, Drop, None),
+                step(second, Pick, None),
+                step(third, Drop, None),
+                step(fourth, Pick, Some("New 4")),
+            ],
+            vec!["Commit 2", "New 4"],
+        ),
+        (
+            vec![
+                step(first, Pick, None),
+                step(second, Squash, Some("Start")),
+                step(third, Squash, None),
+                step(fourth, Drop, None),
+            ],
+            vec!["Start\n\nCommit 3"],
+        ),
+    ];
+    let repository = test.repository();
+    for (steps, expected) in cases {
+        round_trip(repository, &rebase(repository, None, steps));
+        redo(repository).unwrap();
+        assert_eq!(messages(&test, "HEAD"), expected);
+        undo(repository).unwrap();
+    }
+}
+
+#[test]
+fn a_rebase_of_the_first_commit_can_stop() {
+    use RebaseAction::{Drop, Edit, Pick};
+    let test = TestRepository::new();
+    let commits: Vec<Oid> = (0..3)
+        .map(|number| test.commit_file("a.txt", &format!("{number}\n"), &format!("C{number}")))
+        .collect();
+    let repository = test.repository();
+    let before = state(repository);
+    let steps = |first| {
+        vec![
+            step(commits[0], first, None),
+            step(commits[1], Pick, None),
+            step(commits[2], Pick, None),
+        ]
+    };
+    // Without the first commit, the file of the second one is missing.
+    interrupted(repository, &rebase(repository, None, steps(Drop)));
+    done(repository, &abort(repository));
+    pretty_assert(&state(repository), &before);
+    interrupted(repository, &rebase(repository, None, steps(Drop)));
+    done(
+        repository,
+        &resolution(repository, &["a.txt"], Side::Theirs),
+    );
+    done(repository, &proceed(repository));
+    assert_eq!(messages(&test, "HEAD"), ["C1", "C2"]);
+    check_steps(repository, &before);
+
+    // The user can also create the commit.
+    interrupted(repository, &rebase(repository, None, steps(Drop)));
+    done(
+        repository,
+        &resolution(repository, &["a.txt"], Side::Theirs),
+    );
+    let own = Operation::Commit {
+        message: "Own".to_owned(),
+        amends: false,
+        head: head(repository),
+    };
+    done(repository, &own);
+    done(repository, &proceed(repository));
+    assert_eq!(messages(&test, "HEAD"), ["Own", "C2"]);
+    check_steps(repository, &before);
+
+    interrupted(repository, &rebase(repository, None, steps(Edit)));
+    done(repository, &amend(repository, "Start"));
+    done(repository, &proceed(repository));
+    assert_eq!(messages(&test, "HEAD"), ["Start", "C1", "C2"]);
+    check_steps(repository, &before);
 }
 
 #[test]

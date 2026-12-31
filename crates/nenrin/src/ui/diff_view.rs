@@ -18,7 +18,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 use nenrin_git::{
-    ChangeKind, DiffContent, FileDiff, Fingerprint, Hunk, Line, LineKind, LineSelection,
+    ChangeKind, DiffContent, FileDiff, Fingerprint, Hunk, LfsFile, Line, LineKind, LineSelection,
     PatchTarget,
 };
 
@@ -400,8 +400,33 @@ fn notice(file: &FileDiff) -> Placeholder {
                 ),
             )
         }
+        DiffContent::Lfs { from, to } => (
+            IconName::File,
+            "The file is in Git LFS",
+            lfs_explanation(file.kind, from.as_ref(), to.as_ref()),
+        ),
     };
     Placeholder::new(icon, title).explanation(explanation)
+}
+
+/// Describes the sizes of both versions of a file in Git LFS.
+fn lfs_explanation(kind: ChangeKind, from: Option<&LfsFile>, to: Option<&LfsFile>) -> String {
+    let size = |file: &LfsFile| format::size(file.size);
+    match (from.map(size), to.map(size)) {
+        (Some(from), Some(to)) if from == to => format!("The content changed. The size is {to}."),
+        (Some(from), Some(to)) => format!("The size changed from {from} to {to}."),
+        (Some(from), None) if kind == ChangeKind::Deleted => format!("The size was {from}."),
+        (Some(from), None) => format!(
+            "The current version is not in Git LFS. The size of the previous one was {from}."
+        ),
+        (None, Some(to)) if matches!(kind, ChangeKind::Added | ChangeKind::Untracked) => {
+            format!("The size is {to}.")
+        }
+        (None, Some(to)) => {
+            format!("The previous version is not in Git LFS. The size of the current one is {to}.")
+        }
+        (None, None) => String::new(),
+    }
 }
 
 /// Describes the position of a hunk, such as "Line 12, fn main()".
@@ -647,6 +672,56 @@ mod tests {
                 (files[0].additions(), files[0].deletions()),
                 (additions, deletions)
             );
+        }
+    }
+
+    #[test]
+    fn a_file_in_git_lfs_has_its_sizes() {
+        let file = |size| LfsFile {
+            hash: "1".repeat(64),
+            size,
+        };
+        let (small, large) = (file(4), file(5_000_000));
+        for (kind, from, to, text) in [
+            (
+                ChangeKind::Untracked,
+                None,
+                Some(&small),
+                "The size is 4 bytes.",
+            ),
+            (ChangeKind::Added, None, Some(&large), "The size is 5 MB."),
+            (
+                ChangeKind::Deleted,
+                Some(&small),
+                None,
+                "The size was 4 bytes.",
+            ),
+            (
+                ChangeKind::Modified,
+                Some(&small),
+                Some(&large),
+                "The size changed from 4 bytes to 5 MB.",
+            ),
+            (
+                ChangeKind::Modified,
+                Some(&large),
+                Some(&file(5_000_001)),
+                "The content changed. The size is 5 MB.",
+            ),
+            (
+                ChangeKind::Modified,
+                None,
+                Some(&small),
+                "The previous version is not in Git LFS. The size of the current one is 4 bytes.",
+            ),
+            (
+                ChangeKind::Modified,
+                Some(&small),
+                None,
+                "The current version is not in Git LFS. The size of the previous one was 4 bytes.",
+            ),
+        ] {
+            assert_eq!(lfs_explanation(kind, from, to), text);
         }
     }
 

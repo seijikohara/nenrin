@@ -78,6 +78,13 @@ impl Repository {
                 path.display()
             )));
         }
+        if diff.lfs_files().is_some() {
+            // The lines belong to the pointer. A part of them would name no content.
+            return Err(Error::NotPossible(format!(
+                "{} is in Git LFS. Stage or discard the whole file",
+                path.display()
+            )));
+        }
         // `git apply` compares the unselected lines with the current version. It
         // is the old version for a new change, and the new version for a reversal.
         let current = match target {

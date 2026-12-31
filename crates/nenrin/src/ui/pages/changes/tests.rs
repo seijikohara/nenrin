@@ -11,12 +11,15 @@ use gpui_kit::{
     test::{TestQueryExt as _, TestWindowExt as _},
 };
 use nenrin_git::{
-    ChangeKind, Control, MergeMode, Operation, Outcome, PatchTarget, Repository,
+    ChangeKind, Control, MergeMode, Operation, Outcome, PatchTarget, RebaseAction, RebaseStep,
+    Repository,
     testing::{self, TestRepository},
 };
 
 use super::{
     ChangesPage,
+    conflict::WriteError,
+    result::EDITABLE_SIZE,
     rows::{Key, Section},
 };
 use crate::{
@@ -650,6 +653,419 @@ fn the_choices_stay_while_the_page_shows_another_file(cx: &mut TestAppContext) {
     assert!(scene.is_disabled("mark-as-resolved"));
 }
 
+/// Returns the text in the editor for the result of a conflict.
+fn result(scene: &mut Scene<'_>) -> Option<String> {
+    let page = scene.page.clone();
+    scene.act(|_, cx| {
+        let editor = page.read(cx).conflict.as_ref()?.read(cx).editor()?.clone();
+        Some(editor.read(cx).text(cx).to_string())
+    })
+}
+
+/// Replaces the text in the editor for the result of a conflict.
+fn write_result(scene: &mut Scene<'_>, text: &str) {
+    let page = scene.page.clone();
+    scene.act(|window, cx| {
+        let conflict = page.read(cx).conflict.clone().unwrap();
+        conflict.focus_handle(cx).focus(window, cx);
+    });
+    scene.press("cmd-a");
+    scene.write(text);
+}
+
+#[gpui_kit::test]
+fn the_user_writes_the_result_of_a_conflict(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let conflict = test.read("a.txt").unwrap();
+    scene.click("edit-result");
+    assert_eq!(result(&mut scene).as_deref(), Some(&*conflict));
+    assert!(!scene.has("use-ours"), "the editor replaces the versions");
+    // The editor has the focus.
+    scene.press("cmd-a");
+    scene.write("start\ntwo and three\nend\n");
+    assert_eq!(test.read("a.txt").unwrap(), conflict);
+    scene.press("cmd-s");
+    assert_eq!(test.read("a.txt").unwrap(), "start\ntwo and three\nend\n");
+    assert_eq!(result(&mut scene), None);
+    assert!(scene.is_list_focused());
+
+    scene.click("mark-as-resolved");
+    assert_eq!(scene.files(), ["Staged a.txt"]);
+    scene.click("continue");
+    assert_eq!(
+        test.git(&["show", "HEAD:a.txt"]).trim_end(),
+        "start\ntwo and three\nend"
+    );
+}
+
+#[gpui_kit::test]
+fn the_editor_starts_with_the_choices(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click(("accept-incoming", 0_usize));
+    scene.click("edit-result");
+    assert_eq!(result(&mut scene).as_deref(), Some("start\ntwo\nend\n"));
+    // Nothing is lost without a change, so no question appears.
+    scene.click("discard-edits");
+    assert_eq!(result(&mut scene), None);
+    assert!(!scene.is_disabled("mark-as-resolved"), "the choice stays");
+}
+
+#[gpui_kit::test]
+fn a_result_with_conflict_markers_needs_a_confirmation(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let conflict = test.read("a.txt").unwrap();
+    let edited = conflict.replace("start", "START");
+    scene.click("edit-result");
+    write_result(&mut scene, &edited);
+    scene.click("save-result");
+    scene.press("enter");
+    assert_eq!(
+        test.read("a.txt").unwrap(),
+        conflict,
+        "the first focus is on Cancel"
+    );
+    assert_eq!(result(&mut scene).as_deref(), Some(&*edited));
+
+    scene.click("save-result");
+    scene.click("perform");
+    assert_eq!(test.read("a.txt").unwrap(), edited);
+    assert_eq!(result(&mut scene), None);
+    assert!(
+        scene.is_disabled("mark-as-resolved"),
+        "the conflict is open"
+    );
+}
+
+#[gpui_kit::test]
+fn a_file_can_change_while_the_user_writes_its_result(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    test.write("a.txt", "theirs\n");
+    scene.refresh();
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+    scene.click("save-result");
+    scene.press("enter");
+    assert_eq!(test.read("a.txt").unwrap(), "theirs\n");
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+    scene.click("save-result");
+    scene.click("perform");
+    assert_eq!(test.read("a.txt").unwrap(), "mine\n");
+    assert_eq!(result(&mut scene), None);
+
+    // The editor also creates a deleted file again.
+    scene.click("edit-result");
+    write_result(&mut scene, "again\n");
+    fs::remove_file(test.repository().root().join("a.txt")).unwrap();
+    scene.click("save-result");
+    scene.click("perform");
+    assert_eq!(test.read("a.txt").unwrap(), "again\n");
+}
+
+#[gpui_kit::test]
+fn the_user_can_discard_the_edits(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let conflict = test.read("a.txt").unwrap();
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    scene.click("discard-edits");
+    scene.press("enter");
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+    scene.click("discard-edits");
+    scene.click("perform");
+    assert_eq!(result(&mut scene), None);
+    assert!(scene.is_list_focused());
+    assert_eq!(test.read("a.txt").unwrap(), conflict);
+}
+
+#[gpui_kit::test]
+fn the_edits_stay_while_the_page_shows_another_file(cx: &mut TestAppContext) {
+    let test = branches();
+    test.write("other.txt", "text\n");
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click(("file", 1_usize));
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    scene.press("escape");
+    assert!(scene.is_list_focused());
+    scene.click(("file", 3_usize));
+    assert_eq!(result(&mut scene), None);
+    scene.refresh();
+    scene.click(("file", 1_usize));
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+    // The Return key leads to the text.
+    scene.press("enter");
+    scene.press("cmd-a");
+    scene.write("other\n");
+    assert_eq!(result(&mut scene).as_deref(), Some("other\n"));
+
+    // The next conflict in the same file starts with its own text.
+    scene.click("abort");
+    scene.click("perform");
+    assert!(
+        !scene.has("copy-kept-text"),
+        "the user knows about the loss"
+    );
+    merge(&mut scene);
+    scene.click(("file", 1_usize));
+    assert_eq!(result(&mut scene), None);
+}
+
+/// Starts a rebase of `feature` onto `main`.
+fn rebase(scene: &mut Scene<'_>) {
+    let model = scene.model.clone();
+    scene.act(|_, cx| {
+        model.update(cx, |model, cx| {
+            let onto = "main".to_owned();
+            let head = model.snapshot().unwrap().status.head.clone();
+            model.perform(Operation::Rebase { onto, head }, cx);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn a_text_does_not_enter_the_next_conflict(cx: &mut TestAppContext) {
+    let test = branches();
+    test.git(&["switch", "feature"]);
+    test.commit_file("a.txt", "start\nfour\nend\n", "Write four");
+    let mut scene = Scene::open(&test, cx);
+    rebase(&mut scene);
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    assert!(!scene.has("copy-kept-text"), "the conflict is open");
+    scene.click("skip");
+    scene.click("perform");
+    // The second commit has another conflict in the same file.
+    assert_eq!(scene.files(), ["Conflicts a.txt"]);
+    assert_eq!(result(&mut scene), None);
+    scene.click("copy-kept-text");
+    let copied = scene.cx.read_from_clipboard().unwrap();
+    assert_eq!(copied.text().as_deref(), Some("mine\n"));
+    scene.click("edit-result");
+    let conflict = test.read("a.txt").unwrap();
+    assert_eq!(result(&mut scene).as_deref(), Some(&*conflict));
+    write_result(&mut scene, "second\n");
+    scene.refresh();
+    assert_eq!(result(&mut scene).as_deref(), Some("second\n"));
+
+    scene.click("discard-kept-text");
+    scene.press("enter");
+    assert!(scene.has("copy-kept-text"), "the first focus is on Cancel");
+    scene.click("discard-kept-text");
+    scene.click("perform");
+    assert!(!scene.has("copy-kept-text"));
+    assert_eq!(result(&mut scene).as_deref(), Some("second\n"));
+}
+
+#[gpui_kit::test]
+fn a_text_stays_after_another_app_ends_the_conflict(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    test.write("a.txt", "theirs\n");
+    test.git(&["add", "a.txt"]);
+    scene.refresh();
+    assert_eq!(scene.files(), ["Staged a.txt"]);
+    assert!(scene.has("copy-kept-text"));
+    // The notice stays after the end of the operation.
+    scene.click("continue");
+    assert!(scene.files().is_empty());
+    scene.click("discard-kept-text");
+    scene.click("perform");
+    assert!(!scene.has("copy-kept-text"));
+}
+
+#[gpui_kit::test]
+fn an_abort_in_a_terminal_keeps_the_text(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    test.git(&["merge", "--abort"]);
+    scene.refresh();
+    assert!(scene.has("copy-kept-text"));
+}
+
+#[gpui_kit::test]
+fn the_end_of_a_search_keeps_the_text(cx: &mut TestAppContext) {
+    let test = branches();
+    test.write("a.txt", "start\nfour\nend\n");
+    test.git(&["stash", "push"]);
+    let id = test.tip("stash");
+    test.commit_file("a.txt", "start\nfive\nend\n", "Write five");
+    let mut scene = Scene::open(&test, cx);
+    perform(&mut scene, Operation::ApplyStash { id, drops: false });
+    // Git ends a search without a checkout although a file has a conflict.
+    test.git(&["bisect", "start", "--no-checkout"]);
+    scene.refresh();
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    scene.click("abort");
+    assert!(!test.git(&["status", "--porcelain=v2"]).is_empty());
+    assert!(!scene.has("abort"), "the search ended");
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+}
+
+#[gpui_kit::test]
+fn a_result_keeps_the_format_of_its_file(cx: &mut TestAppContext) {
+    let test = TestRepository::new();
+    let content = |word: &str| format!("\u{feff}start\r\n{word}\r\nend");
+    test.commit_file("a.txt", &content("one"), "Add a file");
+    test.git(&["switch", "--create", "feature"]);
+    test.commit_file("a.txt", &content("two"), "Write two");
+    test.git(&["switch", "main"]);
+    test.commit_file("a.txt", &content("three"), "Write three");
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    let text = result(&mut scene).unwrap();
+    assert!(!text.contains(['\r', '\u{feff}']), "{text:?}");
+    write_result(&mut scene, "start\ntwo\nthree\nend");
+    scene.press("cmd-s");
+    assert_eq!(
+        test.read("a.txt").unwrap(),
+        "\u{feff}start\r\ntwo\r\nthree\r\nend"
+    );
+}
+
+#[gpui_kit::test]
+fn the_editor_corrects_incomplete_markers(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let damaged = test.read("a.txt").unwrap().replace(">>>>>>>", "");
+    test.write("a.txt", &damaged);
+    scene.refresh();
+    assert!(!scene.has("mark-as-resolved"));
+    scene.click("edit-result");
+    assert_eq!(result(&mut scene).as_deref(), Some(&*damaged));
+    write_result(&mut scene, "start\ntwo\nend\n");
+    scene.press("cmd-s");
+    assert!(!scene.is_disabled("mark-as-resolved"));
+    // The user can change the text again.
+    scene.click("edit-result");
+    assert_eq!(result(&mut scene).as_deref(), Some("start\ntwo\nend\n"));
+}
+
+#[gpui_kit::test]
+fn a_large_file_needs_another_editor(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let conflict = test.read("a.txt").unwrap();
+    let rest = EDITABLE_SIZE - conflict.len();
+    test.write("a.txt", conflict.clone() + &"\n".repeat(rest));
+    scene.refresh();
+    assert!(!scene.is_disabled("edit-result"));
+    test.write("a.txt", conflict + &"\n".repeat(rest + 1));
+    scene.refresh();
+    assert!(scene.is_disabled("edit-result"));
+}
+
+#[gpui_kit::test]
+fn a_line_with_two_carriage_returns_needs_another_editor(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    let conflict = test.read("a.txt").unwrap();
+    test.write("a.txt", conflict.clone() + "last\r\r\n");
+    scene.refresh();
+    assert!(scene.is_disabled("edit-result"));
+    test.write("a.txt", conflict + "last\r\n");
+    scene.refresh();
+    assert!(!scene.is_disabled("edit-result"));
+}
+
+#[gpui_kit::test]
+fn the_next_save_replaces_an_incomplete_file(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    let page = scene.page.clone();
+    test.write("a.txt", "mi");
+    scene.act(|window, cx| {
+        let editor = page.read(cx).conflict.as_ref().unwrap().read(cx).editor();
+        let editor = editor.unwrap().clone();
+        editor.update(cx, |editor, cx| {
+            let text = editor.text(cx);
+            let error = WriteError::incomplete(b"mi".to_vec());
+            editor.finish(&text, Err(error), window, cx);
+        });
+    });
+    scene.refresh();
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+    scene.click("save-result");
+    assert!(!scene.has("perform"), "no other app changed the file");
+    assert_eq!(test.read("a.txt").unwrap(), "mine\n");
+}
+
+#[gpui_kit::test]
+fn an_incomplete_file_keeps_the_choices(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click(("accept-incoming", 0_usize));
+    // The file ends in the middle of a character.
+    fs::write(test.repository().root().join("a.txt"), b"st\xc3").unwrap();
+    let page = scene.page.clone();
+    scene.act(|window, cx| {
+        let conflict = page.read(cx).conflict.clone().unwrap();
+        conflict.update(cx, |view, cx| {
+            let error = WriteError::incomplete(b"st\xc3".to_vec());
+            view.finish_writing(Err(error), window, cx);
+        });
+    });
+    scene.refresh();
+    scene.click("mark-as-resolved");
+    assert_eq!(test.read("a.txt").unwrap(), "start\ntwo\nend\n");
+    assert_eq!(scene.files(), ["Staged a.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_file_without_a_text_has_no_editor(cx: &mut TestAppContext) {
+    let pointer = |digit: &str| {
+        let hash = digit.repeat(64);
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize 10\n")
+    };
+    let test = TestRepository::new();
+    let commit = |digit: &str| {
+        test.write("binary.data", format!("a\0{digit}"));
+        test.commit_file("lfs.data", &pointer(digit), "Change the files");
+    };
+    commit("1");
+    test.git(&["switch", "--create", "feature"]);
+    commit("2");
+    test.git(&["switch", "main"]);
+    commit("3");
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    assert_eq!(
+        scene.files(),
+        ["Conflicts binary.data", "Conflicts lfs.data"]
+    );
+    for row in 1..=2_usize {
+        scene.click(("file", row));
+        assert!(scene.has("use-ours"));
+        assert!(!scene.has("edit-result"), "row {row}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_button_selects_one_version_of_a_conflict(cx: &mut TestAppContext) {
     let test = branches();
@@ -793,14 +1209,7 @@ fn a_rebase_can_leave_out_a_commit(cx: &mut TestAppContext) {
     let test = branches();
     test.git(&["switch", "feature"]);
     let mut scene = Scene::open(&test, cx);
-    let model = scene.model.clone();
-    scene.act(|_, cx| {
-        model.update(cx, |model, cx| {
-            let onto = "main".to_owned();
-            let head = model.snapshot().unwrap().status.head.clone();
-            model.perform(Operation::Rebase { onto, head }, cx);
-        });
-    });
+    rebase(&mut scene);
     assert_eq!(scene.files(), ["Conflicts a.txt"]);
     scene.click("skip");
     scene.press("enter");
@@ -813,6 +1222,290 @@ fn a_rebase_can_leave_out_a_commit(cx: &mut TestAppContext) {
     scene.click("perform");
     assert!(scene.files().is_empty());
     assert_eq!(test.tip("feature"), test.tip("main"));
+}
+
+#[gpui_kit::test]
+fn patches_have_their_own_steps(cx: &mut TestAppContext) {
+    let test = branches();
+    test.start_patches("main..feature");
+    let mut scene = Scene::open(&test, cx);
+    assert_eq!(scene.files(), ["Conflicts a.txt"]);
+    assert!(scene.is_disabled("continue"));
+    scene.click("use-theirs");
+    scene.click("perform");
+    scene.click("continue");
+    assert!(scene.files().is_empty());
+    assert_eq!(
+        subject(&test),
+        test.git(&["log", "-1", "--format=%s", "feature"])
+    );
+    assert_eq!(test.read("a.txt").unwrap(), "start\ntwo\nend\n");
+
+    test.git(&["reset", "--hard", "HEAD~1"]);
+    let before = test.tip("main");
+    test.start_patches("main..feature");
+    scene.refresh();
+    scene.click("skip");
+    scene.click("perform");
+    assert!(scene.files().is_empty());
+    assert!(!scene.has("skip"));
+    assert_eq!(test.tip("main"), before);
+}
+
+#[gpui_kit::test]
+fn a_refused_patch_needs_staged_changes(cx: &mut TestAppContext) {
+    let test = branches();
+    test.start_patches("main..feature");
+    // Without a merge, Git leaves the files as they were.
+    test.git(&["checkout", "HEAD", "--", "a.txt"]);
+    let mut scene = Scene::open(&test, cx);
+    assert!(scene.files().is_empty());
+    assert!(scene.is_disabled("continue"));
+    test.write("a.txt", "by hand\n");
+    scene.refresh();
+    assert!(scene.is_disabled("continue"));
+    scene.press("cmd-a space");
+    assert!(!scene.is_disabled("continue"));
+    scene.click("continue");
+    assert!(!scene.has("continue"));
+    assert_eq!(test.read("a.txt").unwrap(), "by hand\n");
+}
+
+/// Returns the text below the title of the operation.
+fn explanation(scene: &mut Scene<'_>) -> String {
+    let (page, model) = (scene.page.clone(), scene.model.clone());
+    scene.act(|_, cx| {
+        let snapshot = model.read(cx).snapshot().unwrap();
+        page.read(cx).explanation(snapshot)
+    })
+}
+
+/// Performs an operation, and waits for its end.
+fn perform(scene: &mut Scene<'_>, operation: Operation) {
+    let model = scene.model.clone();
+    scene.act(|_, cx| model.update(cx, |model, cx| model.perform(operation, cx)));
+}
+
+/// Returns a repository with a branch `feature` that adds `b.txt` in its second commit.
+/// The first commit causes a conflict in `a.txt` if `has_conflict` is `true`.
+fn two_commits(has_conflict: bool) -> TestRepository {
+    let test = TestRepository::new();
+    test.commit_file("a.txt", "one\n", "Add a");
+    test.git(&["switch", "--create", "feature"]);
+    test.commit_file(
+        if has_conflict { "a.txt" } else { "c.txt" },
+        "two\n",
+        "First",
+    );
+    test.commit_file("b.txt", "two\n", "Second");
+    test.git(&["switch", "main"]);
+    test.commit_file("a.txt", "three\n", "Change a");
+    test
+}
+
+#[gpui_kit::test]
+fn a_rebase_tries_a_refused_commit_again(cx: &mut TestAppContext) {
+    let test = two_commits(true);
+    test.git(&["switch", "feature"]);
+    let mut scene = Scene::open(&test, cx);
+    rebase(&mut scene);
+    scene.click("use-theirs");
+    scene.click("perform");
+    assert_eq!(explanation(&mut scene), "All conflicts are resolved.");
+    test.write("b.txt", "mine\n");
+    scene.click("continue");
+    let text = explanation(&mut scene);
+    // The reason of Git names the file.
+    assert!(text.contains("overwritten by merge: b.txt."), "{text}");
+    assert!(
+        text.contains("Remove the cause, and click Continue"),
+        "{text}"
+    );
+
+    // A restart of the app forgets the reason.
+    let mut scene = Scene::open(&test, scene.cx);
+    let text = explanation(&mut scene);
+    assert!(text.starts_with("Git did not apply the commit."), "{text}");
+    fs::remove_file(test.repository().root().join("b.txt")).unwrap();
+    scene.click("continue");
+    assert!(!scene.has("continue"));
+    assert_eq!(subject(&test), "Second");
+}
+
+#[gpui_kit::test]
+fn a_sequence_leaves_out_a_refused_commit(cx: &mut TestAppContext) {
+    let test = two_commits(false);
+    test.write("b.txt", "mine\n");
+    let mut scene = Scene::open(&test, cx);
+    let ids = ["feature~1", "feature"].map(|name| test.tip(name)).to_vec();
+    let head = test.repository().head().unwrap();
+    perform(&mut scene, Operation::CherryPick { ids, head });
+    let text = explanation(&mut scene);
+    assert!(text.contains("overwritten by merge: b.txt."), "{text}");
+    assert!(
+        text.contains("Continue and Skip leave the commit out."),
+        "{text}"
+    );
+    let mut scene = Scene::open(&test, scene.cx);
+    let text = explanation(&mut scene);
+    assert!(
+        text.starts_with("Git did not apply the next commit."),
+        "{text}"
+    );
+    fs::remove_file(test.repository().root().join("b.txt")).unwrap();
+    scene.click("continue");
+    assert_eq!(subject(&test), "First", "Git leaves out the commit");
+}
+
+#[gpui_kit::test]
+fn a_commit_without_changes_has_a_way_out(cx: &mut TestAppContext) {
+    let test = two_commits(true);
+    let mut scene = Scene::open(&test, cx);
+    let ids = vec![test.tip("feature~1")];
+    let head = test.repository().head().unwrap();
+    perform(&mut scene, Operation::CherryPick { ids, head });
+    scene.click("use-ours");
+    scene.click("perform");
+    let text = explanation(&mut scene);
+    assert!(
+        text.contains("click Skip to leave the commit out"),
+        "{text}"
+    );
+    assert!(scene.is_disabled("continue"));
+    scene.click("skip");
+    scene.click("perform");
+    assert!(!scene.has("skip"));
+
+    test.git(&["switch", "feature"]);
+    scene.refresh();
+    rebase(&mut scene);
+    scene.click("use-ours");
+    scene.click("perform");
+    let text = explanation(&mut scene);
+    assert!(
+        text.contains("click Continue to leave the commit out"),
+        "{text}"
+    );
+    scene.click("continue");
+    assert!(!scene.has("continue"));
+    assert_eq!(
+        test.git(&["rev-list", "--count", "main..feature"]).trim(),
+        "1"
+    );
+}
+
+#[gpui_kit::test]
+fn a_commit_of_the_user_completes_a_step(cx: &mut TestAppContext) {
+    let test = two_commits(true);
+    let mut scene = Scene::open(&test, cx);
+    let ids = ["feature~1", "feature"].map(|name| test.tip(name)).to_vec();
+    let head = test.repository().head().unwrap();
+    perform(&mut scene, Operation::CherryPick { ids, head });
+    let commit = |scene: &mut Scene<'_>| {
+        test.commit_file("a.txt", "both\n", "By hand");
+        scene.refresh();
+        assert_eq!(explanation(scene), "All conflicts are resolved.");
+        scene.click("continue");
+        assert!(!scene.has("continue"));
+        assert_eq!(subject(&test), "Second");
+    };
+    commit(&mut scene);
+    test.git(&["reset", "--hard", "HEAD~2"]);
+    test.git(&["switch", "feature"]);
+    scene.refresh();
+    rebase(&mut scene);
+    commit(&mut scene);
+}
+
+#[gpui_kit::test]
+fn a_rebase_can_stop_for_the_changes_of_the_user(cx: &mut TestAppContext) {
+    let test = two_commits(false);
+    test.git(&["switch", "feature"]);
+    let mut scene = Scene::open(&test, cx);
+    let step = |name: &str, action| RebaseStep {
+        action,
+        id: test.tip(name),
+        message: None,
+    };
+    let steps = vec![
+        step("feature~1", RebaseAction::Edit),
+        step("feature", RebaseAction::Pick),
+    ];
+    let head = test.repository().head().unwrap();
+    let base = Some(test.tip("feature~2"));
+    perform(&mut scene, Operation::RebaseCommits { base, steps, head });
+    let text = explanation(&mut scene);
+    assert!(text.starts_with("Change the commit"), "{text}");
+    test.write("c.txt", "changed\n");
+    test.git(&["add", "c.txt"]);
+    scene.refresh();
+    assert_eq!(explanation(&mut scene), text);
+    scene.click("continue");
+    assert_eq!(test.git(&["show", "feature~1:c.txt"]).trim(), "changed");
+}
+
+#[gpui_kit::test]
+fn the_page_explains_why_patches_have_no_undo(cx: &mut TestAppContext) {
+    let test = two_commits(false);
+    test.commit_file("b.txt", "mine\n", "Add b");
+    test.start_patches("main..feature");
+    let mut scene = Scene::open(&test, cx);
+    assert!(!explanation(&mut scene).contains("undo"));
+    test.git(&["reset"]);
+    scene.refresh();
+    let text = explanation(&mut scene);
+    assert!(text.contains("You cannot undo the patches"), "{text}");
+}
+
+/// Changes the width of the window, and draws it again.
+fn resize(scene: &mut Scene<'_>, width: f32) {
+    let window = scene.window;
+    scene
+        .cx
+        .simulate_window_resize(window, size(px(width), px(700.)));
+    // The view reads the names again after it knows its width.
+    scene.act(|_, _| {});
+    scene.act(|_, _| {});
+}
+
+#[gpui_kit::test]
+fn long_names_and_lines_leave_space_for_the_buttons(cx: &mut TestAppContext) {
+    let names = [
+        "release/tide-tables-for-all-harbors",
+        "feat/ten-samples-in-each-hour",
+    ];
+    let test = TestRepository::new();
+    let long = "word ".repeat(200);
+    test.commit_file("a.txt", &format!("{long}\none\n"), "Add a");
+    test.git(&["switch", "--create", names[1]]);
+    test.commit_file("a.txt", &format!("{long}\ntwo\n"), "Write two");
+    test.git(&["switch", "--create", names[0], "main"]);
+    test.commit_file("a.txt", &format!("{long}\nthree\n"), "Write three");
+    let mut scene = Scene::open(&test, cx);
+    let head = test.repository().head().unwrap();
+    let source = names[1].to_owned();
+    let mode = MergeMode::Automatic;
+    perform(&mut scene, Operation::Merge { source, mode, head });
+    let ends = |scene: &mut Scene<'_>, width: f32| {
+        resize(scene, width);
+        scene.act(|window, _| {
+            let last = window.find(("accept-both", 0_usize)).bounds().right();
+            let theirs = window.find("use-theirs").bounds().right();
+            last.max(theirs).as_f32()
+        })
+    };
+    // The page has the first width in the smallest window. The letters of the tests are wider
+    // than the ones of macOS there.
+    for (width, tolerance) in [(712., 10.), (1_000., 0.), (1_400., 0.)] {
+        let end = ends(&mut scene, width);
+        assert!(
+            end <= width + tolerance,
+            "a button ends at {end} of {width}"
+        );
+    }
+    scene.click(("accept-incoming", 0_usize));
+    resize(&mut scene, 712.);
+    assert!(!scene.is_disabled("mark-as-resolved"), "the choice stays");
 }
 
 #[gpui_kit::test]

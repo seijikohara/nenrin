@@ -11,7 +11,8 @@ use std::{
 };
 
 use crate::{
-    ChangeKind, DiffOptions, DiffTarget, Error, Fingerprint, LineKind, Oid, Repository, git::Call,
+    ChangeKind, DiffOptions, DiffTarget, Error, Fingerprint, LfsFile, LineKind, Oid, Repository,
+    git::Call,
 };
 
 /// The mode of a submodule.
@@ -121,6 +122,20 @@ impl RawDiff {
             text.split('-').next()?.parse().ok()
         };
         Some((commit(LineKind::Removed), commit(LineKind::Added)))
+    }
+
+    /// Returns the previous and the new version if at least one of them is in Git LFS.
+    pub fn lfs_files(&self) -> Option<(Option<LfsFile>, Option<LfsFile>)> {
+        let [section] = self.sections.as_slice() else {
+            return None;
+        };
+        let version = |other: LineKind| {
+            let lines = section.hunks.iter().flat_map(|hunk| &hunk.lines);
+            let lines = lines.filter(|line| line.kind != other);
+            LfsFile::parse(lines.map(|line| line.text.as_slice()))
+        };
+        let (from, to) = (version(LineKind::Added), version(LineKind::Removed));
+        (from.is_some() || to.is_some()).then_some((from, to))
     }
 
     /// Returns whether a part of the lines makes sense without the others.

@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeSet,
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::{self, Write as _},
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -14,7 +14,9 @@ use tempfile::NamedTempFile;
 use crate::{
     Error, Oid, Repository,
     change::Change,
-    interruption::{Interruption, InterruptionKind, read_if_exists},
+    flush::flush,
+    interruption::{Interruption, InterruptionKind, Mark, read_if_exists},
+    recovery::{ExpectedCommit, Running},
     snapshot::{Footprint, Snapshot},
 };
 
@@ -22,6 +24,20 @@ use crate::{
 const VERSION: u32 = 1;
 /// The number of operations in the file. Older operations disappear.
 const MAX_ENTRIES: usize = 100;
+
+/// The permission to change a working tree. Only one thread of all processes has it.
+#[derive(Debug)]
+pub(crate) struct JournalLock(pub(crate) File);
+
+impl Drop for JournalLock {
+    fn drop(&mut self) {
+        // The end of the file is not enough. A process that another thread starts has a copy of
+        // the file until its program runs, and the copy would keep the lock.
+        if let Err(error) = self.0.unlock() {
+            log::warn!("Cannot release the list of operations: {error}");
+        }
+    }
+}
 
 /// The operations in a working tree.
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +49,14 @@ pub(crate) struct Journal {
     pub entries: Vec<Record>,
     /// The operation that Git interrupted.
     pub pending: Option<Pending>,
+    /// The operation that runs. It stays in the file if the app ends before the
+    /// operation does. Earlier versions of the app do not know the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<Running>,
+    /// The operation that ended together with the app while Git waits for the user. It
+    /// becomes a complete operation after the end of the interrupted operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<Running>,
 }
 
 /// A complete operation.
@@ -44,6 +68,17 @@ pub(crate) struct Record {
     /// The time in seconds since 1970.
     pub performed_at: i64,
     pub is_undone: bool,
+    /// Whether the app ended before the operation did. The state after the operation is
+    /// then the one that the next reading found.
+    #[serde(default)]
+    pub is_unfinished: bool,
+    /// Whether the files in the change leave out the new ones that can be older than the
+    /// operation. Earlier versions of the app included them.
+    #[serde(default)]
+    pub leaves_out_older_files: bool,
+    /// Why the operation has no way back. `None` means that the change is known.
+    #[serde(default)]
+    pub obstacle: Option<String>,
     pub change: Change,
 }
 
@@ -60,6 +95,15 @@ pub(crate) struct Attempt {
     /// ends early can leave files that the index does not contain.
     #[serde(default)]
     pub created: Vec<PathBuf>,
+    /// The files that Git did not track before the operation. A folder without a tracked
+    /// file is one entry. `None` means that the names are unknown. Earlier versions of the
+    /// app did not write them.
+    #[serde(default)]
+    pub untracked_names: Option<Vec<PathBuf>>,
+    /// The commit that the operation leads to. `None` means that it is unknown, or that the
+    /// journal contains the files.
+    #[serde(default)]
+    pub result: Option<ExpectedCommit>,
     pub before: Snapshot,
 }
 
@@ -67,15 +111,23 @@ pub(crate) struct Attempt {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Pending {
     pub kind: InterruptionKind,
-    pub identity: String,
+    /// The first versions of the app did not write the mark.
+    #[serde(default)]
+    pub mark: Option<Mark>,
+    /// Whether the app ended during a step. An abort then does not always lead to the state
+    /// before the operation.
+    #[serde(default)]
+    pub had_early_end: bool,
     pub attempt: Attempt,
 }
 
 impl Pending {
-    /// Returns whether Git still waits for the same operation. The user can end an
-    /// operation in a terminal, and start another one.
-    pub fn matches(&self, interruption: &Interruption) -> bool {
-        self.kind == interruption.kind && self.identity == interruption.identity
+    /// Returns whether Git still waits for the same operation. The user can end an operation
+    /// in a terminal, and start another one. An operation without a mark counts as another
+    /// one, because an undo could remove later work.
+    pub fn waits_at(&self, interruption: Option<&Interruption>) -> bool {
+        interruption
+            .is_some_and(|end| end.kind == self.kind && end.mark.is_some() && end.mark == self.mark)
     }
 }
 
@@ -86,6 +138,8 @@ impl Default for Journal {
             next_id: 1,
             entries: Vec::new(),
             pending: None,
+            running: None,
+            unfinished: None,
         }
     }
 }
@@ -96,6 +150,14 @@ impl Journal {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    /// Returns whether an operation runs, or whether it ended together with the app.
+    pub fn has_early_end(&self) -> bool {
+        let pending = self.pending.as_ref();
+        self.running.is_some()
+            || self.unfinished.is_some()
+            || pending.is_some_and(|pending| pending.had_early_end)
     }
 
     /// Adds an operation. The operations that are undone cannot be repeated
@@ -123,12 +185,21 @@ impl Repository {
         Ok(folder)
     }
 
-    /// Waits until no other thread changes this working tree. The lock ends
-    /// together with the returned file.
-    pub(crate) fn lock_journal(&self) -> Result<File, Error> {
+    /// Waits until no other thread changes this working tree.
+    pub(crate) fn lock_journal(&self) -> Result<JournalLock, Error> {
         let file = File::create(self.data_folder()?.join("lock"))?;
         file.lock()?;
-        Ok(file)
+        Ok(JournalLock(file))
+    }
+
+    /// Returns `None` if another thread changes this working tree.
+    pub(crate) fn try_lock_journal(&self) -> Result<Option<JournalLock>, Error> {
+        let file = File::create(self.data_folder()?.join("lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(JournalLock(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     /// Reads the operations. A damaged file counts as empty, because it must not
@@ -156,7 +227,7 @@ impl Repository {
         let mut file = NamedTempFile::new_in(&folder)?;
         serde_json::to_writer(&mut file, journal).map_err(io::Error::from)?;
         file.flush()?;
-        file.as_file().sync_all()?;
+        flush(file.as_file())?;
         file.persist(folder.join("journal.json"))
             .map_err(|error| error.error)?;
         Ok(())

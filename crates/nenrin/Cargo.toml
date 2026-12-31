@@ -21,6 +21,7 @@ nenrin_git.workspace = true
 nenrin_macos.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+similar.workspace = true
 syntect.workspace = true
 tempfile.workspace = true
 two-face.workspace = true
