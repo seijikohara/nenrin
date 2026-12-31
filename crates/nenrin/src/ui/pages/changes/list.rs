@@ -212,7 +212,7 @@ impl ChangesPage {
     }
 
     /// Shows a changed file. The list of GPUI Kit knows its selected row only by its position, so a
-    /// uniform list draws only the visible rows, and [`Selection`] keeps the selected files.
+    /// uniform list draws only the visible rows, and the page keeps the keys of the selected files.
     fn render_file_row(
         &self,
         index: usize,
