@@ -10,12 +10,10 @@ use gpui_kit::{
     component::{ActiveTheme as _, Sizable as _, button::Button, h_flex},
     div,
 };
-use nenrin_git::Operation;
-
 use super::{ChangesPage, DraftChanged};
 use crate::{
     assets::IconName,
-    drafts::{ConflictId, EditedResult, KeptText},
+    drafts::{self, ConflictId, EditedResult, KeptText},
     format,
     model::{Report, Request, Snapshot},
     ui::{
@@ -35,6 +33,11 @@ fn has_ended(path: &Path, conflict: Option<&ConflictId>, snapshot: &Snapshot) ->
     // has the answer.
     let current = snapshot.conflict_ids.get(path);
     current.is_some_and(|current| Some(current) != conflict)
+}
+
+/// Returns whether the request is an abort that discards the texts.
+fn is_abort(request: &Request) -> bool {
+    matches!(request, Request::Perform(operation) if drafts::discards_results(operation))
 }
 
 impl ChangesPage {
@@ -78,14 +81,12 @@ impl ChangesPage {
     }
 
     fn is_aborting(&self, cx: &App) -> bool {
-        let is_abort =
-            |request: &Request| matches!(request, Request::Perform(Operation::Abort { .. }));
         self.model.read(cx).is_performing(is_abort)
     }
 
     /// Discards the texts for the conflicts that an abort ended. The user agreed.
     pub(super) fn finish_abort(&mut self, report: &Report, cx: &mut Context<Self>) {
-        if !matches!(report.request, Request::Perform(Operation::Abort { .. })) {
+        if !is_abort(&report.request) {
             return;
         }
         if report.result.is_ok() {

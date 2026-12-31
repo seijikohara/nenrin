@@ -35,7 +35,7 @@ use crate::{
         SwitchBranch, SwitchRepository, ToggleDiffLayout, ToggleLineWrap, ToggleSidebar,
         ToggleSpaces, UndoOperation, UnstageAll, WINDOW_CONTEXT, Zoom,
     },
-    drafts::{Draft, Drafts},
+    drafts::{self, Draft, Drafts},
     model::{Destination, Page, Report, RepositoryEvent, RepositoryModel, Request, Snapshot},
     settings::{DiffLayout, Settings, Values},
     theme,
@@ -387,8 +387,7 @@ impl Shell {
             Operation::Commit { message, .. } if draft.message.trim() == message => {
                 draft.message.clear();
             }
-            // The user agreed to the loss of the edited results.
-            Operation::Abort { .. } => draft.results.clear(),
+            operation if drafts::discards_results(operation) => draft.results.clear(),
             _ => return,
         }
         self.set_draft(root, draft, window, cx);

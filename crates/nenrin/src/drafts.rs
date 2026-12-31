@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use nenrin_git::Oid;
+use nenrin_git::{Oid, Operation};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
@@ -65,6 +65,14 @@ pub struct AmendedMessage {
     /// The commit before the change. The message does not fit another commit.
     pub id: Oid,
     pub message: String,
+}
+
+/// Returns whether the operation discards the edited results. The user agreed to the loss.
+///
+/// The end of a search for a faulty commit has no step. It asks nothing and keeps the
+/// conflicts, so the results stay.
+pub fn discards_results(operation: &Operation) -> bool {
+    matches!(operation, Operation::Abort { step: Some(_) })
 }
 
 /// The drafts for the folders of the worktrees.

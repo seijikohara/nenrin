@@ -901,6 +901,26 @@ fn an_abort_in_a_terminal_keeps_the_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_end_of_a_search_keeps_the_text(cx: &mut TestAppContext) {
+    let test = branches();
+    test.write("a.txt", "start\nfour\nend\n");
+    test.git(&["stash", "push"]);
+    let id = test.tip("stash");
+    test.commit_file("a.txt", "start\nfive\nend\n", "Write five");
+    let mut scene = Scene::open(&test, cx);
+    perform(&mut scene, Operation::ApplyStash { id, drops: false });
+    // Git ends a search without a checkout although a file has a conflict.
+    test.git(&["bisect", "start", "--no-checkout"]);
+    scene.refresh();
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    scene.click("abort");
+    assert!(!test.git(&["status", "--porcelain=v2"]).is_empty());
+    assert!(!scene.has("abort"), "the search ended");
+    assert_eq!(result(&mut scene).as_deref(), Some("mine\n"));
+}
+
+#[gpui_kit::test]
 fn a_result_keeps_the_format_of_its_file(cx: &mut TestAppContext) {
     let test = TestRepository::new();
     let content = |word: &str| format!("\u{feff}start\r\n{word}\r\nend");
