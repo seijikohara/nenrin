@@ -16,7 +16,7 @@ use crate::{
     change::Change,
     flush::flush,
     interruption::{Interruption, InterruptionKind, Mark, read_if_exists},
-    recovery::Running,
+    recovery::{ExpectedCommit, Running},
     snapshot::{Footprint, Snapshot},
 };
 
@@ -58,6 +58,13 @@ pub(crate) struct Record {
     /// then the one that the next reading found.
     #[serde(default)]
     pub is_unfinished: bool,
+    /// Whether the files in the change leave out the new ones that can be older than the
+    /// operation. Earlier versions of the app included them.
+    #[serde(default)]
+    pub leaves_out_older_files: bool,
+    /// Why the operation has no way back. `None` means that the change is known.
+    #[serde(default)]
+    pub obstacle: Option<String>,
     pub change: Change,
 }
 
@@ -74,6 +81,15 @@ pub(crate) struct Attempt {
     /// ends early can leave files that the index does not contain.
     #[serde(default)]
     pub created: Vec<PathBuf>,
+    /// The files that Git did not track before the operation. A folder without a tracked
+    /// file is one entry. `None` means that the names are unknown. Earlier versions of the
+    /// app did not write them.
+    #[serde(default)]
+    pub untracked_names: Option<Vec<PathBuf>>,
+    /// The commit that the operation leads to. `None` means that it is unknown, or that the
+    /// journal contains the files.
+    #[serde(default)]
+    pub result: Option<ExpectedCommit>,
     pub before: Snapshot,
 }
 

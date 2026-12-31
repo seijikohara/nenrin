@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use crate::{
     Control, Error, JournalEntry, Oid, Operation, Repository, ResetMode,
-    change::{Change, Rename},
+    change::{Change, NewFiles, Rename},
     interruption::{Interruption, InterruptionKind},
     invocation::Invocation,
     journal::{Attempt, Journal, Pending, Record, now},
@@ -138,6 +138,10 @@ impl Repository {
             }
             Some(footprint) => {
                 let before = self.capture(&footprint.files, &plan.untracked, None)?;
+                let has_other_files = footprint.files.has_other_files();
+                let names = has_other_files.then(|| self.untracked_names());
+                let is_index_only = footprint.files == FileFootprint::Index;
+                let result = is_index_only.then(|| self.expected_commit(operation, &before));
                 Some(Attempt {
                     id: journal.new_id(),
                     title: title(operation, before.head.branch.as_deref()),
@@ -145,6 +149,8 @@ impl Repository {
                     started_at: now(),
                     footprint,
                     created: self.paths_without_file(&plan.written, &before)?,
+                    untracked_names: names.transpose()?,
+                    result: result.transpose()?.flatten(),
                     before,
                 })
             }
@@ -172,8 +178,8 @@ impl Repository {
         // The app can end before the operation does. The file then contains everything that
         // the way back needs.
         let process_file = self.process_file();
-        if let Some(attempt) = attempt.clone().filter(|_| !plan.invocations.is_empty()) {
-            let planned = plan.invocations.iter().map(Invocation::display);
+        let planned = plan.commands();
+        if let Some(attempt) = attempt.clone().filter(|_| !planned.is_empty()) {
             let commands = [&attempt.commands, &commands]
                 .into_iter()
                 .flatten()
@@ -185,12 +191,20 @@ impl Repository {
             let autostash = start.autostash.filter(|_| is_step);
             self.announce(&mut journal, operation, &plan, attempt, autostash)?;
         }
-        let result = plan.invocations.iter().try_for_each(|invocation| {
+        let mut run = |invocation: &Invocation, control: &Control| {
             commands.push(invocation.display());
             let call = invocation.call(self).process_file(process_file.clone());
-            messages.push(call.run(control)?);
+            call.run(control)
+        };
+        let mut invocations = plan.invocations.iter();
+        let mut result = invocations.try_for_each(|invocation| {
+            messages.push(run(invocation, control)?);
             Ok(())
         });
+        if let (Ok(()), Some((id, _))) = (&result, &plan.deleted_stash) {
+            let deletion = self.drop_stash(*id, control, &mut run);
+            result = deletion.map(|message| messages.push(message));
+        }
 
         let mut end = self.interruption()?;
         // Another app can start an operation in the meantime. That one belongs neither
@@ -486,8 +500,10 @@ impl Repository {
                 mut footprint,
                 before,
                 created,
+                untracked_names,
                 ..
             } = attempt;
+            let new_files = NewFiles::new(&created, untracked_names.as_deref());
             let mut untracked = end.untracked.to_vec();
             if is_partial {
                 untracked.extend(created);
@@ -497,6 +513,9 @@ impl Repository {
             if end.is_step || operation.can_wait() {
                 // All other operations change only the branches in their arguments.
                 self.keep_other_moves(&before, &mut after, &footprint)?;
+            }
+            if let Operation::ApplyStash { id, .. } = operation {
+                self.leave_out_saved_files(*id, &before, &mut after)?;
             }
             let autostash = if end.is_step {
                 end.autostash
@@ -512,7 +531,7 @@ impl Repository {
             };
             let change = Change {
                 renamed_branch,
-                ..self.change(before, after, &footprint, autostash)?
+                ..self.change(before, after, &footprint, autostash, &new_files)?
             };
             if !change.is_empty() {
                 recorded.remains = is_partial.then_some(changes);
@@ -527,6 +546,8 @@ impl Repository {
                     performed_at: now(),
                     is_undone: false,
                     is_unfinished: false,
+                    leaves_out_older_files: true,
+                    obstacle: None,
                     change,
                 };
                 recorded.entry = Some(JournalEntry::new(&record, None));

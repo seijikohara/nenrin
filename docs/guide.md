@@ -141,6 +141,9 @@ The page **Undo history** lists the operations with their Git commands. The newe
 
 - **Record:** Nenrin records the state of the branches and the files before and after each operation.
 - **Undo:** An undo restores only the parts that the operation changed. Your later work in other files and branches stays.
+- **Untracked files:** An undo keeps the files that Git did not track before the operation, also if you stage or commit the files later.
+- **Stashes:** The undo of **Stash changes** deletes the stash only if exactly one stash contains the recorded changes. Otherwise, the changes return to the files, and the stash stays in the list.
+- **Earlier versions:** An operation of an earlier version of Nenrin has no list of the untracked files. The undo keeps the files that the operation added, and Git does not track the files afterwards.
 
 Nenrin does not undo an operation in the following situations:
 
@@ -150,8 +153,10 @@ Nenrin does not undo an operation in the following situations:
 | **… is the newest operation now. Nothing changed …** | Another operation started after the window read the list. The window shows the current list. Repeat the command if you want to reverse the newest operation. |
 | **The branch … changed after Nenrin read it. Nothing changed …** | Another app created or removed a commit. Check the commits, and repeat the command. |
 | **The merge is not complete. Continue or abort it first** | Complete or abort the operation on the page **Changes**. The message also exists for the other kinds of operations. |
-| **… is checked out in …** | Another worktree uses the branch. Switch to another branch in the other worktree. |
-| **The branch … is checked out. Switch to another branch first** | The undo would delete the current branch. Switch to another branch, and repeat the command. |
+| **… is checked out in …** | Another worktree uses the branch, also during a rebase or a bisect. Switch to another branch in the other worktree, or complete the rebase or the bisect. |
+| **The branch … is checked out. Switch to another branch first** | The step would create, move, or delete the current branch without a change of the files. Switch to another branch, and repeat the command. |
+| **The current commit is not the result of the operation, and Nenrin recorded no files. …** | The app stopped during a commit or a reset, and you then [checked out or created another commit](#restore-the-state-after-a-forced-quit). Find the previous commit with `git reflog`. |
+| **Another app changes the stashes at the same time. No stash is lost. …** | Another app added stashes while Nenrin deleted a stash. Check the page **Stashes**, and repeat the command. |
 | **… is a repository of its own. This step would change … in it** | The folder contains a submodule or another repository, and Nenrin changes no files in other repositories. Move the folder out of the repository, and repeat the command. |
 | **The operation is more than 14 days old** | Restore the state with Git commands. `git reflog` lists the previous commits. |
 | **Nenrin cannot read the result. Solve the following problem, and try again: …** | Git or the disk reported a problem. Solve the problem in the last sentence of the message, and repeat the command. |
@@ -168,6 +173,7 @@ An undo does not restore the following parts:
 - Mixed line endings in a file if Git converts line endings
 - Changes that you discard or reset during an interrupted merge, rebase, cherry-pick, or revert. Nenrin asks first.
 - Changes that you save in an editor while Nenrin still changes the same file
+- Changes that you save in an editor while Nenrin applies a stash, if the stash or a later commit renames a file
 
 ### Restore the state after a forced quit
 
@@ -182,14 +188,20 @@ When you open the repository again, a message with the button **Restore…** app
 The dialog lists everything that the restore changes:
 
 - **Branches and tags:** The current commit and the previous commit of each name. If commits leave a branch, the dialog also shows their number and the descriptions of the latest five commits.
-- **Files:** The number of the files, and the first ten paths.
+- **Deleted files:** The files that the restore deletes from the disk.
+- **Changed files:** The files that get their previous content, and the files that return.
+- **Staged versions:** The files that stay the same on the disk, but whose staged version changes.
 - **Stashes:** The number of the stashes that return. The restore deletes no stash.
 
-> [!CAUTION]
-> The list can contain commits and changes that you made after the forced quit, because Nenrin records the state at the next start. Press <kbd>⇧⌘Z</kbd> to get them back.
+For each of the three groups of files, the dialog shows the number and the first ten paths.
 
-- **Return:** To return to the state before the restore, press <kbd>⇧⌘Z</kbd>.
+> [!CAUTION]
+> The list can contain commits and changes that you made after the forced quit, because Nenrin records the state at the next start. Press <kbd>⇧⌘Z</kbd> before the next operation to get them back.
+
+- **Return:** To return to the state before the restore, press <kbd>⇧⌘Z</kbd>. The command works until you start the next operation, because each operation removes the undone ones from the list.
 - **Kept state:** If you keep the state, the operation stays in the list.
+- **Commit or reset:** Nenrin records no files for a commit and for a reset without **Hard**. If you check out or create another commit after the forced quit, no restore is possible, and the page **Undo history** shows the reason.
+- **Hook of a commit:** If a hook of Git changed the staged files during the commit, no restore of the commit is possible.
 - **Kept work:** The restore keeps the branches, tags, and stashes that you created after the forced quit, and all files that the list does not contain.
 - **Work after the start:** If you change the same branch or the same file after you opened the repository again, the restore changes nothing. The dialog [shows the reason](#how-an-undo-works).
 - **Question:** Every undo of the operation shows the dialog. **Undo until here** does not include the operation.
@@ -767,6 +779,8 @@ The page **Stashes** (<kbd>⌘4</kbd>) lists the stashes with their files.
 | **Apply** | Restores the changes and keeps the stash |
 | **Apply and drop** | Restores the changes and deletes the stash |
 | **Drop** | Deletes the stash. You can undo the command. |
+
+The buttons always use the stash that you selected, also if another app adds a stash at the same time.
 
 ## Sign in to a server
 

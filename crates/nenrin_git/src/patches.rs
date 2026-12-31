@@ -51,6 +51,7 @@ impl Repository {
         let untracked: Vec<_> = paths.iter().cloned().collect();
         let files = FileFootprint::Checkout;
         let current = self.capture(&files, &untracked, None)?;
+        let index = current.index.clone();
         let before = self.before_patches(current, start, head)?;
         Ok(Some(Attempt {
             id,
@@ -63,6 +64,12 @@ impl Repository {
                 files,
             },
             created: self.paths_without_file(&paths, &before)?,
+            result: None,
+            untracked_names: Some(self.untracked_before_patches(
+                &before,
+                index.as_ref(),
+                &paths,
+            )?),
             before,
         }))
     }
@@ -140,7 +147,27 @@ impl Repository {
         Ok(snapshot)
     }
 
-    /// Lists the files in the current patch and in the patches after it.
+    /// Lists the files that Git possibly did not track before the first patch.
+    ///
+    /// Git refuses to replace an untracked file by a patch. A new file in the index comes from
+    /// the user if no patch contains it, and it can be older than the patches.
+    fn untracked_before_patches(
+        &self,
+        before: &Snapshot,
+        current: Option<&IndexState>,
+        patches: &BTreeSet<PathBuf>,
+    ) -> Result<Vec<PathBuf>, Error> {
+        let mut names = self.untracked_names()?;
+        if let (Some(before), Some(current)) = (&before.index, current) {
+            let changes = self.index_changes(before, current)?.into_iter();
+            let new = changes.filter(|(_, (before, _))| before.is_empty());
+            let new = new.map(|(path, _)| path);
+            names.extend(new.filter(|path| !patches.contains(path)));
+        }
+        Ok(names)
+    }
+
+    /// Lists the files in all patches, also in the ones that Git has applied.
     fn paths_in_patches(&self) -> Result<BTreeSet<PathBuf>, Error> {
         let folder = self.git_folder().join(FOLDER);
         let read = |name: &str| read_if_exists(&folder.join(name));
@@ -151,7 +178,9 @@ impl Repository {
         // The emails can contain encoded text. Git has decoded only the current patch.
         let current = read("patch")?.unwrap_or_default();
         let mut all = current.clone();
-        for number in number("next")? + 1..=number(LAST_NUMBER)? {
+        let next = number("next")?;
+        let numbers = 1..=number(LAST_NUMBER)?;
+        for number in numbers.filter(|number| *number != next) {
             all.push(b'\n');
             all.extend(read(&format!("{number:04}"))?.unwrap_or_default());
         }

@@ -31,6 +31,9 @@ const STOPPED_COMMIT: &str = "REBASE_HEAD";
 /// change.
 pub(crate) struct Plan {
     pub invocations: Vec<Invocation>,
+    /// The stash that disappears after all runs, and its current name. Only the commit
+    /// identifies the stash, because the name can change during the runs.
+    pub deleted_stash: Option<(Oid, String)>,
     /// The parts to record. `None` means that the user cannot undo the operation.
     pub footprint: Option<Footprint>,
     /// The untracked files that the operation can replace or delete.
@@ -48,9 +51,18 @@ impl Plan {
         footprint.is_some_and(|footprint| footprint.files == FileFootprint::None)
     }
 
+    /// Returns the commands that will run, as the user would write them in a terminal.
+    pub fn commands(&self) -> Vec<String> {
+        let deletion = self.deleted_stash.iter();
+        let deletion = deletion.map(|(_, name)| Invocation::new(["stash", "drop", name]));
+        let runs = self.invocations.iter().cloned().chain(deletion);
+        runs.map(|run| run.display()).collect()
+    }
+
     fn unrecorded(invocations: Vec<Invocation>) -> Self {
         Self {
             invocations,
+            deleted_stash: None,
             footprint: None,
             untracked: Vec::new(),
             written: BTreeSet::new(),
@@ -76,12 +88,18 @@ impl Plan {
         self
     }
 
-    /// Adds all stashes to the parts to record.
-    fn with_stashes(mut self) -> Self {
+    /// Adds the change of the stashes to the parts to record.
+    fn with_stashes(mut self, stashes: StashFootprint) -> Self {
         if let Some(footprint) = &mut self.footprint {
-            footprint.stashes = StashFootprint::Any;
+            footprint.stashes = stashes;
         }
         self
+    }
+
+    /// Deletes a stash after all runs.
+    fn with_deletion(mut self, id: Oid, name: String) -> Self {
+        self.deleted_stash = Some((id, name));
+        self.with_stashes(StashFootprint::Deleted(id))
     }
 
     /// Adds the files that Git writes, and the untracked files in their place.
@@ -201,29 +219,37 @@ impl Repository {
             Operation::SaveStash {
                 includes_untracked, ..
             } => {
-                let mut plan = checkout(&[], &[])?.with_stashes();
-                if *includes_untracked {
+                let includes_untracked = *includes_untracked;
+                let stashes = StashFootprint::New { includes_untracked };
+                let mut plan = checkout(&[], &[])?.with_stashes(stashes);
+                if includes_untracked {
                     plan.untracked.extend(parse_paths(&self.untracked_files()?));
                 }
                 plan
             }
             Operation::ApplyStash { id, drops } => {
                 let name = self.name_of_stash(*id)?;
-                let mut files = self.written_files(&[&name], &[])?;
+                let commit = id.to_string();
+                let mut files = self.written_files(&[&commit], &[])?;
                 // The third parent contains the untracked files. It is optional.
-                let third = format!("{name}^3");
+                let third = format!("{commit}^3");
                 let stored = self.paths_if_exists(&third)?;
                 files.untracked.extend(stored.iter().cloned());
                 files.paths.extend(stored);
-                let verb = if *drops { "pop" } else { "apply" };
-                let run = Invocation::new(["stash", verb, &name]);
-                Plan::recorded(vec![run], FileFootprint::All)
-                    .with_stashes()
-                    .with_files(files)
+                // `git stash pop` needs a number. Another app can change the numbers.
+                let run = Invocation::new(["stash", "apply", &commit]);
+                let plan = Plan::recorded(vec![run], FileFootprint::All)
+                    .with_stashes(StashFootprint::None)
+                    .with_files(files);
+                if *drops {
+                    plan.with_deletion(*id, name)
+                } else {
+                    plan
+                }
             }
             Operation::DropStash { id } => {
-                let run = Invocation::new(["stash", "drop", &self.name_of_stash(*id)?]);
-                Plan::recorded(vec![run], FileFootprint::None).with_stashes()
+                let name = self.name_of_stash(*id)?;
+                Plan::recorded(Vec::new(), FileFootprint::None).with_deletion(*id, name)
             }
             Operation::CreateTag { name, .. } | Operation::DeleteTag { name } => {
                 Plan::recorded(known, FileFootprint::None).with_refs([tag_ref(name)])
@@ -311,7 +337,7 @@ impl Repository {
 
     /// Lists the files of a commit. The list is empty for an unknown name, because
     /// Git explains the error when the operation runs.
-    fn paths_if_exists(&self, name: &str) -> Result<BTreeSet<PathBuf>, Error> {
+    pub(crate) fn paths_if_exists(&self, name: &str) -> Result<BTreeSet<PathBuf>, Error> {
         match self.paths_in_tree(name) {
             Err(Error::Command { .. }) => Ok(BTreeSet::new()),
             result => result,

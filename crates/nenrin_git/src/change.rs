@@ -1,14 +1,18 @@
 //! The difference between the states before and after an operation.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Error, Oid, Repository,
+    disk::lowercase,
     snapshot::{
-        FileFootprint, Footprint, IndexState, Position, Setting, Snapshot, StashFootprint,
-        StashRecord, TemporaryIndex, branch_ref,
+        FileChange, FileFootprint, Footprint, IndexState, Position, Setting, Snapshot,
+        StashFootprint, StashRecord, TemporaryIndex, branch_ref,
     },
 };
 
@@ -18,6 +22,38 @@ pub(crate) const AUTOSTASH_MESSAGE: &str = "autostash";
 
 /// The text that a rebase adds to the reflog of the other branches that it moves.
 const MOVED_BY_REBASE: &str = "rewritten during rebase";
+
+/// What the journal knows about the files that exist only after an operation.
+pub(crate) struct NewFiles {
+    /// The paths without a file directly before the operation. The operation can create a file
+    /// at each path.
+    created: BTreeSet<PathBuf>,
+    /// The names of the untracked files and folders before the operation in lowercase.
+    untracked: Option<BTreeSet<String>>,
+}
+
+impl NewFiles {
+    pub fn new(created: &[PathBuf], untracked_names: Option<&[PathBuf]>) -> Self {
+        let names = |paths: &[PathBuf]| paths.iter().map(|path| lowercase(path)).collect();
+        Self {
+            created: created.iter().cloned().collect(),
+            untracked: untracked_names.map(names),
+        }
+    }
+
+    /// Returns whether a new file can have existed before the operation, although Git did not
+    /// track it. An undo must not delete such a file.
+    fn can_be_older(&self, path: &Path) -> bool {
+        if self.created.contains(path) {
+            return false;
+        }
+        // On most Macs, `README` and `Readme` are the same file.
+        self.untracked.as_ref().is_none_or(|names| {
+            let mut folders = path.ancestors();
+            folders.any(|folder| names.contains(&lowercase(folder)))
+        })
+    }
+}
 
 /// A value before and after an operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,18 +182,20 @@ impl Change {
 
 impl Repository {
     /// Compares two snapshots, but only the parts in the footprint. `autostash` is the commit
-    /// with the changes that the operation put aside.
+    /// with the changes that the operation put aside. The files in the change do not contain
+    /// the new ones that can be older than the operation. The index contains them.
     pub(crate) fn change(
         &self,
         before: Snapshot,
         after: Snapshot,
         footprint: &Footprint,
         autostash: Option<Oid>,
+        new_files: &NewFiles,
     ) -> Result<Change, Error> {
         let files = match (&before.files, &after.files) {
             (Some(tree), Some(_)) => Transition::between(
                 *tree,
-                self.files_without_other_changes(&before, &after, &footprint.files)?,
+                self.files_without_other_changes(&before, &after, &footprint.files, new_files)?,
             ),
             _ => None,
         };
@@ -189,10 +227,20 @@ impl Repository {
             })
             .collect();
         let stashes = match footprint.stashes {
-            StashFootprint::Any => after.stashes,
+            StashFootprint::None => before.stashes.clone(),
             StashFootprint::OnlyAutostash => {
                 stashes_after(&before.stashes, after.stashes, autostash)
             }
+            StashFootprint::New { includes_untracked } => {
+                let new = self.new_stash(&before, &after, includes_untracked)?;
+                stashes_after(&before.stashes, after.stashes, new)
+            }
+            StashFootprint::Deleted(id) => {
+                let stays = after.stashes.iter().any(|stash| stash.id == id);
+                let stashes = before.stashes.iter().cloned();
+                stashes.filter(|stash| stays || stash.id != id).collect()
+            }
+            StashFootprint::Any => after.stashes,
         };
         Ok(Change {
             head: footprint.files.has_index().then_some(Transition {
@@ -224,12 +272,32 @@ impl Repository {
         for stash in &after.stashes {
             if stash.message == AUTOSTASH_MESSAGE
                 && !before.stashes.contains(stash)
-                && self.contains_changes(stash.id, before)?
+                && self.contains_changes(stash.id, before, false)?
             {
                 return Ok(Some(stash.id));
             }
         }
         Ok(None)
+    }
+
+    /// Finds the stash that an operation added for the uncommitted changes. The result is
+    /// `None` if nothing shows which stash it is. An undo then deletes no stash.
+    fn new_stash(
+        &self,
+        before: &Snapshot,
+        after: &Snapshot,
+        includes_untracked: bool,
+    ) -> Result<Option<Oid>, Error> {
+        let mut new = None;
+        for stash in &after.stashes {
+            if !before.stashes.iter().any(|other| other.id == stash.id)
+                && self.contains_changes(stash.id, before, includes_untracked)?
+                && new.replace(stash.id).is_some()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(new)
     }
 
     /// Returns the branches in the middle of a rebase to their values from before, unless
@@ -295,8 +363,42 @@ impl Repository {
         Ok(ancestor.text_if_found()?.is_some())
     }
 
+    /// Replaces the files that the user saved while Git applied a stash by their earlier
+    /// versions in the snapshot. The stash does not contain the files, so an undo keeps them.
+    ///
+    /// Git follows a renamed file, and then changes a file that the stash does not contain. The
+    /// snapshot keeps all changes in the case of a rename.
+    pub(crate) fn leave_out_saved_files(
+        &self,
+        stash: Oid,
+        before: &Snapshot,
+        after: &mut Snapshot,
+    ) -> Result<(), Error> {
+        let (Some(old), Some(new)) = (before.files, after.files) else {
+            return Ok(());
+        };
+        let start = self.resolve(&format!("{stash}^1"))?;
+        let mut own = self.paths_if_exists(&format!("{stash}^3"))?;
+        own.extend(self.changes_between(start, stash)?.into_keys());
+        // On most Macs, `README` and `Readme` are the same file.
+        let own: BTreeSet<_> = own.iter().map(|path| lowercase(path)).collect();
+        let mut saved = self.changes_between(old, new)?;
+        saved.retain(|path, (_, after)| after.is_some() && !own.contains(&lowercase(path)));
+        saved.retain(|_, (before, _)| before.is_some());
+        let has_renames = |tree: Oid| {
+            let call = self.call(["diff-tree", "-r", "-M", "-l0", "--diff-filter=R"]);
+            let call = call.args([start, tree].map(|id| id.to_string()));
+            Ok::<_, Error>(!call.output()?.is_empty())
+        };
+        if !saved.is_empty() && !has_renames(stash)? && !has_renames(old)? {
+            after.files = Some(self.replace_files(new, saved)?);
+        }
+        Ok(())
+    }
+
     /// Returns the tree with the files after an operation, but with the earlier
-    /// version of the files that the user saved during the operation.
+    /// version of the files that the user saved during the operation. The tree also leaves
+    /// out the new files that can be older than the operation.
     ///
     /// A checkout changes a file together with its entry in the index, or it
     /// returns the file to the version in the index. All other changes come from
@@ -306,41 +408,74 @@ impl Repository {
         before: &Snapshot,
         after: &Snapshot,
         footprint: &FileFootprint,
+        new_files: &NewFiles,
     ) -> Result<Oid, Error> {
         let (Some(files_before), Some(files_after)) = (before.files, after.files) else {
             unreachable!("both snapshots contain the files");
         };
-        let (FileFootprint::Checkout, Some(index_before), Some(index_after)) =
-            (footprint, &before.index, &after.index)
-        else {
+        let (Some(index_before), Some(index_after)) = (&before.index, &after.index) else {
+            // The operation changes only the files in its arguments.
             return Ok(files_after);
         };
-        let in_index = self.index_changes(index_before, index_after)?;
-        let unstaged = self.changes_between(index_after.tree, files_after)?;
         let mut changes = self.changes_between(files_before, files_after)?;
-        changes.retain(|path, _| !in_index.contains_key(path) && unstaged.contains_key(path));
-        if changes.is_empty() {
-            return Ok(files_after);
+        let (in_index, unstaged) = match footprint {
+            FileFootprint::Checkout => (
+                self.index_changes(index_before, index_after)?,
+                self.changes_between(index_after.tree, files_after)?,
+            ),
+            _ => <_>::default(),
+        };
+        changes.retain(|path, (before, _)| {
+            before.is_none() && new_files.can_be_older(path)
+                || !in_index.contains_key(path) && unstaged.contains_key(path)
+        });
+        self.replace_files(files_after, changes)
+    }
+
+    /// Returns the change of an operation that an earlier version of the app recorded. The
+    /// list does not show which new files existed before. The result contains none of them,
+    /// so an undo changes only their entries in the index.
+    pub(crate) fn without_new_files(&self, mut change: Change) -> Result<Change, Error> {
+        // Without a position, the operation changed only the files in its arguments.
+        if change.head.is_some()
+            && let Some(files) = change.files.take()
+        {
+            let mut changes = self.changes_between(files.before, files.after)?;
+            changes.retain(|_, (before, _)| before.is_none());
+            let after = self.replace_files(files.after, changes)?;
+            change.files = Transition::between(files.before, after);
         }
-        let index = TemporaryIndex::from_tree(self, files_after)?;
+        Ok(change)
+    }
+
+    /// Returns a tree with the previous version of the files in `changes`.
+    fn replace_files(
+        &self,
+        tree: Oid,
+        changes: BTreeMap<PathBuf, FileChange>,
+    ) -> Result<Oid, Error> {
+        if changes.is_empty() {
+            return Ok(tree);
+        }
+        let index = TemporaryIndex::from_tree(self, tree)?;
         let entries = changes
             .into_iter()
             .map(|(path, (before, _))| (path, Vec::from_iter(before)))
             .collect();
-        index.set_entries(&entries, files_after)?;
+        index.set_entries(&entries, tree)?;
         index.write_tree()
     }
 }
 
-/// Returns the stashes after an operation without the changes of other programs.
-/// All working trees of a repository share the list.
+/// Returns the stashes after an operation without the changes of other programs. `new` is the
+/// stash that the operation added.
 fn stashes_after(
     before: &[StashRecord],
     after: Vec<StashRecord>,
-    autostash: Option<Oid>,
+    new: Option<Oid>,
 ) -> Vec<StashRecord> {
     let is_known = |id: Oid| before.iter().any(|record| record.id == id);
-    let new = autostash.filter(|id| !is_known(*id));
+    let new = new.filter(|id| !is_known(*id));
     after
         .into_iter()
         .filter(|record| Some(record.id) == new)

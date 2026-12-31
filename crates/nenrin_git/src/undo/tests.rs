@@ -21,8 +21,12 @@ mod endings;
 mod identity;
 mod large_files;
 mod patches;
+mod positions;
 mod recovery;
+mod results;
+mod stashes;
 mod submodules;
+mod untracked;
 
 /// Describes everything that an undo must restore: the position, the branches, the
 /// tags, their settings, the stashes, the index, and all files on the disk.

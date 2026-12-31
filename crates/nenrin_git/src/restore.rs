@@ -6,42 +6,35 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use crate::{
     Control, Error, Oid, Repository,
     change::{Change, Rename, Transition},
     disk::{file_id, files_in_place_of, has_file, remove_file, repository_around},
+    invocation::Invocation,
     journal::object_list,
     snapshot::{
         Entry, IndexState, Position, StashRecord, TemporaryIndex, branch_ref, index_info,
         parse_changes,
     },
-    stash::stash_name,
 };
 
 /// The number of names in an error message.
 const MAX_LISTED_NAMES: usize = 3;
 /// The full name of the newest stash.
-const STASH_REF: &str = "refs/stash";
+pub(crate) const STASH_REF: &str = "refs/stash";
 /// The file with the settings that convert other files during a checkout.
 pub(crate) const ATTRIBUTES_FILE: &str = ".gitattributes";
 
 /// The changes of files that remain to be done.
 #[derive(Default)]
 pub(crate) struct FilePlan {
-    removals: Vec<PathBuf>,
+    pub removals: Vec<PathBuf>,
     /// The files to write, and the tree with their content.
-    writes: Vec<PathBuf>,
+    pub writes: Vec<PathBuf>,
     tree: Option<Oid>,
-}
-
-impl FilePlan {
-    /// Lists the files that change.
-    pub fn paths(&self) -> Vec<PathBuf> {
-        self.removals.iter().chain(&self.writes).cloned().collect()
-    }
 }
 
 /// The parts of a change that remain to be done.
@@ -73,9 +66,13 @@ impl Repository {
         }
         let renamed_branch =
             self.check_rename(change.renamed_branch.as_ref(), &position, &mut later)?;
-        let end = change.head.as_ref().map_or(&position, |head| &head.after);
-        let refs = self.check_refs(&change.refs, end, &mut later)?;
-        self.check_destination(change, &position, &mut later)?;
+        let used = if change.refs.is_empty() && change.head.is_none() {
+            BTreeMap::new()
+        } else {
+            self.branches_in_other_worktrees()?
+        };
+        let refs = self.check_refs(change, &position, &used, &mut later)?;
+        self.check_destination(change, &position, &used, &mut later)?;
         let index = self.check_index(change.index.as_ref(), &mut later)?;
         let files = self.check_files(change.files.as_ref(), &mut later)?;
         if !later.is_empty() {
@@ -149,7 +146,7 @@ impl Repository {
         let refs = self.references()?;
         // A branch without a commit exists only as the current branch.
         let has_name = |name: &String| match (refs.get(&branch_ref(name)), rename.tip) {
-            (Some(reference), Some(tip)) => reference.id == tip,
+            (Some(id), Some(tip)) => *id == tip,
             (None, None) => position.branch.as_ref() == Some(name),
             _ => false,
         };
@@ -167,12 +164,17 @@ impl Repository {
         Ok(Some(rename))
     }
 
-    /// Checks a branch that the position moves to, but that does not move itself. The files
-    /// would otherwise differ from the later commits of the branch.
+    /// Checks the branch that the position moves to. If the branch does not move itself, the
+    /// files would otherwise differ from its later commits.
+    ///
+    /// Returns [`Error::NotPossible`] if another working tree uses the branch. A commit in one
+    /// of the working trees would otherwise remove the work in the other one. `used` contains
+    /// the branches in the other working trees.
     fn check_destination(
         &self,
         change: &Change,
         position: &Position,
+        used: &BTreeMap<String, PathBuf>,
         later: &mut BTreeSet<String>,
     ) -> Result<(), Error> {
         let head = change.head.as_ref().filter(|head| *position != head.after);
@@ -184,11 +186,15 @@ impl Repository {
             return Ok(());
         };
         let name = branch_ref(branch);
+        if position.branch.as_ref() != Some(branch)
+            && let Some(worktree) = used.get(&name)
+        {
+            return Err(in_other_worktree(&label(&name), worktree));
+        }
         if change.refs.contains_key(&name) || change.renamed_branch.is_some() {
             return Ok(());
         }
-        let tip = self.references()?.get(&name).map(|reference| reference.id);
-        if tip != *commit {
+        if self.references()?.get(&name) != commit.as_ref() {
             later.insert(format!("The branch {branch}"));
         }
         Ok(())
@@ -196,48 +202,43 @@ impl Repository {
 
     /// Returns the branches and the tags that do not have the new value yet.
     ///
-    /// Returns [`Error::NotPossible`] if another working tree uses a branch, or if the change
-    /// deletes the branch of the position `end` after the change.
+    /// Returns [`Error::NotPossible`] if another working tree uses a branch. `used` contains
+    /// the branches in the other working trees. The result is the same if the change deletes
+    /// the branch that is checked out afterwards. A change without the files also cannot move
+    /// the current branch.
     fn check_refs(
         &self,
-        refs: &BTreeMap<String, Transition<Option<Oid>>>,
-        end: &Position,
+        change: &Change,
+        position: &Position,
+        used: &BTreeMap<String, PathBuf>,
         later: &mut BTreeSet<String>,
     ) -> Result<BTreeMap<String, Transition<Option<Oid>>>, Error> {
-        if refs.is_empty() {
+        if change.refs.is_empty() {
             return Ok(BTreeMap::new());
         }
+        let end = change.head.as_ref().map_or(position, |head| &head.after);
         let current = self.references()?;
-        let root = self.root().canonicalize()?;
         let mut remaining = BTreeMap::new();
-        for (name, ids) in refs {
-            let reference = current.get(name);
-            let id = reference.map(|reference| reference.id);
+        for (name, ids) in &change.refs {
+            let id = current.get(name).copied();
             if id == ids.after {
                 continue;
             }
-            let label = match name.strip_prefix("refs/heads/") {
-                Some(branch) => format!("The branch {branch}"),
-                None => format!("The tag {}", name.trim_start_matches("refs/tags/")),
-            };
+            let label = label(name);
             if id != ids.before {
                 later.insert(label);
                 continue;
             }
             // The files in the other working tree would not follow the branch.
-            if let Some(worktree) = reference.and_then(|reference| reference.worktree.as_ref())
-                && worktree.canonicalize().ok().as_ref() != Some(&root)
-            {
-                return Err(Error::NotPossible(format!(
-                    "{label} is checked out in {}",
-                    worktree.display()
-                )));
+            if let Some(worktree) = used.get(name) {
+                return Err(in_other_worktree(&label, worktree));
             }
             let is_current = end
                 .branch
                 .as_ref()
                 .is_some_and(|it| *name == branch_ref(it));
-            if is_current && end.commit.is_some() && ids.after.is_none() {
+            let loses_branch = end.commit.is_some() && ids.after.is_none();
+            if is_current && (change.head.is_none() || loses_branch) {
                 return Err(Error::NotPossible(format!(
                     "{label} is checked out. Switch to another branch first"
                 )));
@@ -437,11 +438,9 @@ impl Repository {
     fn write_stashes(&self, stashes: &Transition<Vec<StashRecord>>) -> Result<(), Error> {
         let Transition { before, after } = stashes;
         let contains = |records: &[StashRecord], id| records.iter().any(|record| record.id == id);
+        let mut run = |invocation: &Invocation, control: &Control| invocation.run(self, control);
         for record in before.iter().filter(|record| !contains(after, record.id)) {
-            let current = self.stash_records()?;
-            if let Some(index) = current.iter().position(|other| other.id == record.id) {
-                self.drop_stash(index)?;
-            }
+            self.drop_stash(record.id, &Control::default(), &mut run)?;
         }
         for (position, record) in after.iter().enumerate().rev() {
             let current = self.stash_records()?;
@@ -454,38 +453,9 @@ impl Repository {
                 .iter()
                 .find_map(|older| find(older.id))
                 .unwrap_or(current.len());
-            // Git adds entries only at the top. The entries above the position are
-            // added again before their old copies disappear, so no failure loses
-            // them.
-            self.store_stash(record)?;
-            for newer in current[..index].iter().rev() {
-                self.store_stash(newer)?;
-            }
-            for _ in 0..index {
-                self.drop_stash(index + 1)?;
-            }
+            self.insert_stash(record, &current[..index], &mut run)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn store_stash(&self, record: &StashRecord) -> Result<(), Error> {
-        // A run that ends early can remove the last entry of the list, but not the
-        // name of the stash. Git does not add an entry for an unchanged name.
-        if self.exists(STASH_REF)? && self.stash_records()?.is_empty() {
-            self.call(["update-ref", "-d", STASH_REF])
-                .run(&Control::default())?;
-        }
-        self.call(["stash", "store", "--message", &record.message])
-            .args([record.id.to_string()])
-            .env("GIT_COMMITTER_DATE", format!("@{} +0000", record.stored_at))
-            .run(&Control::default())
-            .map(drop)
-    }
-
-    fn drop_stash(&self, index: usize) -> Result<(), Error> {
-        self.call(["stash", "drop", &stash_name(index)])
-            .run(&Control::default())
-            .map(drop)
     }
 
     /// Moves the branches, the tags, and the position.
@@ -596,6 +566,19 @@ impl Repository {
 
 /// Explains why an old state is not available.
 pub(crate) const OBJECTS_ARE_MISSING: &str = "Git has deleted a part of the previous state";
+
+/// Describes a branch or a tag with its full name.
+fn label(name: &str) -> String {
+    match name.strip_prefix("refs/heads/") {
+        Some(branch) => format!("The branch {branch}"),
+        None => format!("The tag {}", name.trim_start_matches("refs/tags/")),
+    }
+}
+
+/// Explains that another working tree uses a branch.
+fn in_other_worktree(label: &str, worktree: &Path) -> Error {
+    Error::NotPossible(format!("{label} is checked out in {}", worktree.display()))
+}
 
 /// Joins names, such as "a, b, c, and 2 more".
 fn list(names: &BTreeSet<String>) -> String {

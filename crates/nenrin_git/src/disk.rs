@@ -123,6 +123,13 @@ pub(crate) fn remove_file(root: &Path, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Returns a path that is equal for all names that differ only in their case.
+pub(crate) fn lowercase(path: &Path) -> String {
+    let name = path.to_string_lossy();
+    // Git writes a slash after the name of a folder.
+    name.trim_end_matches('/').to_lowercase()
+}
+
 /// Returns whether Git accepts the path in an index.
 pub(crate) fn is_trackable(path: &Path) -> bool {
     path.components()

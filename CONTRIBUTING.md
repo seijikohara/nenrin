@@ -79,10 +79,17 @@ flowchart TD
 | `nenrin_git/src/snapshot.rs` | Records the state of the branches, the index, and the files |
 | `nenrin_git/src/change.rs` | Compares the states before and after an operation |
 | `nenrin_git/src/journal.rs` | Reads and writes the file with the operations |
-| `nenrin_git/src/recovery.rs` | Records the state that Nenrin finds after the app ended during an operation |
+| `nenrin_git/src/stash.rs` | Lists the stashes, and deletes or adds one stash by its commit |
+| `nenrin_git/src/recovery.rs` | Records the state that Nenrin finds after the app ended during an operation, and explains an unknown commit |
 | `nenrin_git/src/undo.rs` | Checks the operation to undo or to repeat, and explains obstacles |
-| `nenrin_git/src/preview.rs` | Lists the changes that an undo makes, for the dialog before a restore |
+| `nenrin_git/src/preview.rs` | Lists the deleted, changed, and staged files and the moved branches, for the dialog before a restore |
 | `nenrin_git/src/restore.rs` | Changes the repository back, and refuses to remove later work |
+
+- **Proof:** An undo, a redo, and a restore delete or move only the parts that the record proves. Without a proof, the part stays, or Nenrin refuses the step with a reason.
+- **No proof:** A text in the reflog, a similar name, and a close time prove nothing.
+- **File:** The path had no file directly before the operation, or the list of the untracked files does not contain the path.
+- **Branch:** The branch has the recorded commit, and no other worktree uses the branch. The current branch moves only together with its files.
+- **Stash:** Exactly one stash contains the recorded changes, or the user selected the stash by its commit.
 
 ### Files that read a repository
 
@@ -92,7 +99,7 @@ flowchart TD
 | `nenrin_git/src/diff.rs`, `raw_diff.rs`, `patch.rs` | The changed lines of a file, and patches for single lines |
 | `nenrin_git/src/lfs.rs` | The pointers of files in Git LFS |
 | `nenrin_git/src/log.rs`, `graph.rs`, `details.rs`, `blame.rs` | The commits, the graph, the details of a commit, and the origin of each line |
-| `nenrin_git/src/refs.rs`, `stash.rs`, `worktree.rs` | The branches, tags, remotes, stashes, and worktrees |
+| `nenrin_git/src/refs.rs`, `worktree.rs` | The branches, tags, remotes, and worktrees, and the branches that other worktrees use |
 | `nenrin_git/src/hosting.rs` | The web pages on GitHub, GitLab, and Bitbucket |
 
 ### Files that draw the app

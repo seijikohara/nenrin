@@ -1,6 +1,19 @@
 //! Changes that the user put aside.
 
-use crate::{Error, Oid, Repository};
+use crate::{
+    Control, Error, Oid, Repository, invocation::Invocation, restore::STASH_REF,
+    snapshot::StashRecord,
+};
+
+/// The number of attempts to delete a stash. Another app can change the list between the
+/// reading of the number and the deletion.
+const DROP_ATTEMPTS: usize = 3;
+/// The explanation after the last attempt.
+const LIST_CHANGES: &str = "Another app changes the stashes at the same time. No stash is lost. \
+                            Check the stashes, and try again";
+
+/// Runs Git for a change of the stashes. The caller can add the command to the journal.
+pub(crate) type Run<'a> = dyn FnMut(&Invocation, &Control) -> Result<String, Error> + 'a;
 
 /// A group of changes that the user put aside.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +53,128 @@ impl Repository {
             .collect::<Option<_>>()
             .ok_or(Error::UnknownOutput { command })
     }
+
+    /// Deletes a stash, and returns the message of Git. A missing stash is not an error.
+    ///
+    /// Git accepts only a number, and the number changes when another app adds a stash. The
+    /// function returns a stash that Git deleted by mistake to its place, and tries again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotPossible`] if Git deletes another stash in each attempt. All
+    /// stashes are then in the list.
+    pub(crate) fn drop_stash(
+        &self,
+        id: Oid,
+        control: &Control,
+        run: &mut Run<'_>,
+    ) -> Result<String, Error> {
+        for _ in 0..DROP_ATTEMPTS {
+            match self.drop_entry(id, control, run)? {
+                Deletion::Done(message) => return Ok(message),
+                Deletion::Other(stash, index) => {
+                    let current = self.stash_records()?;
+                    let newer = &current[..index.min(current.len())];
+                    self.insert_stash(&stash, newer, run)?;
+                }
+            }
+        }
+        Err(Error::NotPossible(LIST_CHANGES.to_owned()))
+    }
+
+    /// Deletes the oldest entry of a stash. The output of Git shows which stash it deleted.
+    fn drop_entry(&self, id: Oid, control: &Control, run: &mut Run<'_>) -> Result<Deletion, Error> {
+        let stashes = self.stash_records()?;
+        let Some(index) = stashes.iter().rposition(|stash| stash.id == id) else {
+            return Ok(Deletion::Done(String::new()));
+        };
+        let invocation = Invocation::new(["stash", "drop", &stash_name(index)]);
+        let message = run(&invocation, control)?;
+        let deleted = deleted_stash(&message).ok_or_else(|| Error::UnknownOutput {
+            command: invocation.display(),
+        })?;
+        if deleted == id {
+            return Ok(Deletion::Done(message));
+        }
+        log::warn!("Git deleted the stash {deleted} instead of {id}");
+        let known = stashes.into_iter().find(|stash| stash.id == deleted);
+        let stash = known.map_or_else(|| self.describe_stash(deleted), Ok)?;
+        Ok(Deletion::Other(stash, index))
+    }
+
+    /// Describes a stash that is not in the list any more, like Git describes a new one.
+    fn describe_stash(&self, id: Oid) -> Result<StashRecord, Error> {
+        let call = self.call(["log", "-1", "--encoding=UTF-8", "--format=%ct %s"]);
+        let call = call.args([id.to_string()]);
+        let command = call.display();
+        let text = call.text()?;
+        let fields = text.split_once(' ');
+        fields
+            .and_then(|(time, message)| {
+                Some(StashRecord {
+                    id,
+                    message: message.to_owned(),
+                    stored_at: time.parse().ok()?,
+                })
+            })
+            .ok_or(Error::UnknownOutput { command })
+    }
+
+    /// Adds a stash directly below the stashes in `newer`, which are at the top of the list.
+    ///
+    /// Git adds entries only at the top. The function adds the newer stashes again before it
+    /// deletes their old entries, so no failure loses them.
+    pub(crate) fn insert_stash(
+        &self,
+        stash: &StashRecord,
+        newer: &[StashRecord],
+        run: &mut Run<'_>,
+    ) -> Result<(), Error> {
+        self.store_stash(stash, run)?;
+        for stash in newer.iter().rev() {
+            self.store_stash(stash, run)?;
+        }
+        for stash in newer {
+            for _ in 0..DROP_ATTEMPTS {
+                match self.drop_entry(stash.id, &Control::default(), run)? {
+                    Deletion::Done(_) => break,
+                    // The place of the stash matters less than the stash itself.
+                    Deletion::Other(other, _) => self.store_stash(&other, run)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a stash at the top of the list. A cancellation does not end the run, because the
+    /// stash can be in no other list.
+    pub(crate) fn store_stash(&self, stash: &StashRecord, run: &mut Run<'_>) -> Result<(), Error> {
+        // A run that ends early can remove the last entry of the list, but not the
+        // name of the stash. Git does not add an entry for an unchanged name.
+        if self.exists(STASH_REF)? && self.stash_records()?.is_empty() {
+            self.call(["update-ref", "-d", STASH_REF])
+                .run(&Control::default())?;
+        }
+        let arguments = ["stash", "store", "--message", &stash.message];
+        let invocation = Invocation::new(arguments)
+            .argument(stash.id.to_string())
+            .env("GIT_COMMITTER_DATE", format!("@{} +0000", stash.stored_at));
+        run(&invocation, &Control::default()).map(drop)
+    }
+}
+
+/// What Git deleted.
+enum Deletion {
+    /// The selected stash. The text is the message of Git.
+    Done(String),
+    /// Another stash, and its earlier position in the list.
+    Other(StashRecord, usize),
+}
+
+/// Reads the commit in a message such as `Dropped stash@{0} (<hash>)`.
+fn deleted_stash(message: &str) -> Option<Oid> {
+    let (_, end) = message.rsplit_once('(')?;
+    end.split_once(')')?.0.parse().ok()
 }
 
 /// Returns the name that Git uses for a stash.

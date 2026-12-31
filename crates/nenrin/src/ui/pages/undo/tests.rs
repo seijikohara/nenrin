@@ -1,7 +1,7 @@
 use std::{fs, os::unix::fs::PermissionsExt as _, thread, time::Duration};
 
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
-use nenrin_git::{Control, Operation, testing::TestRepository};
+use nenrin_git::{Control, Operation, ResetMode, testing::TestRepository};
 
 use super::*;
 use crate::{model::Page, ui::pages::harness::TestWindow};
@@ -134,6 +134,29 @@ fn an_unfinished_operation_has_its_own_command(cx: &mut TestAppContext) {
     window.press("enter");
     assert_eq!(test.read("a.txt").as_deref(), Some("one\n"));
     assert_eq!(window.rows("operation")[0], "Switch to other, now, undone");
+}
+
+#[gpui_kit::test]
+fn a_row_explains_why_a_restore_is_not_possible(cx: &mut TestAppContext) {
+    let test = operations();
+    test.commit_file("a.txt", "two\n", "Change the file");
+    test.git(&["switch", "--quiet", "--create", "other"]);
+    test.perform_unrecorded(&Operation::Reset {
+        target: "HEAD~1".to_owned(),
+        mode: ResetMode::Mixed,
+        head: test.repository().head().unwrap(),
+        without_undo: false,
+    });
+    test.git(&["switch", "--quiet", "--force", "main"]);
+    let mut window = TestWindow::open(&test, Page::Undo, cx);
+    assert_eq!(
+        window.rows("operation")[0],
+        "Reset to HEAD~1, now, unfinished, The current commit is not the result of the operation, \
+         and Nenrin recorded no files. Find the previous commit with `git reflog`"
+    );
+    window.press("enter");
+    assert_eq!(test.read("a.txt").as_deref(), Some("two\n"));
+    assert_eq!(test.git(&["branch", "--show-current"]).trim(), "main");
 }
 
 #[gpui_kit::test]

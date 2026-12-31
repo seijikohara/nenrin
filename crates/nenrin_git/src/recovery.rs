@@ -18,11 +18,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Error, JournalEntry, Oid, Operation, Repository,
-    change::{Change, Rename},
+    change::{Change, NewFiles, Rename},
     interruption::{Interruption, read_if_exists},
     journal::{Attempt, Journal, Pending, Record},
     plan::Plan,
-    snapshot::{FileFootprint, StashFootprint, StashRecord},
+    snapshot::{FileFootprint, Position, Snapshot, StashFootprint, StashRecord},
     undo::{obstacle, waiting_for},
 };
 
@@ -30,8 +30,21 @@ use crate::{
 const PROCESS_FILE: &str = "git-process";
 /// The request for a problem that hides the result of an operation.
 const SOLVE_THE_PROBLEM: &str = "Solve the following problem, and try again";
+/// Explains why an operation without a record of the files has no way back.
+const UNKNOWN_COMMIT: &str = "The current commit is not the result of the operation, and Nenrin \
+                              recorded no files. Find the previous commit with `git reflog`";
 /// The program of macOS that describes a process.
 const PROCESS_STATUS: &str = "/bin/ps";
+
+/// The commit that an operation leads to. The operation changes only the commit and the
+/// index, so the journal contains no files.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum ExpectedCommit {
+    /// A new commit with the staged files. The field contains its parents.
+    New(Vec<Oid>),
+    /// The target of a reset.
+    Target(Oid),
+}
 
 /// An operation that runs, or that ended together with the app.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -242,12 +255,17 @@ impl Repository {
             started_at,
             mut footprint,
             created,
+            untracked_names,
+            result,
             mut before,
             ..
         } = attempt;
+        let new_files = NewFiles::new(&created, untracked_names.as_deref());
         footprint.files = footprint.files.after_early_end();
         let untracked = [untracked, created].concat();
         let after = self.capture(&footprint.files, &untracked, Some(&before))?;
+        let is_unknown = footprint.files == FileFootprint::Index
+            && !self.is_expected(&before, &after.head, result.as_ref())?;
         let renamed_branch = rename.and_then(|names| Rename::between(&before, &after, &names));
         // Nothing shows which stashes come from the operation. An undo deletes none of them,
         // and it returns the missing ones.
@@ -255,7 +273,7 @@ impl Repository {
         before.stashes = with_missing(&before.stashes, &after.stashes);
         let change = Change {
             renamed_branch,
-            ..self.change(before, after, &footprint, None)?
+            ..self.change(before, after, &footprint, None, &new_files)?
         };
         if change.is_empty() {
             return Ok(());
@@ -272,9 +290,65 @@ impl Repository {
             performed_at: started_at,
             is_undone: false,
             is_unfinished: true,
+            leaves_out_older_files: true,
+            obstacle: is_unknown.then(|| UNKNOWN_COMMIT.to_owned()),
             change,
         });
         Ok(())
+    }
+
+    /// Returns the commit that an operation without a record of the files leads to.
+    ///
+    /// The function never receives a commit in the middle of a rebase. A commit that replaces
+    /// the empty first commit is a step of the rebase, and the journal contains the files.
+    pub(crate) fn expected_commit(
+        &self,
+        operation: &Operation,
+        before: &Snapshot,
+    ) -> Result<Option<ExpectedCommit>, Error> {
+        let current = before.head.commit;
+        Ok(match (operation, current) {
+            (Operation::Commit { amends: true, .. }, Some(current)) => {
+                Some(ExpectedCommit::New(self.parents(current)?))
+            }
+            (Operation::Commit { .. }, _) => {
+                Some(ExpectedCommit::New(current.into_iter().collect()))
+            }
+            (Operation::Reset { target, .. }, _) => {
+                // Git explains why a target does not exist.
+                let target = self.resolve(&format!("{target}^{{commit}}")).ok();
+                target.map(ExpectedCommit::Target)
+            }
+            _ => None,
+        })
+    }
+
+    /// Returns whether an operation without a record of the files explains the current
+    /// position. The files on the disk belong to another commit after a later checkout. An
+    /// undo would then put the old commit below the wrong files.
+    fn is_expected(
+        &self,
+        before: &Snapshot,
+        found: &Position,
+        result: Option<&ExpectedCommit>,
+    ) -> Result<bool, Error> {
+        if before.head == *found {
+            return Ok(true);
+        }
+        let (Some(commit), Some(result)) = (found.commit, result) else {
+            return Ok(false);
+        };
+        if before.head.branch != found.branch {
+            return Ok(false);
+        }
+        Ok(match result {
+            ExpectedCommit::Target(target) => commit == *target,
+            ExpectedCommit::New(parents) => {
+                let tree = self.resolve(&format!("{commit}^{{tree}}"))?;
+                let staged = before.index.as_ref().map(|index| index.tree);
+                self.parents(commit)? == *parents && staged == Some(tree)
+            }
+        })
     }
 
     /// Lists the operations that ended together with the app, and that have no result yet.
