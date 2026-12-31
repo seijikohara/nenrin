@@ -14,6 +14,7 @@ use tempfile::NamedTempFile;
 use crate::{
     Error, Oid, Repository,
     change::Change,
+    flush::flush,
     interruption::{Interruption, InterruptionKind, read_if_exists},
     recovery::Running,
     snapshot::{Footprint, Snapshot},
@@ -184,7 +185,7 @@ impl Repository {
         let mut file = NamedTempFile::new_in(&folder)?;
         serde_json::to_writer(&mut file, journal).map_err(io::Error::from)?;
         file.flush()?;
-        file.as_file().sync_all()?;
+        flush(file.as_file())?;
         file.persist(folder.join("journal.json"))
             .map_err(|error| error.error)?;
         Ok(())

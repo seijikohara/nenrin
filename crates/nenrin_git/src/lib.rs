@@ -15,6 +15,7 @@ mod details;
 mod diff;
 mod disk;
 mod error;
+mod flush;
 mod git;
 mod graph;
 mod hosting;
