@@ -19,7 +19,9 @@ use crate::{
     Control, Error, Oid, Operation, PatchTarget, PullMode, Repository, ResetMode,
     interruption::InterruptionKind,
     plan::Plan,
-    snapshot::{Entry, IndexState, OURS, Snapshot, TemporaryIndex, conflicts, parse_paths},
+    snapshot::{
+        Entry, FileFootprint, IndexState, OURS, Snapshot, TemporaryIndex, conflicts, parse_paths,
+    },
 };
 
 /// The author and the time of a commit that only a comparison needs.
@@ -101,6 +103,24 @@ pub(super) struct Origin {
     temporary: Vec<Oid>,
     /// Whether the operation started, or whether it never leaves a trace.
     is_started: bool,
+    completion: Option<Completion>,
+}
+
+/// The result of an operation that reached its end.
+struct Completion {
+    /// The commit or the tree with the content of the index.
+    index: Oid,
+    /// The commit or the tree with the content of the files.
+    files: Oid,
+    /// The files that can still have another version.
+    uncertain: BTreeSet<PathBuf>,
+}
+
+/// The parts of a working tree that an operation writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Part {
+    Index,
+    Files,
 }
 
 /// How far an operation came.
@@ -115,6 +135,9 @@ pub(super) struct Progress {
     pub has_autostash: bool,
     /// Whether anything except the files shows that the operation started.
     pub is_started: bool,
+    /// Whether the changes that the operation put into a new stash are not there any more.
+    /// The user can have restored them.
+    pub has_lost_stash: bool,
 }
 
 impl Progress {
@@ -231,6 +254,7 @@ impl Repository {
             head,
             temporary: Vec::from_iter(head),
             is_started: progress.is_started || !running.trace.is_visible(),
+            completion: None,
         };
         if progress.has_autostash {
             // Git stages the changes for a moment when it puts them back.
@@ -297,6 +321,7 @@ impl Repository {
                 Content::Patches(paths) => origin.add_combined(paths.clone()),
             }
         }
+        let (mut result_of_files, mut uncertain) = (None, BTreeSet::new());
         if running.contents.iter().any(Content::combines)
             && let Some((head, files)) = head.zip(before.files)
         {
@@ -309,14 +334,63 @@ impl Repository {
                 None => None,
             };
             if let Some((tree, conflicts)) = combined {
+                result_of_files = Some(tree);
                 origin.versions.push(tree);
                 origin.add_combined(changed.intersection(&conflicts).cloned().collect());
             } else if !is_merged {
                 // A merge without a new commit has not put the changes back yet.
-                origin.add_combined(changed);
+                origin.add_combined(changed.clone());
+            }
+            if progress.has_autostash {
+                uncertain = changed;
             }
         }
+        if let Some(commit) = progress.commit
+            && progress.is_complete()
+            && !progress.has_lost_stash
+        {
+            let removes_changes = |content: &Content| matches!(content, Content::Trees(_));
+            let files = if running.contents.iter().any(removes_changes) {
+                self.files_after_removal(running, commit)?
+            } else {
+                result_of_files.unwrap_or(commit)
+            };
+            uncertain.extend(self.hidden_files()?);
+            // A commit and a soft reset leave the index alone.
+            let keeps_index = running.contents.is_empty()
+                && running.attempt.footprint.files == FileFootprint::Index;
+            let index = before.index.as_ref().filter(|_| keeps_index);
+            origin.completion = Some(Completion {
+                index: index.map_or(commit, |index| index.tree),
+                files,
+                uncertain,
+            });
+        }
         Ok(origin)
+    }
+
+    /// Returns the tree with the files after an operation that removed the uncommitted
+    /// changes. Untracked files stay, except the ones that `commit` or the new stash
+    /// contains.
+    fn files_after_removal(&self, running: &Running, commit: Oid) -> Result<Oid, Error> {
+        let before = &running.attempt.before;
+        let (Some(index), Some(files)) = (&before.index, before.files) else {
+            return Ok(commit);
+        };
+        let mut removed = self.paths_in_tree(&index.tree.to_string())?;
+        removed.extend(conflicts(&index.unmerged).into_keys());
+        removed.extend(running.stashes.untracked().iter().cloned());
+        let written = self.paths_in_tree(&commit.to_string())?;
+        let is_replaced = |path: &Path| path.ancestors().any(|path| written.contains(path));
+        let kept: BTreeMap<_, _> = self
+            .changes_between(commit, files)?
+            .into_iter()
+            .filter(|(path, _)| !removed.contains(path) && !is_replaced(path))
+            .map(|(path, (_, file))| (path, Vec::from_iter(file)))
+            .collect();
+        let tree = TemporaryIndex::from_tree(self, commit)?;
+        tree.set_entries(&kept, files)?;
+        tree.write_tree()
     }
 
     /// Adds the result of a merge of `head` with the commit `other`. Without `head`, the
@@ -521,14 +595,37 @@ impl Repository {
     /// The other files get their version `before` the operation, so an undo leaves them
     /// alone. If the operation changed such a file, the result contains the version of the
     /// operation. An undo then finds another version, and refuses to replace it.
+    ///
+    /// The versions `after` a complete operation do not matter. The user can have checked out
+    /// another branch in the meantime.
     pub(super) fn without_later_changes(
         &self,
         before: Oid,
         after: Oid,
+        part: Part,
         origin: &Origin,
     ) -> Result<Oid, Error> {
-        let changes = self.changes_between(before, after)?;
-        if changes.is_empty() {
+        let mut changes = self.changes_between(before, after)?;
+        let mut results = BTreeMap::new();
+        if let Some(completion) = &origin.completion {
+            let is_known = |path: &PathBuf| {
+                origin.writes(path)
+                    && !origin.combined.contains(path)
+                    && !completion.uncertain.contains(path)
+            };
+            let result = match part {
+                Part::Index => completion.index,
+                Part::Files => completion.files,
+            };
+            changes.retain(|path, _| !is_known(path));
+            let differences = self.changes_between(result, after)?.into_iter();
+            results.extend(
+                differences
+                    .filter(|(path, _)| is_known(path))
+                    .map(|(path, (version, _))| (path, Vec::from_iter(version))),
+            );
+        }
+        if changes.is_empty() && results.is_empty() {
             return Ok(after);
         }
         let count = changes.len();
@@ -570,7 +667,7 @@ impl Repository {
             return Ok(before);
         }
         written.retain(|path, _| !origin.combined.contains(path));
-        if written.is_empty() && others.is_empty() {
+        if written.is_empty() && others.is_empty() && results.is_empty() {
             return Ok(after);
         }
         let entries = written
@@ -580,6 +677,7 @@ impl Repository {
                 let version = versions.remove(&path);
                 (path, version.unwrap_or_else(|| Vec::from_iter(before)))
             })
+            .chain(results)
             .collect();
         let index = TemporaryIndex::from_tree(self, after)?;
         index.set_entries(&entries, after)?;

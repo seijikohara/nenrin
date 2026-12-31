@@ -22,6 +22,17 @@ pub(super) enum StashChange {
     Autostash,
 }
 
+impl StashChange {
+    /// Returns the untracked files that the operation puts into a new stash.
+    pub fn untracked(&self) -> &BTreeSet<PathBuf> {
+        static NONE: BTreeSet<PathBuf> = BTreeSet::new();
+        match self {
+            Self::Creation(untracked) => untracked,
+            _ => &NONE,
+        }
+    }
+}
+
 impl Repository {
     /// Describes the stashes that an operation changes. `before` is the state before the
     /// complete operation.
@@ -82,17 +93,15 @@ impl Repository {
         if let Some(id) = running.autostash {
             return Ok(id == stash.id);
         }
-        let none = BTreeSet::new();
-        let untracked = match &running.stashes {
-            StashChange::Creation(untracked) => untracked,
+        let is_possible = match &running.stashes {
+            StashChange::Creation(_) => true,
             // A later step knows the commit with the changes.
-            StashChange::Autostash
-                if running.step_of.is_none() && stash.message == AUTOSTASH_MESSAGE =>
-            {
-                &none
+            StashChange::Autostash => {
+                running.step_of.is_none() && stash.message == AUTOSTASH_MESSAGE
             }
-            _ => return Ok(false),
+            StashChange::Deletion(_) | StashChange::None => false,
         };
-        self.contains_changes(stash.id, &running.attempt.before, untracked)
+        let before = &running.attempt.before;
+        Ok(is_possible && self.contains_changes(stash.id, before, running.stashes.untracked())?)
     }
 }

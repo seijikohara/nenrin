@@ -605,6 +605,107 @@ fn a_later_stash_with_the_message_of_git_stays() {
     assert_eq!(test.git(&["stash", "list", "--format=%H"]), later);
 }
 
+/// The files of the branch `other` are equal to the files before the operation. So they do
+/// not show what the operation changed.
+#[test]
+fn an_undo_is_complete_after_a_checkout_of_another_branch() {
+    const NAMES: [&str; 10] = [
+        "commit",
+        "switch",
+        "merge",
+        "rebase",
+        "cherry-pick",
+        "revert",
+        "pull",
+        "pull with a rebase",
+        "hard reset",
+        "stash",
+    ];
+    for name in NAMES {
+        for has_changes in [false, true] {
+            if has_changes && matches!(name, "commit" | "hard reset" | "stash") {
+                // These operations need or remove the changes.
+                continue;
+            }
+            println!("{name}, {has_changes}");
+            let test = two_branches();
+            let repository = test.repository();
+            test.git(&["branch", "other"]);
+            test.git(&["config", "merge.autoStash", "true"]);
+            if name.contains("pull") {
+                test.add_origin();
+                test.git(&["push", "origin", "feature:main"]);
+                test.git(&["branch", "--set-upstream-to=origin/main", "main"]);
+                test.git(&["fetch", "origin"]);
+            }
+            if has_changes {
+                test.write("untracked.txt", "untracked\n");
+                test.write("kept.txt", "work\n");
+            }
+            match name {
+                "commit" => {
+                    test.write("shared.txt", "work\n");
+                    test.git(&["add", "shared.txt"]);
+                }
+                "hard reset" | "stash" => add_mixed_changes(&test),
+                _ => {}
+            }
+            let before = state(repository);
+            test.perform_unrecorded(&match name {
+                "commit" => commit(repository, "Work"),
+                "switch" => switch("feature"),
+                "merge" => merge(repository, "feature", MergeMode::Automatic),
+                "rebase" => rebase_onto(repository, "feature"),
+                "cherry-pick" => cherry_pick(repository, &[test.tip("feature")]),
+                "revert" => revert(repository, &[test.tip("main")]),
+                "pull" => pull(repository, PullMode::Merge),
+                "pull with a rebase" => pull(repository, PullMode::Rebase),
+                "hard reset" => reset(repository, "feature", ResetMode::Hard),
+                _ => save_stash(true),
+            });
+            let after = state(repository);
+            test.git(&["switch", "other"]);
+            // The first reading after the start of the app.
+            assert!(newest(repository).is_unfinished);
+            let text = refusal(repository);
+            assert!(text.starts_with("The branch other changed"), "{text}");
+            test.git(&["switch", "-"]);
+            pretty_assert(&state(repository), &after);
+            check_steps(repository, &before);
+        }
+    }
+}
+
+#[test]
+fn an_undo_of_a_reset_is_complete_after_a_checkout_of_another_branch() {
+    let test = two_branches();
+    let repository = test.repository();
+    test.git(&["branch", "other"]);
+    let staged = || test.git(&["ls-files", "--stage"]);
+    let (tip, before) = (test.tip("main"), staged());
+    test.perform_unrecorded(&reset(repository, "feature", ResetMode::Mixed));
+    let after = staged();
+    test.git(&["switch", "--force", "other"]);
+    assert!(newest(repository).is_unfinished);
+    test.git(&["switch", "main"]);
+    assert_eq!(staged(), after);
+    undo(repository).unwrap();
+    assert_eq!((test.tip("main"), staged()), (tip, before));
+}
+
+/// A repeated operation would remove the changes, and no stash would contain them.
+#[test]
+fn a_stash_that_the_user_restored_is_not_in_the_list() {
+    let test = two_branches();
+    let repository = test.repository();
+    add_mixed_changes(&test);
+    let before = state(repository);
+    test.perform_unrecorded(&save_stash(true));
+    test.git(&["stash", "pop", "--index"]);
+    pretty_assert(&state(repository), &before);
+    assert_eq!(repository.journal().unwrap(), []);
+}
+
 fn save_stash(includes_untracked: bool) -> Operation {
     Operation::SaveStash {
         message: "Saved".to_owned(),

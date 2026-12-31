@@ -471,6 +471,15 @@ impl Repository {
         Option::ok_or(ids, Error::UnknownOutput { command })
     }
 
+    /// Lists the files whose changes Git ignores.
+    pub(crate) fn hidden_files(&self) -> Result<BTreeSet<PathBuf>, Error> {
+        let files = self.tracked_files()?.into_iter();
+        Ok(files
+            .filter(|(_, tag)| is_hidden(*tag))
+            .map(|(path, _)| path)
+            .collect())
+    }
+
     /// Lists the files in the index with the tags of `git ls-files -v`.
     fn tracked_files(&self) -> Result<BTreeMap<PathBuf, u8>, Error> {
         let output = self.call(["ls-files", "-v", "-z"]).output()?;

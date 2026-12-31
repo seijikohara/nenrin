@@ -24,7 +24,7 @@ use crate::{
     undo::{obstacle, other_operation, waiting_for},
 };
 
-use content::{Content, Progress};
+use content::{Content, Part, Progress};
 use names::NameChange;
 use rest::Rest;
 use stashes::StashChange;
@@ -403,6 +403,7 @@ impl Repository {
             is_interrupted: true,
             has_autostash: false,
             is_started: true,
+            has_lost_stash: false,
         };
         let origin = self.origin(running, &progress)?;
         unstaged.retain(|path| origin.writes(path));
@@ -468,14 +469,17 @@ impl Repository {
                     || is_interrupted
                     || is_step
                     || after.stashes != before.stashes,
+                has_lost_stash: matches!(running.stashes, StashChange::Creation(_))
+                    && !after.stashes.iter().any(is_new),
             },
         )?;
         if let (Some(before), Some(after)) = (before.files, &mut after.files) {
-            *after = self.without_later_changes(before, *after, &origin)?;
+            *after = self.without_later_changes(before, *after, Part::Files, &origin)?;
         }
         if let (Some(before), Some(after)) = (&before.index, &mut after.index) {
             self.remove_later_conflicts(before, after, &origin)?;
-            after.tree = self.without_later_changes(before.tree, after.tree, &origin)?;
+            after.tree =
+                self.without_later_changes(before.tree, after.tree, Part::Index, &origin)?;
         }
         Ok(after)
     }
