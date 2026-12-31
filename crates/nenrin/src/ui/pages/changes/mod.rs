@@ -109,7 +109,7 @@ pub struct ChangesPage {
     /// The reading of the repository that the page shows.
     revision: u64,
     ignores_spaces: bool,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 /// The user changed a text that belongs to the draft. The form for the commit informs
@@ -163,6 +163,13 @@ impl ChangesPage {
             }),
             // The header shows the number of changed lines.
             cx.observe(&diff, |_, _, cx| cx.notify()),
+            // The user continues in another app, so the next key does not mean a file that
+            // disappeared before.
+            cx.observe_window_activation(window, |this, window, _| {
+                if !window.is_window_active() && this.order.is_empty() {
+                    this.selection.clear();
+                }
+            }),
         ];
         let mut page = Self {
             model,

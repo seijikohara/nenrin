@@ -5,7 +5,7 @@ use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, Focusable as _,
     InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Render,
-    Styled as _, Subscription, TestAppContext, Window,
+    Styled as _, Subscription, TestAppContext, VisualTestContext, Window,
     base::Root,
     div, px, size,
     test::{TestQueryExt as _, TestWindowExt as _},
@@ -341,6 +341,23 @@ fn a_new_list_selects_no_file_before_the_next_key(cx: &mut TestAppContext) {
     assert!(scene.is_message_focused());
     replace_list(&mut scene);
     assert_eq!(scene.selected(), ["Changes a.txt"]);
+}
+
+#[gpui_kit::test]
+fn the_page_shows_the_first_file_from_another_app(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    scene.act(|window, _| window.activate_window());
+    scene.press("cmd-a backspace");
+    assert!(scene.files().is_empty());
+    assert!(scene.is_list_focused());
+
+    // The user continues in an editor, which can save the file after the user comes back.
+    VisualTestContext::from_window(scene.window, scene.cx).deactivate_window();
+    scene.act(|window, _| window.activate_window());
+    test.write("b.txt", "new\n");
+    scene.refresh();
+    assert_eq!(scene.selected(), ["Changes b.txt"]);
 }
 
 #[gpui_kit::test]
