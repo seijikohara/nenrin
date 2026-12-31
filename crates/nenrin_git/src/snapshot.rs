@@ -166,14 +166,6 @@ pub(crate) struct IndexState {
     pub unmerged: Vec<String>,
 }
 
-impl IndexState {
-    /// Removes the entries with a conflict in all other files.
-    pub fn retain_conflicts(&mut self, is_kept: impl Fn(&Path) -> bool) {
-        self.unmerged
-            .retain(|line| parse_unmerged(line).is_some_and(|(path, _)| is_kept(&path)));
-    }
-}
-
 /// A file in a tree or in an index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -415,14 +407,9 @@ impl Repository {
         index.write_tree()
     }
 
-    /// Returns whether a stash contains the uncommitted changes of a snapshot. `untracked`
-    /// are the untracked files that belong into the stash.
-    pub(crate) fn contains_changes(
-        &self,
-        stash: Oid,
-        before: &Snapshot,
-        untracked: &BTreeSet<PathBuf>,
-    ) -> Result<bool, Error> {
+    /// Returns whether a stash contains the uncommitted changes of a snapshot. An untracked
+    /// file is not one of them, because Git does not put it aside for an operation.
+    pub(crate) fn contains_changes(&self, stash: Oid, before: &Snapshot) -> Result<bool, Error> {
         let (Some(index), Some(files)) = (&before.index, before.files) else {
             return Ok(false);
         };
@@ -430,23 +417,11 @@ impl Repository {
             return Ok(false);
         }
         // The parents contain the commit and the index at the time of the stash.
-        let parents = self.parents(stash)?;
-        let staged = match parents.get(1) {
-            Some(id) if parents.first() == before.head.commit.as_ref() => *id,
+        let staged = match self.parents(stash)?[..] {
+            [commit, index] if Some(commit) == before.head.commit => index,
             _ => return Ok(false),
         };
         if self.resolve(&format!("{staged}^{{tree}}"))? != index.tree {
-            return Ok(false);
-        }
-        // The untracked files are in another parent. A stash without such files has none.
-        let has_untracked = match parents.get(2) {
-            Some(id) => self
-                .changes_between(*id, files)?
-                .iter()
-                .all(|(path, (stashed, _))| stashed.is_none() && !untracked.contains(path)),
-            None => untracked.is_empty(),
-        };
-        if !has_untracked {
             return Ok(false);
         }
         let mut different = self.changes_between(stash, files)?;
@@ -464,20 +439,11 @@ impl Repository {
     }
 
     /// Lists the parents of a commit.
-    pub(crate) fn parents(&self, id: Oid) -> Result<Vec<Oid>, Error> {
+    fn parents(&self, id: Oid) -> Result<Vec<Oid>, Error> {
         let call = self.call(["rev-parse", &format!("{id}^@")]);
         let command = call.display();
         let ids = call.text()?.lines().map(|id| id.parse().ok()).collect();
         Option::ok_or(ids, Error::UnknownOutput { command })
-    }
-
-    /// Lists the files whose changes Git ignores.
-    pub(crate) fn hidden_files(&self) -> Result<BTreeSet<PathBuf>, Error> {
-        let files = self.tracked_files()?.into_iter();
-        Ok(files
-            .filter(|(_, tag)| is_hidden(*tag))
-            .map(|(path, _)| path)
-            .collect())
     }
 
     /// Lists the files in the index with the tags of `git ls-files -v`.

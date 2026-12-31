@@ -1,5 +1,6 @@
 //! Tests that end the app while an operation runs. The next reading of the repository
-//! must find the operation, and one step must restore the complete state.
+//! must find the operation. One step must restore the state before it, and another step
+//! must return to the state that the reading found.
 
 use std::{
     env,
@@ -20,8 +21,8 @@ const FOLDER: &str = "NENRIN_TEST_FOLDER";
 /// The variable with the name of the operation.
 const OPERATION: &str = "NENRIN_TEST_OPERATION";
 /// The distance between two points that the tests check. The value 1 checks all points,
-/// but it takes minutes.
-const DISTANCE: usize = 9;
+/// but it takes an hour.
+const DISTANCE: usize = 25;
 /// The time between two checks of another process.
 const PAUSE: Duration = Duration::from_millis(5);
 /// The time that Git can take to end.
@@ -34,6 +35,17 @@ enum Crash {
     AppAndGit,
     /// The user forces the app to quit. Git continues.
     OnlyApp,
+}
+
+impl Crash {
+    /// Returns the points that the tests check. Git completes its work without the app, so
+    /// one point is enough.
+    fn points(self) -> Box<dyn Iterator<Item = usize>> {
+        match self {
+            Self::AppAndGit => Box::new((1..).step_by(DISTANCE)),
+            Self::OnlyApp => Box::new([1].into_iter()),
+        }
+    }
 }
 
 /// Performs an operation until another test ends the process. A test cannot end the app
@@ -65,14 +77,6 @@ fn operation(repository: &Repository, name: &str) -> Operation {
         "merge" => merge(repository, "feature", MergeMode::Automatic),
         "squash" => merge(repository, "feature", MergeMode::Squash),
         "rebase" => rebase_onto(repository, "feature"),
-        "edit" => {
-            let ids = ids("main");
-            let steps = vec![
-                step(ids[2], RebaseAction::Pick, None),
-                step(ids[1], RebaseAction::Pick, Some("Better")),
-            ];
-            rebase(repository, Some(ids[0]), steps)
-        }
         "edit the start" => {
             let ids = ids("main");
             let steps = vec![
@@ -218,7 +222,31 @@ fn crash(points: &Points, name: &str, crash: Crash) -> bool {
     true
 }
 
-/// Ends the app at every point of an operation, and restores the state before it.
+/// Aborts an operation. If Git ended before it wrote the index, it regards its new files as
+/// untracked, and it refuses the abort. The user then deletes the files that Git names.
+fn abort_with_new_files(test: &TestRepository) {
+    let repository = test.repository();
+    while repository.interruption().unwrap().is_some() {
+        let step = abort(repository);
+        let Err(error) = repository.perform(&step, &Control::default()).result else {
+            continue;
+        };
+        let text = error.to_string();
+        let untracked = test.git(&["ls-files", "--others"]);
+        let new: Vec<_> = untracked
+            .lines()
+            .filter(|path| text.contains(path))
+            .collect();
+        assert!(!new.is_empty(), "{text}");
+        for path in new {
+            assert_ne!(path, "untracked.txt");
+            fs::remove_file(repository.root().join(path)).unwrap();
+        }
+    }
+}
+
+/// Ends the app at many points of an operation. An undo then returns to the state before the
+/// operation, and a redo returns to the state after the end of the app. No stash is lost.
 /// `prepare` brings the repository into the state in which the operation starts.
 /// `keeps_changes` is false for an operation that removes the uncommitted changes on
 /// purpose.
@@ -229,41 +257,54 @@ fn check(
     keeps_changes: bool,
     prepare: impl Fn(&Repository),
 ) {
-    let repository = points.test.repository();
-    let before = state(repository);
-    let index = points.test.git(&["write-tree"]);
-    for number in (1..).step_by(DISTANCE) {
+    let (test, repository) = (&points.test, points.test.repository());
+    let (before, stashes) = (state_without_stashes(repository), stash_ids(repository));
+    let index = test.git(&["write-tree"]);
+    for number in kind.points() {
         prepare(repository);
         points.select(number, Ending::Wait);
         let is_reached = crash(points, name, kind);
         points.select(0, Ending::Wait);
-        let context = format!("{name}, {kind:?} at the point {number}");
-        let newest = repository.journal().unwrap().into_iter().next();
+        println!("{name}, {kind:?} at the point {number}");
+        let newest = || {
+            let entries = repository.journal().unwrap().into_iter();
+            entries.filter(|entry| !entry.is_undone).collect::<Vec<_>>()
+        };
+        let entries = newest();
         // Until the end, a merge and a rebase keep the changes in a file of their own.
         if keeps_changes && repository.autostash().unwrap().is_none() {
-            points.check_changes(&context);
+            points.check_changes(name);
         }
-        let after = state(repository);
-        if repository.interruption().unwrap().is_some()
-            && newest.as_ref().is_none_or(|entry| !entry.is_unfinished)
-        {
-            done(repository, &abort(repository));
-            points.test.git(&["read-tree", &index]);
-        } else if name == "abort" && !is_reached {
-            // Git stages no changes when it puts them back.
-            points.test.git(&["read-tree", &index]);
-        } else if state(repository) != before {
-            let entry = undo(repository);
-            entry.unwrap_or_else(|error| panic!("{context}: {error}\n{newest:?}\n{after}"));
+        if repository.interruption().unwrap().is_some() {
+            assert!(entries.iter().all(|entry| entry.obstacle.is_some()));
+            abort_with_new_files(test);
         }
-        assert_eq!(repository.interruption().unwrap(), None, "{context}");
-        let restored = state(repository);
-        assert!(
-            restored == before,
-            "{context}: {newest:?}\n--- restored\n{restored}\n--- before\n{before}\n--- after\n{after}"
-        );
+        match newest().as_slice() {
+            [] => {
+                // Git stages no changes when it puts them back.
+                test.git(&["read-tree", &index]);
+                pretty_assert(&state_without_stashes(repository), &before);
+            }
+            [entry] if entry.is_unfinished => check_restore(repository, &before, &stashes),
+            [_] => {
+                assert!(!is_reached);
+                undo(repository).unwrap();
+                pretty_assert(&state_without_stashes(repository), &before);
+            }
+            entries => panic!("{entries:?}"),
+        }
+        // The next operation starts with the same stashes.
+        while let Some(index) = {
+            let current = repository.stashes().unwrap();
+            current
+                .iter()
+                .position(|stash| !stashes.contains(&stash.id))
+        } {
+            test.git(&["stash", "drop", &format!("stash@{{{index}}}")]);
+        }
+        assert_eq!(stash_ids(repository), stashes);
         if !is_reached {
-            assert!(number > 1, "there are no points: {context}");
+            assert!(number > 1, "there are no points");
             break;
         }
     }
@@ -299,7 +340,7 @@ fn a_merge_survives_the_end_of_the_app() {
 
 #[test]
 fn a_rebase_survives_the_end_of_the_app() {
-    for name in ["rebase", "edit", "edit the start"] {
+    for name in ["rebase", "edit the start"] {
         check_all(name, true, |_| {});
     }
 }

@@ -1,7 +1,6 @@
 //! The operation that Git interrupted, and that waits for the user.
 
 use std::{
-    collections::BTreeSet,
     fs,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     io,
@@ -13,10 +12,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Control, Error, Oid, Repository,
-    change::AUTOSTASH_MESSAGE,
-    journal::now,
-    snapshot::{Snapshot, StashRecord},
+    Control, Error, Oid, Repository, change::AUTOSTASH_MESSAGE, journal::now, snapshot::StashRecord,
 };
 
 /// The files that change with every step of an interrupted operation.
@@ -111,8 +107,8 @@ const REBASE_AUTOSTASHES: [&str; 2] = ["rebase-merge/autostash", "rebase-apply/a
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Interruption {
     pub kind: InterruptionKind,
-    /// A text that is the same in all steps of the operation. It contains [`Self::start`]
-    /// or the commit that Git combines with the branch. A rebase has both.
+    /// A text that is the same in all steps of the operation. It contains the commit before
+    /// the operation, or the commit that Git combines with the branch. A rebase has both.
     pub identity: String,
     /// The mark is `None` if Git keeps the operation in no file of its own.
     pub mark: Option<Mark>,
@@ -124,10 +120,6 @@ pub(crate) struct Interruption {
     pub has_commit: bool,
     /// The current commit.
     pub head: Option<Oid>,
-    /// The commit before the operation, if Git recorded it. Git records no commit for a
-    /// merge and for the copy or the reversal of a single commit. It moves the branch only
-    /// at the end of these operations.
-    pub start: Option<Oid>,
     /// The content of [`STEP_FILES`].
     step: Vec<Option<String>>,
 }
@@ -182,12 +174,6 @@ impl Repository {
             InterruptionKind::CherryPick => &["CHERRY_PICK_HEAD"],
             InterruptionKind::Revert => &["REVERT_HEAD"],
         };
-        let start = match kind {
-            InterruptionKind::Rebase => names.first(),
-            InterruptionKind::Patches => names.last(),
-            _ => names.first().filter(|name| **name == SEQUENCE_START),
-        };
-        let start = start.map(|name| self.step_text(name)).transpose()?;
         let needed: &[&str] = match kind {
             InterruptionKind::Rebase if exists("rebase-merge") => &[
                 "rebase-merge/head-name",
@@ -223,26 +209,8 @@ impl Repository {
                 _ => true,
             },
             head: self.head()?.commit(),
-            start: start.flatten().and_then(|id| id.parse().ok()),
             step: texts(&STEP_FILES)?,
         }))
-    }
-
-    /// Returns whether an interrupted operation started in the state `before`. The user can
-    /// end an operation, work on, and start the same operation again.
-    pub(crate) fn has_start(
-        &self,
-        interruption: &Interruption,
-        before: &Snapshot,
-    ) -> Result<bool, Error> {
-        if interruption.start.or(interruption.head) != before.head.commit {
-            return Ok(false);
-        }
-        // Without these changes, Git accepts no other changes in the files that it writes.
-        match self.autostash()? {
-            Some(id) => self.contains_changes(id, before, &BTreeSet::new()),
-            None => Ok(true),
-        }
     }
 
     /// Ends the interrupted operation without a change of the files and of the
@@ -422,10 +390,6 @@ mod tests {
                 let (_test, repository) = conflict(format, arguments);
                 let interruption = repository.interruption().unwrap().unwrap();
                 assert_eq!(interruption.kind, kind, "{format} {arguments:?}");
-                let start = repository.resolve("main").unwrap();
-                let has_start = kind == Rebase || arguments.contains(&"feature~1");
-                let expected = has_start.then_some(start);
-                assert_eq!(interruption.start, expected, "{format} {arguments:?}");
                 assert!(!interruption.identity.is_empty(), "{format} {arguments:?}");
                 let status = repository.status().unwrap();
                 assert!(status.in_progress.is_some(), "{format} {arguments:?}");
@@ -555,7 +519,6 @@ mod tests {
             test.start_patches("main..feature");
             let interruption = repository.interruption().unwrap().unwrap();
             assert_eq!(interruption.kind, InterruptionKind::Patches);
-            assert_eq!(interruption.start, Some(test.tip("main")));
             test.git(&["am", "--abort"]);
             interruption.identity
         };

@@ -30,20 +30,28 @@ pub(crate) const ATTRIBUTES_FILE: &str = ".gitattributes";
 
 /// The changes of files that remain to be done.
 #[derive(Default)]
-struct FilePlan {
+pub(crate) struct FilePlan {
     removals: Vec<PathBuf>,
     /// The files to write, and the tree with their content.
     writes: Vec<PathBuf>,
     tree: Option<Oid>,
 }
 
+impl FilePlan {
+    /// Lists the files that change.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.removals.iter().chain(&self.writes).cloned().collect()
+    }
+}
+
 /// The parts of a change that remain to be done.
 pub(crate) struct Remaining<'a> {
-    position: Position,
-    renamed_branch: Option<&'a Rename>,
-    refs: BTreeMap<String, Transition<Option<Oid>>>,
-    index: BTreeMap<PathBuf, Vec<Entry>>,
-    files: FilePlan,
+    /// The current position.
+    pub position: Position,
+    pub renamed_branch: Option<&'a Rename>,
+    pub refs: BTreeMap<String, Transition<Option<Oid>>>,
+    pub index: BTreeMap<PathBuf, Vec<Entry>>,
+    pub files: FilePlan,
 }
 
 impl Repository {
@@ -65,7 +73,8 @@ impl Repository {
         }
         let renamed_branch =
             self.check_rename(change.renamed_branch.as_ref(), &position, &mut later)?;
-        let refs = self.check_refs(&change.refs, &mut later)?;
+        let end = change.head.as_ref().map_or(&position, |head| &head.after);
+        let refs = self.check_refs(&change.refs, end, &mut later)?;
         self.check_destination(change, &position, &mut later)?;
         let index = self.check_index(change.index.as_ref(), &mut later)?;
         let files = self.check_files(change.files.as_ref(), &mut later)?;
@@ -186,9 +195,13 @@ impl Repository {
     }
 
     /// Returns the branches and the tags that do not have the new value yet.
+    ///
+    /// Returns [`Error::NotPossible`] if another working tree uses a branch, or if the change
+    /// deletes the branch of the position `end` after the change.
     fn check_refs(
         &self,
         refs: &BTreeMap<String, Transition<Option<Oid>>>,
+        end: &Position,
         later: &mut BTreeSet<String>,
     ) -> Result<BTreeMap<String, Transition<Option<Oid>>>, Error> {
         if refs.is_empty() {
@@ -218,6 +231,15 @@ impl Repository {
                 return Err(Error::NotPossible(format!(
                     "{label} is checked out in {}",
                     worktree.display()
+                )));
+            }
+            let is_current = end
+                .branch
+                .as_ref()
+                .is_some_and(|it| *name == branch_ref(it));
+            if is_current && end.commit.is_some() && ids.after.is_none() {
+                return Err(Error::NotPossible(format!(
+                    "{label} is checked out. Switch to another branch first"
                 )));
             }
             remaining.insert(name.clone(), ids.clone());

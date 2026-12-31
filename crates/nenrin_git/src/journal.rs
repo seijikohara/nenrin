@@ -39,6 +39,10 @@ pub(crate) struct Journal {
     /// operation does. Earlier versions of the app do not know the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<Running>,
+    /// The operation that ended together with the app while Git waits for the user. It
+    /// becomes a complete operation after the end of the interrupted operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<Running>,
 }
 
 /// A complete operation.
@@ -50,6 +54,10 @@ pub(crate) struct Record {
     /// The time in seconds since 1970.
     pub performed_at: i64,
     pub is_undone: bool,
+    /// Whether the app ended before the operation did. The state after the operation is
+    /// then the one that the next reading found.
+    #[serde(default)]
+    pub is_unfinished: bool,
     pub change: Change,
 }
 
@@ -76,6 +84,10 @@ pub(crate) struct Pending {
     /// The first versions of the app did not write the mark.
     #[serde(default)]
     pub mark: Option<Mark>,
+    /// Whether the app ended during a step. An abort then does not always lead to the state
+    /// before the operation.
+    #[serde(default)]
+    pub had_early_end: bool,
     pub attempt: Attempt,
 }
 
@@ -97,6 +109,7 @@ impl Default for Journal {
             entries: Vec::new(),
             pending: None,
             running: None,
+            unfinished: None,
         }
     }
 }
@@ -107,6 +120,14 @@ impl Journal {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    /// Returns whether an operation runs, or whether it ended together with the app.
+    pub fn has_early_end(&self) -> bool {
+        let pending = self.pending.as_ref();
+        self.running.is_some()
+            || self.unfinished.is_some()
+            || pending.is_some_and(|pending| pending.had_early_end)
     }
 
     /// Adds an operation. The operations that are undone cannot be repeated

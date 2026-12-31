@@ -3,30 +3,53 @@
 
 use std::process::Command;
 
-use super::*;
+use super::{
+    identity::{conflict, finish, stacked_branches},
+    *,
+};
+use crate::{MovedReference, ReferenceKind, UndoPreview};
+
+type Step = fn(&Repository) -> Operation;
 
 fn list_file(repository: &Repository) -> PathBuf {
     repository.git_folder().join("nenrin/journal.json")
 }
 
-pub(super) fn newest(repository: &Repository) -> JournalEntry {
+fn newest(repository: &Repository) -> JournalEntry {
     repository.journal().unwrap().remove(0)
 }
 
-/// Returns why the undo of the unfinished operation is not possible.
-pub(super) fn refusal(repository: &Repository) -> String {
-    let before = state(repository);
-    assert!(newest(repository).is_unfinished);
-    let refusal = undo(repository).unwrap_err();
-    pretty_assert(&state(repository), &before);
-    assert!(
-        newest(repository).is_unfinished,
-        "the operation disappeared"
-    );
-    match refusal {
-        Error::ChangedSince(text) => text,
-        error => panic!("{error:?}"),
+fn titles(repository: &Repository) -> Vec<String> {
+    let entries = repository.journal().unwrap().into_iter();
+    entries.map(|entry| entry.title).collect()
+}
+
+fn preview(repository: &Repository) -> UndoPreview {
+    repository.preview_undo(newest(repository).id).unwrap()
+}
+
+fn branch(name: &str, ids: [Option<Oid>; 2], subjects: &[&str]) -> MovedReference {
+    MovedReference {
+        kind: ReferenceKind::Branch,
+        name: name.to_owned(),
+        current: ids[0],
+        target: ids[1],
+        removed_commits: subjects.len(),
+        subjects: subjects.iter().map(|text| (*text).to_owned()).collect(),
     }
+}
+
+/// Performs an operation as if the app ended before it recorded the result. Checks that both
+/// directions restore the complete state.
+fn check_unrecorded(test: &TestRepository, operation: &Operation) {
+    let repository = test.repository();
+    let (before, stashes) = (state_without_stashes(repository), stash_ids(repository));
+    test.perform_unrecorded(operation);
+    let entry = newest(repository);
+    assert!(entry.is_unfinished && entry.obstacle.is_none(), "{entry:?}");
+    // The second reading finds the same operation.
+    assert_eq!(newest(repository), entry);
+    check_restore(repository, &before, &stashes);
 }
 
 #[test]
@@ -36,16 +59,10 @@ fn an_unfinished_operation_returns_in_both_directions() {
         test.git(&["config", "merge.autoStash", "true"]);
         add_mixed_changes(&test);
         let repository = test.repository();
-        let before = state(repository);
-        test.perform_unrecorded(&merge(repository, "feature", mode));
+        check_unrecorded(&test, &merge(repository, "feature", mode));
         let entry = newest(repository);
-        assert!(entry.is_unfinished);
         assert_eq!(entry.title, "Merge feature into main");
-        assert_eq!(entry.obstacle, None);
         assert!(entry.commands[0].starts_with("git merge"), "{entry:?}");
-        // The second reading finds the same operation.
-        assert_eq!(newest(repository), entry);
-        check_steps(repository, &before);
         assert_eq!(repository.journal().unwrap().len(), 1);
     }
 }
@@ -73,7 +90,7 @@ fn announced(test: &TestRepository, operation: &Operation) -> Repository {
 }
 
 #[test]
-fn an_operation_that_did_not_start_is_not_offered() {
+fn an_operation_without_a_change_is_not_in_the_list() {
     for name in ["switch", "commit", "merge", "discard"] {
         let test = two_branches();
         test.git(&["config", "merge.autoStash", "true"]);
@@ -86,46 +103,11 @@ fn an_operation_that_did_not_start_is_not_offered() {
             _ => discard(&["kept.txt"]),
         };
         let repository = announced(&test, &operation);
-        // The user works before the next start of the app.
-        fs::write(repository.root().join("main.txt"), "later\n").unwrap();
         let before = state(&repository);
         assert_eq!(repository.journal().unwrap(), []);
         pretty_assert(&state(&repository), &before);
         done(&repository, &create_branch("other"));
-        assert_eq!(newest(&repository).title, "Create the branch other");
-    }
-}
-
-/// The app and Git ended before the commit.
-#[test]
-fn a_commit_of_the_user_with_the_same_message_is_not_the_result() {
-    for (amends, content, options) in [
-        (false, "later\n", &["--message=Work"][..]),
-        (true, "later\n", &["--message=Work", "--amend"]),
-        (true, "staged\n", &["--message=Work"]),
-    ] {
-        println!("{amends}, {options:?}");
-        let test = two_branches();
-        test.write("kept.txt", "staged\n");
-        test.git(&["add", "kept.txt"]);
-        let repository = test.repository();
-        let repository = announced(
-            &test,
-            &if amends {
-                amend(repository, "Work")
-            } else {
-                commit(repository, "Work")
-            },
-        );
-        let folder = repository.root();
-        fs::write(folder.join("kept.txt"), content).unwrap();
-        test.git_in(folder, &["add", "kept.txt"]);
-        test.git_in(folder, &[&["commit"], options].concat());
-        let before = state(&repository);
-        assert_eq!(repository.journal().unwrap(), []);
-        let result = undo(&repository);
-        assert!(matches!(result, Err(Error::NothingToUndo)), "{result:?}");
-        pretty_assert(&state(&repository), &before);
+        assert_eq!(titles(&repository), ["Create the branch other"]);
     }
 }
 
@@ -154,78 +136,286 @@ fn a_half_written_list_does_not_replace_the_complete_one() {
     pretty_assert(&state(repository), &before);
 }
 
+/// Nothing shows whether the operation or the user made a change. The preview therefore
+/// contains all changes, and a redo returns them.
 #[test]
-fn an_unfinished_operation_does_not_remove_later_commits() {
+fn a_preview_shows_later_work_that_an_undo_removes() {
     let test = two_branches();
     let repository = test.repository();
+    let (before, start) = (state_without_stashes(repository), test.tip("main"));
     test.perform_unrecorded(&merge(repository, "feature", MergeMode::Automatic));
-    test.commit_file("later.txt", "later\n", "Later work");
-    let text = refusal(repository);
-    assert!(
-        text.starts_with("The branch main changed after the operation"),
-        "{text}"
+    for number in 1..=5 {
+        let path = format!("later {number}.txt");
+        test.commit_file(&path, "later\n", &format!("Later work {number}"));
+    }
+    test.write("kept.txt", "later\n");
+    test.git(&["add", "kept.txt"]);
+    test.write("main.txt", "stash\n");
+    test.git(&["stash", "push", "--", "main.txt"]);
+    let stashes = stash_ids(repository);
+    test.write("new.txt", "new\n");
+    test.git(&["branch", "later"]);
+
+    let found = state(repository);
+    let mut expected = branch(
+        "main",
+        [Some(test.tip("main")), Some(start)],
+        &[
+            "Later work 5",
+            "Later work 4",
+            "Later work 3",
+            "Later work 2",
+            "Later work 1",
+        ],
     );
+    // The merge and the commit on the feature leave the branch, too.
+    expected.removed_commits = 7;
+    let paths = [
+        "gone.txt",
+        "kept.txt",
+        "later 1.txt",
+        "later 2.txt",
+        "later 3.txt",
+        "later 4.txt",
+        "later 5.txt",
+        "link",
+        "run.sh",
+        "shared.txt",
+        "フォルダー/新しい ファイル.txt",
+    ];
+    let expected = UndoPreview {
+        references: vec![expected],
+        files: paths.map(PathBuf::from).to_vec(),
+        ..UndoPreview::default()
+    };
+    assert_eq!(preview(repository), expected);
+    pretty_assert(&state(repository), &found);
+
+    undo(repository).unwrap();
+    // The operation does not know the new branch and the new file, so both stay.
+    assert_eq!(test.read("new.txt").as_deref(), Some("new\n"));
+    assert!(test.git(&["branch"]).contains("later"));
+    assert_eq!(stash_ids(repository), stashes);
+    redo(repository).unwrap();
+    pretty_assert(&state(repository), &found);
+    undo(repository).unwrap();
+    test.git(&["branch", "--delete", "--force", "later"]);
+    fs::remove_file(repository.root().join("new.txt")).unwrap();
+    pretty_assert(&state_without_stashes(repository), &before);
 }
 
 #[test]
-fn an_unfinished_operation_does_not_remove_later_changes_of_files() {
+fn a_preview_shows_another_position() {
     let test = two_branches();
     let repository = test.repository();
-    for operation in [
-        switch("feature"),
-        merge(repository, "feature", MergeMode::Automatic),
-        reset(repository, "feature", ResetMode::Hard),
-    ] {
-        let before = state(repository);
-        test.perform_unrecorded(&operation);
-        // The user works before the next start of the app.
-        test.write("shared.txt", "later\n");
-        let text = refusal(repository);
-        assert!(
-            text.starts_with("shared.txt changed after the operation"),
-            "{text}"
-        );
-        // The user can also continue after the start.
-        test.git(&["restore", "shared.txt"]);
-        test.write("run.sh", "later\n");
-        let text = refusal(repository);
-        assert!(text.starts_with("run.sh changed"), "{text}");
-        test.git(&["restore", "run.sh"]);
-        // The changes of other files remain.
-        test.write("kept.txt", "later\n");
-        undo(repository).unwrap();
-        assert_eq!(test.read("kept.txt").as_deref(), Some("later\n"));
-        test.git(&["restore", "kept.txt"]);
-        pretty_assert(&state(repository), &before);
-    }
+    test.write("kept.txt", "work\n");
+    let (before, stashes) = (state_without_stashes(repository), stash_ids(repository));
+    let main = test.tip("main");
+    test.perform_unrecorded(&switch("feature"));
+    test.git(&["switch", "--create", "topic"]);
+    let topic = test.commit_file("later.txt", "later\n", "Later work");
+    let shown = preview(repository);
+    let labels = |names: [&str; 2]| Some((names[0].to_owned(), names[1].to_owned()));
+    assert_eq!(shown.position, labels(["topic", "main"]));
+    // The branch keeps its commits.
+    assert_eq!(shown.references, []);
+    assert!(shown.files.contains(&PathBuf::from("later.txt")));
+    undo(repository).unwrap();
+    assert_eq!(test.tip("topic"), topic);
+    test.git(&["branch", "--delete", "--force", "topic"]);
+    pretty_assert(&state_without_stashes(repository), &before);
+
+    // Only the position leads to the commits without a branch.
+    test.perform_unrecorded(&Operation::SwitchCommit {
+        target: "feature".to_owned(),
+    });
+    let detached = test.commit_file("later.txt", "later\n", "Later work");
+    let shown = preview(repository);
+    assert_eq!(shown.position, labels([&detached.short(), "main"]));
+    let expected = MovedReference {
+        kind: ReferenceKind::DetachedHead,
+        ..branch("", [Some(detached), Some(main)], &["Later work"])
+    };
+    assert_eq!(shown.references, [expected]);
+    check_restore(repository, &before, &stashes);
 }
 
 #[test]
-fn an_unfinished_operation_keeps_later_stashes_and_branches() {
+fn a_preview_shows_branches_tags_and_stashes() {
     let test = two_branches();
     let repository = test.repository();
     test.write("kept.txt", "work\n");
     test.git(&["stash", "push"]);
     let id = test.tip("stash@{0}");
+    test.perform_unrecorded(&Operation::DropStash { id });
+    let shown = preview(repository);
+    let expected = UndoPreview {
+        stashes: 1,
+        ..UndoPreview::default()
+    };
+    assert_eq!(shown, expected);
+    undo(repository).unwrap();
+    assert_eq!(stash_ids(repository), [id].into());
+
+    let feature = test.tip("feature");
+    let names = vec!["feature".to_owned()];
+    test.perform_unrecorded(&Operation::DeleteBranches { names });
+    let expected = branch("feature", [None, Some(feature)], &[]);
+    assert_eq!(preview(repository).references, [expected]);
+    undo(repository).unwrap();
+
+    test.perform_unrecorded(&create_branch("other"));
+    // Other names lead to all commits, except to the new one.
+    test.git(&["switch", "other"]);
+    let other = test.commit_file("later.txt", "later\n", "Later work");
+    test.git(&["switch", "main"]);
+    let expected = branch("other", [Some(other), None], &["Later work"]);
+    assert_eq!(preview(repository).references, [expected]);
+    undo(repository).unwrap();
+
+    test.perform_unrecorded(&Operation::CreateTag {
+        name: "one".to_owned(),
+        target: "feature".to_owned(),
+        message: String::new(),
+    });
+    let expected = MovedReference {
+        kind: ReferenceKind::Tag,
+        ..branch("one", [Some(feature), None], &[])
+    };
+    assert_eq!(preview(repository).references, [expected]);
+    undo(repository).unwrap();
+
+    test.perform_unrecorded(&Operation::RenameBranch {
+        from: "feature".to_owned(),
+        to: "better".to_owned(),
+    });
+    let names = ("better".to_owned(), "feature".to_owned());
+    assert_eq!(preview(repository).renamed_branch, Some(names));
+}
+
+/// The undo of a new branch cannot leave a working tree without a branch.
+#[test]
+fn a_new_branch_stays_while_it_is_checked_out() {
+    for is_recorded in [true, false] {
+        let test = two_branches();
+        let repository = test.repository();
+        if is_recorded {
+            done(repository, &create_branch("other"));
+        } else {
+            test.perform_unrecorded(&create_branch("other"));
+        }
+        test.git(&["switch", "other"]);
+        let before = state(repository);
+        let entry = newest(repository);
+        for result in [
+            undo(repository).map(drop),
+            repository.preview_undo(entry.id).map(drop),
+        ] {
+            let Err(Error::NotPossible(text)) = result else {
+                panic!("{result:?}");
+            };
+            assert_eq!(
+                text,
+                "The branch other is checked out. Switch to another branch first"
+            );
+        }
+        pretty_assert(&state(repository), &before);
+        test.git(&["switch", "main"]);
+        undo(repository).unwrap();
+        assert!(!test.git(&["branch"]).contains("other"));
+        assert_eq!(newest(repository).is_unfinished, !is_recorded);
+    }
+}
+
+/// Nenrin protects the work that starts after the first reading.
+#[test]
+fn a_preview_explains_why_an_undo_is_not_possible() {
+    let test = two_branches();
+    let repository = test.repository();
+    test.perform_unrecorded(&merge(repository, "feature", MergeMode::Automatic));
+    let entry = newest(repository);
+    test.write("shared.txt", "later\n");
+    let before = state(repository);
+    let refusal = repository.preview_undo(entry.id).unwrap_err();
+    assert!(
+        matches!(&refusal, Error::ChangedSince(text) if text.starts_with("shared.txt changed")),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        undo(repository).unwrap_err().to_string(),
+        refusal.to_string()
+    );
+    pretty_assert(&state(repository), &before);
+    test.git(&["restore", "shared.txt"]);
+    test.commit_file("later.txt", "later\n", "Later work");
+    let refusal = undo(repository).unwrap_err();
+    assert!(
+        matches!(&refusal, Error::ChangedSince(text) if text.starts_with("The branch main")),
+        "{refusal:?}"
+    );
+    let refusal = repository.preview_undo(entry.id + 1).unwrap_err();
+    assert!(matches!(refusal, Error::Outdated(_)), "{refusal:?}");
+}
+
+#[test]
+fn an_undo_deletes_no_stash() {
+    let test = two_branches();
+    let repository = test.repository();
+    for content in ["one\n", "two\n", "three\n"] {
+        test.write("kept.txt", content);
+        test.git(&["stash", "push"]);
+    }
+    let (before, stashes) = (state(repository), stash_ids(repository));
+    let id = test.tip("stash@{1}");
     test.perform_unrecorded(&Operation::ApplyStash { id, drops: true });
+    assert_eq!(stash_ids(repository).len(), 2);
+    undo(repository).unwrap();
+    // The stash returns to its place.
+    pretty_assert(&state(repository), &before);
+    redo(repository).unwrap();
     test.write("untracked.txt", "later\n");
-    test.git(&[
+    let save = [
         "stash",
         "push",
         "--include-untracked",
         "--",
         "untracked.txt",
-    ]);
+    ];
+    test.git(&save);
     undo(repository).unwrap();
-    let stashes = repository.stashes().unwrap();
-    assert_eq!(stashes.len(), 2, "{stashes:?}");
-    assert!(stashes.iter().any(|stash| stash.id == id));
+    let all = stash_ids(repository);
+    assert_eq!(all.len(), 4);
+    assert!(all.is_superset(&stashes));
+    // A redo deletes only the stash that the undo returned.
+    redo(repository).unwrap();
+    assert_eq!(stash_ids(repository), &all - &[id].into());
+}
 
-    let names = vec!["feature".to_owned()];
-    test.perform_unrecorded(&Operation::DeleteBranches { names });
-    test.git(&["branch", "feature", "main"]);
-    let text = refusal(repository);
-    assert!(text.starts_with("The branch feature changed"), "{text}");
+#[test]
+fn a_restore_without_a_branch_returns_all_changes() {
+    for name in ["stash", "reset"] {
+        let test = two_branches();
+        let repository = test.repository();
+        // The other branch contains the same content as the uncommitted change.
+        test.git(&["switch", "--create", "other"]);
+        test.commit_file("kept.txt", "mine\n", "The same change");
+        test.git(&["switch", "--detach", "main"]);
+        test.write("kept.txt", "mine\n");
+        test.write("shared.txt", "mine\n");
+        let before = state_without_stashes(repository);
+        let operation = if name == "stash" {
+            Operation::SaveStash {
+                message: "Work".to_owned(),
+                includes_untracked: true,
+            }
+        } else {
+            reset(repository, "HEAD", ResetMode::Hard)
+        };
+        test.perform_unrecorded(&operation);
+        test.git(&["switch", "other"]);
+        assert!(newest(repository).is_unfinished);
+        check_restore(repository, &before, &stash_ids(repository));
+    }
 }
 
 #[test]
@@ -234,58 +424,304 @@ fn a_new_operation_keeps_the_way_back() {
     let repository = test.repository();
     let before = state(repository);
     test.perform_unrecorded(&merge(repository, "feature", MergeMode::Automatic));
-    let id = newest(repository).id;
     done(repository, &create_branch("other"));
     let entries = repository.journal().unwrap();
-    let titles: Vec<_> = entries.iter().map(|entry| entry.title.as_str()).collect();
     assert_eq!(
-        titles,
+        titles(repository),
         ["Create the branch other", "Merge feature into main"]
     );
-    assert!(entries.iter().all(|entry| !entry.is_unfinished));
-    assert_eq!(entries[1].id, id);
+    assert!(!entries[0].is_unfinished && entries[1].is_unfinished);
     undo(repository).unwrap();
     undo(repository).unwrap();
     pretty_assert(&state(repository), &before);
 }
 
+/// How the user ends an operation that waits after the end of the app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Continue,
+    Abort,
+    ContinueInTerminal,
+    AbortInTerminal,
+}
+
+/// Other operations do not remove the unfinished operation, and Git ends it in every way.
 #[test]
-fn a_conflict_after_the_end_of_the_app_waits_for_the_user() {
-    let test = conflicting_branches();
-    let repository = test.repository();
-    let before = state(repository);
-    test.perform_unrecorded(&merge(repository, "feature", MergeMode::Automatic));
-    let entry = newest(repository);
-    assert!(!entry.is_unfinished, "{entry:?}");
-    assert!(entry.obstacle.unwrap().contains("Continue or abort"));
-    resolve(&test, "resolved\n");
-    done(repository, &proceed(repository));
-    undo(repository).unwrap();
-    pretty_assert(&state(repository), &before);
+fn an_unfinished_operation_waits_for_the_end_of_an_interruption() {
+    let all = [
+        End::Continue,
+        End::Abort,
+        End::ContinueInTerminal,
+        End::AbortInTerminal,
+    ];
+    for (name, ends) in [
+        ("rebase", &all[..]),
+        ("merge", &all[..2]),
+        ("cherry-pick", &all[..2]),
+    ] {
+        for &end in ends {
+            println!("{name}, {end:?}");
+            let test = stacked_branches();
+            let repository = test.repository();
+            if name != "cherry-pick" {
+                test.git(&["config", "merge.autoStash", "true"]);
+                test.write("mid.txt", "work\n");
+            }
+            let (before, stashes) = (state_without_stashes(repository), stash_ids(repository));
+            let operation = match name {
+                "merge" => merge(repository, "feature", MergeMode::Automatic),
+                "rebase" => rebase_onto(repository, "feature"),
+                _ => cherry_pick(repository, &[test.tip("feature")]),
+            };
+            test.perform_unrecorded(&operation);
+            let entry = newest(repository);
+            assert!(entry.is_unfinished, "{entry:?}");
+            let obstacle = entry.obstacle.unwrap();
+            assert!(obstacle.contains("Continue or abort it"), "{obstacle}");
+            for result in [
+                undo(repository).map(drop),
+                repository.preview_undo(entry.id).map(drop),
+            ] {
+                let Err(Error::NotPossible(text)) = result else {
+                    panic!("{result:?}");
+                };
+                assert_eq!(text, obstacle);
+            }
+
+            done(repository, &create_branch("other"));
+            test.write("new.txt", "new\n");
+            let paths = || vec!["new.txt".into()];
+            done(repository, &Operation::Stage { paths: paths() });
+            done(repository, &Operation::Unstage { paths: paths() });
+            fs::remove_file(repository.root().join("new.txt")).unwrap();
+            // The app ends again, during an operation without influence on the interruption.
+            test.perform_unrecorded(&create_branch("second"));
+            assert_eq!(newest(repository).title, entry.title);
+            assert_eq!(titles(repository).len(), 3);
+            test.write("file.txt", "resolved\n");
+            match end {
+                End::Continue => {
+                    let paths = vec!["file.txt".into()];
+                    // The app ends again, during a step of the same operation.
+                    test.perform_unrecorded(&Operation::Stage { paths });
+                    assert!(newest(repository).is_unfinished);
+                    done(repository, &proceed(repository));
+                }
+                End::Abort => done(repository, &abort(repository)),
+                End::ContinueInTerminal => {
+                    test.git(&["add", "file.txt"]);
+                    test.git(&["-c", "core.editor=true", name, "--continue"]);
+                }
+                End::AbortInTerminal => drop(test.git(&[name, "--abort"])),
+            }
+            let entries = repository.journal().unwrap();
+            if matches!(end, End::Abort | End::AbortInTerminal) {
+                assert_eq!(entries.len(), 2, "{entries:?}");
+                assert!(entries.iter().all(|entry| entry.title.contains("branch")));
+            } else {
+                assert_eq!(entries.len(), 3, "{entries:?}");
+                assert_eq!(entries[0].title, entry.title);
+                assert!(entries[0].is_unfinished && entries[0].obstacle.is_none());
+                undo(repository).unwrap();
+            }
+            undo(repository).unwrap();
+            undo(repository).unwrap();
+            pretty_assert(&state_without_stashes(repository), &before);
+            assert!(stash_ids(repository).is_superset(&stashes));
+        }
+    }
+}
+
+/// The mark shows that Git still waits for the same operation. The user then sees no
+/// question about later work.
+#[test]
+fn a_step_that_ended_together_with_the_app_belongs_to_its_operation() {
+    for name in ["resolve", "stage", "unstage", "discard", "continue"] {
+        for (step_name, step) in [("continue", proceed as Step), ("abort", abort)] {
+            println!("{name}, {step_name}");
+            let test = conflicting_branches();
+            test.git(&["branch", "extra", "main"]);
+            test.git(&["switch", "extra"]);
+            test.commit_file("more.txt", "other\n", "Another conflict");
+            let repository = test.repository();
+            test.write("other.txt", "work\n");
+            let before = state(repository);
+            let ids = [test.tip("feature~1"), test.tip("feature")];
+            let operation = if name == "continue" {
+                test.git(&["restore", "other.txt"]);
+                cherry_pick(repository, &ids)
+            } else {
+                rebase_onto(repository, "feature")
+            };
+            let before = if name == "continue" {
+                state(repository)
+            } else {
+                before
+            };
+            interrupted(repository, &operation);
+            let title = newest(repository).title;
+            if name != "resolve" {
+                resolve(&test, "resolved\n");
+            }
+            test.write("new.txt", "new\n");
+            let paths = || vec!["new.txt".into()];
+            test.perform_unrecorded(&match name {
+                "resolve" => {
+                    test.write("file.txt", "resolved\n");
+                    resolution(repository, &["file.txt"], Side::Edited)
+                }
+                "stage" => Operation::Stage { paths: paths() },
+                "unstage" => {
+                    test.git(&["add", "new.txt"]);
+                    Operation::Unstage { paths: paths() }
+                }
+                "discard" => {
+                    test.write("file.txt", "discarded\n");
+                    Operation::Discard {
+                        paths: vec!["file.txt".into()],
+                        without_undo: true,
+                    }
+                }
+                _ => proceed(repository),
+            });
+            let entry = newest(repository);
+            assert_eq!(entry.title, title);
+            assert!(
+                !entry.is_unfinished && entry.obstacle.is_some(),
+                "{entry:?}"
+            );
+            if name == "stage" {
+                test.git(&["reset", "--quiet", "new.txt"]);
+            }
+            fs::remove_file(repository.root().join("new.txt")).unwrap();
+            if step_name == "abort" {
+                done(repository, &step(repository));
+                assert_eq!(repository.journal().unwrap(), []);
+                pretty_assert(&state(repository), &before);
+                continue;
+            }
+            while repository.interruption().unwrap().is_some() {
+                if !repository.unmerged_entries().unwrap().is_empty() {
+                    test.write("more.txt", "resolved\n");
+                    test.git(&["add", "more.txt"]);
+                }
+                perform(repository, &step(repository));
+            }
+            let entry = newest(repository);
+            assert_eq!(entry.title, title);
+            assert!(!entry.is_unfinished, "{entry:?}");
+            check_steps(repository, &before);
+        }
+    }
+}
+
+/// The app can end while Git completes a step. An abort then does not always lead to the
+/// state before the operation, although Git still waits.
+#[test]
+fn an_abort_after_an_early_end_has_a_way_back() {
+    for name in ["commit", "changes in no file", "changes in two places"] {
+        println!("{name}");
+        let test = stacked_branches();
+        let repository = test.repository();
+        test.git(&["config", "merge.autoStash", "true"]);
+        test.write("staged.txt", "work\n");
+        test.git(&["add", "staged.txt"]);
+        let (before, stashes) = (state_without_stashes(repository), stash_ids(repository));
+        let operation = if name == "changes in two places" {
+            rebase_onto(repository, "feature")
+        } else {
+            merge(repository, "feature", MergeMode::Automatic)
+        };
+        interrupted(repository, &operation);
+        test.write("file.txt", "resolved\n");
+        let paths = vec!["file.txt".into()];
+        test.perform_unrecorded(&Operation::Stage { paths });
+        match name {
+            // Git created the commit, but it did not delete its own files.
+            "commit" => {
+                let tree = test.git(&["write-tree"]);
+                let parents = ["-p", "HEAD", "-p", "feature", "-m", "Merge"];
+                let commit = [&["commit-tree", &tree], &parents[..]].concat();
+                let id = test.git(&commit);
+                test.git(&["update-ref", "HEAD", &id]);
+            }
+            // Git deleted the name of the changes before it put them back.
+            "changes in no file" => {
+                fs::remove_file(repository.git_folder().join("MERGE_AUTOSTASH")).unwrap();
+            }
+            // Git put the changes back, but it did not delete their name.
+            _ => test.write("staged.txt", "work\n"),
+        }
+        assert!(newest(repository).obstacle.is_some());
+        done(repository, &abort(repository));
+        let entry = newest(repository);
+        assert!(entry.is_unfinished && entry.obstacle.is_none(), "{entry:?}");
+        check_restore(repository, &before, &stashes);
+    }
 }
 
 #[test]
-fn a_half_finished_step_can_only_be_aborted() {
-    let test = conflicting_branches();
+fn an_unfinished_operation_does_not_block_the_steps() {
+    for edits_early in [true, false] {
+        let test = TestRepository::new();
+        let repository = test.repository();
+        test.write("other.txt", "1\n2\n3\n4\n5\n6\n7\n");
+        test.commit_file("file.txt", "start\n", "Start");
+        test.git(&["switch", "--create", "feature"]);
+        test.commit_file("file.txt", "feature\n", "Feature");
+        test.git(&["switch", "main"]);
+        test.write("other.txt", "1\n2\n3\n4\n5\n6\nseven\n");
+        test.commit_file("file.txt", "main\n", "Main");
+        let (before, stashes) = (state_without_stashes(repository), stash_ids(repository));
+        test.perform_unrecorded(&rebase_onto(repository, "feature"));
+        if edits_early {
+            test.write("other.txt", "1\n2\nuser\n4\n5\n6\nseven\n");
+        }
+        newest(repository);
+        test.write("file.txt", "resolved\n");
+        test.git(&["add", "--all"]);
+        done(repository, &proceed(repository));
+        assert!(newest(repository).is_unfinished);
+        check_restore(repository, &before, &stashes);
+    }
+}
+
+/// The user aborts the rebase, moves a branch in the middle of it, and starts it again.
+#[test]
+fn a_preview_shows_later_commits_on_other_branches() {
+    let test = stacked_branches();
     let repository = test.repository();
-    let before = state(repository);
+    test.git(&["config", "rebase.updateRefs", "true"]);
+    let (before, stashes) = (state_without_stashes(repository), stash_ids(repository));
+    let mid = test.tip("mid");
+    test.perform_unrecorded(&rebase_onto(repository, "feature"));
+    test.git(&["rebase", "--abort"]);
+    test.git(&["switch", "mid"]);
+    test.commit_file("later.txt", "later\n", "Later work");
+    test.git(&["switch", "main"]);
+    conflict(&test, repository.root(), &["rebase", "feature"]);
+    finish(&test);
+    let shown = preview(repository).references;
+    let expected = branch("mid", [Some(test.tip("mid")), Some(mid)], &["Later work"]);
+    assert!(shown.contains(&expected), "{shown:?}");
+    assert_eq!(shown[0].name, "main");
+    check_restore(repository, &before, &stashes);
+}
+
+/// Git moves the branch before it deletes the name of the other commit.
+#[test]
+fn a_merge_can_end_between_its_commit_and_its_cleanup() {
+    let test = two_branches();
+    let repository = test.repository();
+    let (before, stashes) = (state_without_stashes(repository), stash_ids(repository));
     test.perform_unrecorded(&merge(repository, "feature", MergeMode::Automatic));
-    // Git wrote a file, but it ended before it wrote the index.
-    test.git(&["rm", "--cached", "--quiet", "more.txt"]);
+    let name = repository.git_folder().join("MERGE_HEAD");
+    fs::write(name, format!("{}\n", test.tip("feature"))).unwrap();
+    assert!(newest(repository).obstacle.is_some());
+    done(repository, &abort(repository));
     let entry = newest(repository);
     assert!(entry.is_unfinished && entry.obstacle.is_none(), "{entry:?}");
-    let result = repository.perform(&proceed(repository), &Control::default());
-    let Err(Error::NotPossible(text)) = result.result else {
-        panic!("{result:?}");
-    };
-    assert_eq!(
-        text,
-        "Nenrin stopped in the middle of “Merge feature into main”. \
-         Abort it to restore the state before it"
-    );
-    done(repository, &abort(repository));
-    assert_eq!(repository.interruption().unwrap(), None);
-    pretty_assert(&state(repository), &before);
+    check_restore(repository, &before, &stashes);
 }
 
 #[test]
@@ -305,19 +741,20 @@ fn another_step_does_not_skip_the_unfinished_operation() {
     let repository = test.repository();
     done(repository, &create_branch("other"));
     let other = newest(repository).id;
-    undo(repository).unwrap();
     test.perform_unrecorded(&switch("feature"));
+    let text = outdated(repository.undo(other, &head(repository)));
     let expected = "“Switch to feature” is the newest operation now";
-    for result in [
-        repository.undo(other, &head(repository)),
-        repository.redo(other, &head(repository)),
-    ] {
-        let text = outdated(result);
-        assert!(text.contains(expected), "{text}");
-    }
+    assert!(text.contains(expected), "{text}");
+    undo(repository).unwrap();
+    undo(repository).unwrap();
+    // The next operation removes the steps that are undone.
+    test.perform_unrecorded(&switch("feature"));
+    let result = repository.redo(other, &head(repository));
+    assert!(matches!(result, Err(Error::NothingToUndo)), "{result:?}");
 }
 
-/// The format of the first public version. It has no field for an operation that runs.
+/// The format of the first public version. It has no fields for an operation that runs, and
+/// for the mark of an interrupted operation.
 #[test]
 fn the_list_of_the_first_version_is_readable() {
     let test = two_branches();
@@ -340,33 +777,18 @@ fn the_list_of_the_first_version_is_readable() {
     );
     fs::create_dir_all(list_file(repository).parent().unwrap()).unwrap();
     fs::write(list_file(repository), list).unwrap();
+    // Nothing shows whether the merge is the one in the list.
     test.git(&["merge", "--no-commit", "feature"]);
-    let titles = |entries: Vec<JournalEntry>| {
-        let titles = entries.into_iter().map(|entry| entry.title);
-        titles.collect::<Vec<_>>()
-    };
-    let both = ["Merge feature into main", "Create the branch feature"];
-    assert_eq!(titles(repository.journal().unwrap()), both);
+    assert_eq!(titles(repository), ["Create the branch feature"]);
+    assert!(newest(repository).obstacle.is_some());
     test.git(&["merge", "--abort"]);
-    assert_eq!(titles(repository.journal().unwrap()), both[1..]);
-    // The same merge at another commit is not the one in the list.
-    test.commit_file("later.txt", "later\n", "Later work");
-    test.git(&["merge", "--no-commit", "feature"]);
-    assert_eq!(titles(repository.journal().unwrap()), both[1..]);
-    test.git(&["merge", "--abort"]);
+    let entry = newest(repository);
+    assert!(
+        !entry.is_unfinished && entry.obstacle.is_none(),
+        "{entry:?}"
+    );
     undo(repository).unwrap();
     assert!(!test.git(&["branch"]).contains("feature"));
-}
-
-/// Performs an operation as if the app ended before it recorded the result, and checks
-/// that both directions restore the complete state.
-fn check_unrecorded(test: &TestRepository, operation: &Operation) {
-    let repository = test.repository();
-    let before = state(repository);
-    test.perform_unrecorded(operation);
-    let entry = newest(repository);
-    assert!(entry.is_unfinished, "{entry:?}");
-    check_steps(repository, &before);
 }
 
 #[test]
@@ -445,5 +867,82 @@ fn a_pull_survives_the_end_of_the_app() {
         test.git(&["branch", "earlier", "main"]);
         add_mixed_changes(&test);
         check_unrecorded(&test, &pull(repository, mode));
+    }
+}
+
+#[test]
+fn an_unreadable_result_blocks_new_operations() {
+    let test = two_branches();
+    let repository = test.repository();
+    let (before, stashes) = (state_without_stashes(repository), stash_ids(repository));
+    test.perform_unrecorded(&merge(repository, "feature", MergeMode::Automatic));
+    let file = repository.root().join("shared.txt");
+    let set_mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o000);
+    let obstacle = newest(repository).obstacle.unwrap();
+    let start = "Nenrin cannot read the result. Solve the following problem, and try again: ";
+    assert!(obstacle.starts_with(start), "{obstacle}");
+    assert!(obstacle.contains("shared.txt"), "{obstacle}");
+    let result = repository.perform(&create_branch("other"), &Control::default());
+    let Err(Error::NotPossible(text)) = result.result else {
+        panic!("{result:?}");
+    };
+    let start = format!("No operation can start after “Merge feature into main”. {start}");
+    assert!(text.starts_with(&start), "{text}");
+    assert!(!test.git(&["branch"]).contains("other"));
+    set_mode(0o644);
+    assert!(newest(repository).is_unfinished);
+    check_restore(repository, &before, &stashes);
+}
+
+/// Git deletes the objects without a name, for example the commit of a popped stash.
+#[test]
+fn a_lost_state_does_not_block_new_operations() {
+    for (name, reads_before) in [
+        ("pop the stash", false),
+        ("squash", true),
+        ("rebase", false),
+    ] {
+        println!("{name}, {reads_before}");
+        let test = two_branches();
+        let repository = test.repository();
+        match name {
+            "pop the stash" => {
+                test.write("shared.txt", "stash\n");
+                test.git(&["stash", "push"]);
+                let id = test.tip("stash@{0}");
+                test.write("kept.txt", "work\n");
+                test.perform_unrecorded(&Operation::ApplyStash { id, drops: true });
+            }
+            "rebase" => {
+                test.write("kept.txt", "work\n");
+                test.perform_unrecorded(&rebase_onto(repository, "feature"));
+            }
+            _ => {
+                test.write("kept.txt", "work\n");
+                test.perform_unrecorded(&merge(repository, "feature", MergeMode::Squash));
+            }
+        }
+        if reads_before {
+            assert_eq!(newest(repository).obstacle, None);
+        }
+        test.git(&["reflog", "expire", "--expire=now", "--all"]);
+        test.git(&["gc", "--quiet", "--prune=now"]);
+        let entry = newest(repository);
+        assert!(entry.is_unfinished);
+        assert_eq!(entry.obstacle.as_deref(), Some(OBJECTS_ARE_MISSING));
+        for result in [
+            undo(repository).map(drop),
+            repository.preview_undo(entry.id).map(drop),
+        ] {
+            let Err(Error::NotPossible(text)) = result else {
+                panic!("{result:?}");
+            };
+            assert_eq!(text, OBJECTS_ARE_MISSING);
+        }
+        let content = test.read("shared.txt");
+        done(repository, &create_branch("other"));
+        assert_eq!(titles(repository)[0], "Create the branch other");
+        assert_eq!(test.read("shared.txt"), content);
     }
 }

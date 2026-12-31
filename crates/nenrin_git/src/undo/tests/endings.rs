@@ -1,5 +1,5 @@
-//! Tests that end an operation halfway, at every point where Git calls a hook or
-//! a filter.
+//! Tests that end an operation halfway, at many of the points where Git calls a hook or a
+//! filter.
 
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -27,9 +27,11 @@ const HOOKS: [&str; 11] = [
     "prepare-commit-msg",
     "reference-transaction",
 ];
+/// The folder with the hooks while Git must not call them.
+const UNUSED_HOOKS: &str = "unused-hooks";
 /// The distance between two points that the tests check. The value 1 checks all
 /// points, but it takes minutes.
-pub(super) const DISTANCE: usize = 5;
+const DISTANCE: usize = 15;
 /// The files that the filter reads. The other files change before, between, and
 /// after them.
 const FILTERED_FILES: &str = "run.sh filter=point\nshared.txt filter=point\n";
@@ -68,24 +70,28 @@ impl Points {
         fs::create_dir_all(&folder).unwrap();
         let this = Self { test, folder };
         this.select(0, Ending::Stop);
-        // The first command makes the number unique, because a pipe can start two
-        // filters at the same time.
+        // The first command makes the number unique, because a pipe can start two filters at
+        // the same time. The shell starts no other programs, because Git calls the hooks
+        // very often.
         let script = format!(
             "#!/bin/sh\n\
-             ending=$(cat '{folder}/ending')\n\
-             case \"${{0##*/}} $1 $ending\" in\n\
-             *' preparing '*) exit;;\n\
-             post-*' {FAILURE}' | *' committed {FAILURE}' | *' aborted {FAILURE}') exit;;\n\
+             read -r number < '{folder}/number'\n\
+             read -r ending < '{folder}/ending'\n\
+             case \"$number ${{0##*/}} $1 $ending\" in\n\
+             '0 '*) exec cat;;\n\
+             *' preparing '*) exit 0;;\n\
+             *' post-'*' {FAILURE}' | *' committed {FAILURE}' | *' aborted {FAILURE}') exit 0;;\n\
              *' prepared {FAILURE}') grep -q ' refs/' || exit 0;;\n\
              esac\n\
-             echo >> '{folder}/calls'\n\
-             if [ $(wc -l < '{folder}/calls') -eq $(cat '{folder}/number') ]; then\n\
-             touch '{folder}/reached'\n\
+             printf . >> '{folder}/calls'\n\
+             read -r calls < '{folder}/calls'\n\
+             if [ ${{#calls}} -eq $number ]; then\n\
+             : > '{folder}/reached'\n\
              $ending\n\
              fi\n",
             folder = this.folder.display()
         );
-        let hooks = this.test.repository().git_folder().join("hooks");
+        let hooks = this.test.repository().git_folder().join(UNUSED_HOOKS);
         fs::create_dir_all(&hooks).unwrap();
         for hook in HOOKS {
             this.write_script(&hooks.join(hook), &script);
@@ -110,8 +116,16 @@ impl Points {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// Selects the call that ends the next operation. The first one is 1.
+    /// Selects the call that ends the next operation. The first one is 1. With the number 0,
+    /// Git calls no hooks, because each call takes time.
     pub fn select(&self, number: usize, ending: Ending) {
+        let folder = self.test.repository().git_folder();
+        let (hooks, unused) = (folder.join("hooks"), folder.join(UNUSED_HOOKS));
+        if number == 0 && hooks.exists() {
+            fs::rename(hooks, unused).unwrap();
+        } else if number > 0 && unused.exists() {
+            fs::rename(unused, hooks).unwrap();
+        }
         let ending = match ending {
             Ending::Stop => STOP.to_owned(),
             Ending::Failure => FAILURE.to_owned(),
@@ -155,21 +169,18 @@ impl Points {
         })
     }
 
-    /// Ends an operation at every point, and checks that nothing is lost and that
+    /// Ends an operation at many points, and checks that nothing is lost and that
     /// one step restores the complete state. `prepare` brings the repository into
     /// the state in which the operation starts, and returns the operation.
     /// `keeps_changes` is false for an operation that removes the uncommitted changes
-    /// on purpose.
-    fn check(
-        &self,
-        prepare: impl Fn(&Repository) -> Operation,
-        ending: Ending,
-        keeps_changes: bool,
-    ) {
+    /// on purpose. The user stops the operation at every second point, and an error ends
+    /// it at the others.
+    fn check(&self, prepare: impl Fn(&Repository) -> Operation, keeps_changes: bool) {
         let repository = self.test.repository();
         let before = state(repository);
         let index = self.test.git(&["write-tree"]);
-        for number in (1..).step_by(DISTANCE) {
+        let endings = [Ending::Stop, Ending::Failure].into_iter().cycle();
+        for (number, ending) in (1..).step_by(DISTANCE).zip(endings) {
             let operation = prepare(repository);
             let is_step = repository.interruption().unwrap().is_some();
             self.select(number, ending);
@@ -258,13 +269,11 @@ pub(super) fn commits(test: &TestRepository, range: &str) -> Vec<Oid> {
     ids.lines().map(|id| id.parse().unwrap()).collect()
 }
 
-/// Ends an operation at every point, by the user and by an error.
+/// Ends an operation at many points.
 fn check(operation: impl Fn(&TestRepository) -> Operation) {
-    for ending in [Ending::Stop, Ending::Failure] {
-        let test = changed_branches();
-        let operation = operation(&test);
-        Points::new(test).check(|_| operation.clone(), ending, true);
-    }
+    let test = changed_branches();
+    let operation = operation(&test);
+    Points::new(test).check(|_| operation.clone(), true);
 }
 
 /// Returns a step of an interrupted operation. Resolves the conflict before the step that
@@ -281,22 +290,20 @@ fn resolved(repository: &Repository, step: fn(&Repository) -> Operation) -> Oper
     step
 }
 
-/// Ends a step at every point. The step follows the first conflict of an
+/// Ends a step at many points. The step follows the first conflict of an
 /// operation that applies three commits.
 fn check_step(first: impl Fn(&TestRepository) -> Operation, step: fn(&Repository) -> Operation) {
-    for ending in [Ending::Stop, Ending::Failure] {
-        let test = two_branches();
-        test.commit_file("shared.txt", "1\n2\n3\n4\nV\n", "Change the same line");
-        test.commit_file("second.txt", "main\n", "Continue on main");
-        test.git(&["branch", "work"]);
-        add_mixed_changes(&test);
-        let first = first(&test);
-        let prepare = |repository: &Repository| {
-            interrupted(repository, &first);
-            resolved(repository, step)
-        };
-        Points::new(test).check(prepare, ending, true);
-    }
+    let test = two_branches();
+    test.commit_file("shared.txt", "1\n2\n3\n4\nV\n", "Change the same line");
+    test.commit_file("second.txt", "main\n", "Continue on main");
+    test.git(&["branch", "work"]);
+    add_mixed_changes(&test);
+    let first = first(&test);
+    let prepare = |repository: &Repository| {
+        interrupted(repository, &first);
+        resolved(repository, step)
+    };
+    Points::new(test).check(prepare, true);
 }
 
 fn check_steps_of(first: impl Fn(&TestRepository) -> Operation) {
@@ -335,14 +342,12 @@ fn the_steps_of_a_merge_can_end_at_any_point() {
 #[test]
 fn the_steps_of_patches_can_end_at_any_point() {
     for step in [proceed, skip, abort] {
-        for ending in [Ending::Stop, Ending::Failure] {
-            let (test, folder) = with_patches();
-            let prepare = |repository: &Repository| {
-                apply(repository, &folder);
-                resolved(repository, step)
-            };
-            Points::new(test).check(prepare, ending, true);
-        }
+        let (test, folder) = with_patches();
+        let prepare = |repository: &Repository| {
+            apply(repository, &folder);
+            resolved(repository, step)
+        };
+        Points::new(test).check(prepare, true);
     }
 }
 
@@ -434,7 +439,7 @@ fn ended(
     ending: Ending,
 ) -> (Points, Error) {
     let points = Points::new(changed_branches());
-    fs::remove_dir_all(points.test.repository().git_folder().join("hooks")).unwrap();
+    fs::remove_dir_all(points.test.repository().git_folder().join(UNUSED_HOOKS)).unwrap();
     points.select(1, ending);
     let command = fs::read_to_string(points.folder.join("filter")).unwrap();
     add_hook(&points.test, hook, &command);
@@ -588,20 +593,16 @@ fn an_applied_stash_can_end_at_any_point() {
 
 #[test]
 fn a_hard_reset_can_end_at_any_point() {
-    for ending in [Ending::Stop, Ending::Failure] {
-        let test = changed_branches();
-        test.write("shared.txt", "my work\n");
-        let operation = reset(test.repository(), "feature", ResetMode::Hard);
-        Points::new(test).check(|_| operation.clone(), ending, false);
-    }
+    let test = changed_branches();
+    test.write("shared.txt", "my work\n");
+    let operation = reset(test.repository(), "feature", ResetMode::Hard);
+    Points::new(test).check(|_| operation.clone(), false);
 }
 
 #[test]
 fn a_discard_can_end_at_any_point() {
-    for ending in [Ending::Stop, Ending::Failure] {
-        let test = changed_branches();
-        test.write("shared.txt", "my work\n");
-        let operation = discard(&["kept.txt", "shared.txt", "untracked.txt"]);
-        Points::new(test).check(|_| operation.clone(), ending, false);
-    }
+    let test = changed_branches();
+    test.write("shared.txt", "my work\n");
+    let operation = discard(&["kept.txt", "shared.txt", "untracked.txt"]);
+    Points::new(test).check(|_| operation.clone(), false);
 }

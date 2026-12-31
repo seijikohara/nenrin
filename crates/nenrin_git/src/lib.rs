@@ -30,6 +30,7 @@ mod patch;
 mod patches;
 mod perform;
 mod plan;
+mod preview;
 mod raw_diff;
 mod rebase;
 mod recovery;
@@ -63,6 +64,7 @@ pub use operation::{
 };
 pub use patch::LineSelection;
 pub use perform::{Execution, Outcome};
+pub use preview::{MovedReference, ReferenceKind, UndoPreview};
 pub use rebase::{RebaseAction, RebaseStep};
 pub use refs::{Branch, Refs, Remote, RemoteBranch, Tag, Upstream, short_name};
 pub use repository::{Head, Repository};

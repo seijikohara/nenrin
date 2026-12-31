@@ -20,10 +20,8 @@ mod crashes;
 mod endings;
 mod identity;
 mod large_files;
-mod later_work;
 mod patches;
 mod recovery;
-mod restarted;
 mod submodules;
 
 /// Describes everything that an undo must restore: the position, the branches, the
@@ -38,11 +36,11 @@ fn state(repository: &Repository) -> String {
 /// operation that ended together with the app deletes no stash.
 fn state_without_stashes(repository: &Repository) -> String {
     let git = |arguments: &[&str]| repository.call(arguments).text_if_found().unwrap();
-    let mut text = String::new();
+    // The file contains the name of the branch, or the commit without a branch.
+    let head = repository.git_folder().join("HEAD");
+    let mut text = format!("HEAD\n{}", fs::read_to_string(head).unwrap());
     for arguments in [
-        &["symbolic-ref", "--quiet", "HEAD"][..],
-        &["rev-parse", "--quiet", "--verify", "HEAD"],
-        &["for-each-ref", "refs/heads", "refs/tags"],
+        &["for-each-ref", "refs/heads", "refs/tags"][..],
         &["config", "--local", "--get-regexp", r"^branch\."],
         &["ls-files", "--stage"],
     ] {
@@ -105,6 +103,29 @@ fn interrupted(repository: &Repository, operation: &Operation) {
         matches!(outcome, Outcome::Interrupted(_)),
         "{operation:?}: {outcome:?}"
     );
+}
+
+/// Returns the commits of the stashes.
+fn stash_ids(repository: &Repository) -> BTreeSet<Oid> {
+    let stashes = repository.stashes().unwrap().into_iter();
+    stashes.map(|stash| stash.id).collect()
+}
+
+/// Checks the way back from an operation that ended together with the app. An undo returns
+/// to `before` with all stashes in `stashes`, and a redo returns to the current state.
+fn check_restore(repository: &Repository, before: &str, stashes: &BTreeSet<Oid>) {
+    let found = state(repository);
+    let restore = || {
+        let entry = undo(repository).unwrap();
+        assert!(entry.is_undone && entry.is_unfinished, "{entry:?}");
+        pretty_assert(&state_without_stashes(repository), before);
+        assert!(stash_ids(repository).is_superset(stashes));
+    };
+    restore();
+    let entry = redo(repository).unwrap();
+    assert!(!entry.is_undone && entry.is_unfinished, "{entry:?}");
+    pretty_assert(&state(repository), &found);
+    restore();
 }
 
 /// Moves back and forth, and compares the state after every step.

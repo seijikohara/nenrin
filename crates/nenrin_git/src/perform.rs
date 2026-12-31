@@ -8,10 +8,12 @@ use crate::{
     interruption::{Interruption, InterruptionKind},
     invocation::Invocation,
     journal::{Attempt, Journal, Pending, Record, now},
-    recovery::StepStart,
     snapshot::{FileFootprint, Snapshot, conflicts},
     undo::waiting_for,
 };
+
+/// Explains how the user returns to the state before an operation that ended early.
+const UNDO: &str = "An undo restores the previous state";
 
 /// The result of an operation that did not fail.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +55,8 @@ struct End<'a> {
     untracked: &'a [PathBuf],
     /// Whether the run belongs to an operation that Git interrupted earlier.
     is_step: bool,
+    /// Whether the app ended during an earlier step.
+    had_early_end: bool,
     /// The commit with the changes that the interrupted operation put aside.
     autostash: Option<Oid>,
 }
@@ -112,25 +116,6 @@ impl Repository {
         self.make_room(&mut journal)?;
         let interruption = self.interruption()?;
         operation.check_step(interruption.as_ref())?;
-        if let Some(running) = journal.running.as_ref().filter(|_| operation.is_step()) {
-            if self.has_way_back(running)? {
-                if !matches!(operation, Operation::Abort { .. }) {
-                    return Err(Error::NotPossible(format!(
-                        "Nenrin stopped in the middle of “{}”. Abort it to restore the state \
-                         before it",
-                        running.attempt.title
-                    )));
-                }
-                // Git itself would abort only from a complete step.
-                let id = running.attempt.id;
-                self.undo_in(journal, id, &self.head()?)?;
-                return Ok(Outcome::Done(String::new()));
-            }
-            // Only Git itself can continue or end the operation.
-            log::warn!("“{}” has no way back", running.attempt.title);
-            journal.running = None;
-            self.write_journal(&journal)?;
-        }
         let is_waiting = |pending: &mut Pending| pending.waits_at(interruption.as_ref());
         journal.pending.take_if(|pending| !is_waiting(pending));
         let plan = self.plan(operation, interruption.as_ref())?;
@@ -139,8 +124,9 @@ impl Repository {
         let is_step = interruption.is_some() && !plan.is_independent();
         let mut attempt = match plan.footprint.clone() {
             _ if is_step => {
-                let running = journal.running.take().map(|running| running.attempt);
-                let known = running.or_else(|| Some(journal.pending.as_ref()?.attempt.clone()));
+                let unfinished = journal.unfinished.as_ref().map(|running| &running.attempt);
+                let pending = journal.pending.as_ref().map(|pending| &pending.attempt);
+                let known = unfinished.or(pending).cloned();
                 let kind = interruption.as_ref().map(|interruption| interruption.kind);
                 // Another program always starts the application of patches.
                 if known.is_none() && operation.is_step() && kind == Some(InterruptionKind::Patches)
@@ -196,13 +182,8 @@ impl Repository {
                 commands: commands.chain(planned).collect(),
                 ..attempt
             };
-            let start = StepStart {
-                head: self.head()?.into(),
-                interruption: start.interruption.as_ref().filter(|_| is_step),
-                autostash: start.autostash,
-                files: start.files.as_ref(),
-            };
-            self.announce(&mut journal, operation, &plan, attempt, start)?;
+            let autostash = start.autostash.filter(|_| is_step);
+            self.announce(&mut journal, operation, &plan, attempt, autostash)?;
         }
         let result = plan.invocations.iter().try_for_each(|invocation| {
             commands.push(invocation.display());
@@ -252,15 +233,28 @@ impl Repository {
         // these parts, too.
         let is_partial = result.is_err() && !waits;
         journal.running = None;
-        if is_step {
-            journal.pending = None;
+        let pending = journal.pending.take_if(|_| is_step);
+        let early = pending.filter(|pending| pending.had_early_end);
+        let had_early_end = early.is_some();
+        if end.is_none() && matches!(operation, Operation::Abort { .. }) {
+            // The abort did not always restore the state before the operation.
+            journal.unfinished = early.map(Into::into).or(journal.unfinished);
         }
         let recorded = attempt.map_or(Ok(Recorded::default()), |attempt| {
+            if is_step && journal.unfinished.is_some() {
+                let entry = self.add_step(&mut journal, attempt.commands)?;
+                let remains = entry
+                    .as_ref()
+                    .filter(|_| is_partial)
+                    .map(|_| UNDO.to_owned());
+                return Ok(Recorded { entry, remains });
+            }
             let end = End {
                 interruption: end.clone().filter(|_| can_interrupt),
                 is_partial,
                 untracked: &plan.untracked,
                 is_step,
+                had_early_end,
                 autostash: start.autostash,
             };
             self.record(&mut journal, attempt, operation, end)
@@ -373,11 +367,7 @@ impl Repository {
     }
 
     /// Returns whether Git can continue and abort at the current commit.
-    pub(crate) fn has_known_commit(
-        &self,
-        before: &Snapshot,
-        end: &Interruption,
-    ) -> Result<bool, Error> {
+    fn has_known_commit(&self, before: &Snapshot, end: &Interruption) -> Result<bool, Error> {
         // Git can refuse the first commit of a sequence, and nevertheless wait. An
         // abort would then delete the staged changes.
         let is_refused = !end.has_commit && end.head == before.head.commit;
@@ -386,7 +376,7 @@ impl Repository {
 
     /// Lists the files with new differences between the index and the disk. The result
     /// does not contain the files with a conflict.
-    pub(crate) fn unstaged_since(
+    fn unstaged_since(
         &self,
         before: &Snapshot,
         created: &[PathBuf],
@@ -482,12 +472,13 @@ impl Repository {
         end: End<'_>,
     ) -> Result<Recorded, Error> {
         let mut recorded = Recorded::default();
-        let is_partial = end.is_partial;
+        let (is_partial, had_early_end) = (end.is_partial, end.had_early_end);
         if let Some(end) = end.interruption {
             recorded.entry = Some(JournalEntry::waiting(&attempt, None));
             journal.pending = Some(Pending {
                 kind: end.kind,
                 mark: end.mark,
+                had_early_end,
                 attempt,
             });
         } else if !matches!(operation, Operation::Abort { .. }) || is_partial {
@@ -535,6 +526,7 @@ impl Repository {
                     commands: attempt.commands,
                     performed_at: now(),
                     is_undone: false,
+                    is_unfinished: false,
                     change,
                 };
                 recorded.entry = Some(JournalEntry::new(&record, None));
@@ -553,7 +545,6 @@ impl Repository {
         before: &Snapshot,
         after: &Snapshot,
     ) -> Result<String, Error> {
-        const UNDO: &str = "An undo restores the previous state";
         if !self.has_changes(before)? {
             return Ok(UNDO.to_owned());
         }

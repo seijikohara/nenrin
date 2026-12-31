@@ -224,7 +224,7 @@ impl Repository {
         for stash in &after.stashes {
             if stash.message == AUTOSTASH_MESSAGE
                 && !before.stashes.contains(stash)
-                && self.contains_changes(stash.id, before, &BTreeSet::new())?
+                && self.contains_changes(stash.id, before)?
             {
                 return Ok(Some(stash.id));
             }
@@ -271,7 +271,7 @@ impl Repository {
 
     /// Returns whether a rebase moved a branch from the commit `old` to `new`, which is one
     /// of the commits before `tip`.
-    pub(crate) fn is_moved_by_rebase(
+    fn is_moved_by_rebase(
         &self,
         name: &str,
         old: Oid,

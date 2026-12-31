@@ -58,7 +58,7 @@ pub fn git_from(search_path: OsString) -> Git {
     [
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_CONFIG_SYSTEM", "/dev/null"),
-        ("GIT_CONFIG_COUNT", "4"),
+        ("GIT_CONFIG_COUNT", "5"),
         ("GIT_CONFIG_KEY_0", "user.name"),
         ("GIT_CONFIG_VALUE_0", "Test Author"),
         ("GIT_CONFIG_KEY_1", "user.email"),
@@ -68,6 +68,9 @@ pub fn git_from(search_path: OsString) -> Git {
         // The tests use remotes and submodules in local folders.
         ("GIT_CONFIG_KEY_3", "protocol.file.allow"),
         ("GIT_CONFIG_VALUE_3", "always"),
+        // The repositories are small. Without the setting, each commit starts a cleanup.
+        ("GIT_CONFIG_KEY_4", "maintenance.auto"),
+        ("GIT_CONFIG_VALUE_4", "false"),
     ]
     .into_iter()
     .fold(git.expect("the tests need Git"), |git, (name, value)| {

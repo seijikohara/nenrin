@@ -88,18 +88,11 @@ fn keeps_library(test: &TestRepository, operation: &Operation) {
     pretty_assert(&state(test.repository()), &before);
 
     let before = state_without_stashes(test.repository());
+    let stashes = stash_ids(test.repository());
     test.perform_unrecorded(operation);
     check("unrecorded operation");
-    let found = state(test.repository());
-    undo(test.repository()).unwrap();
+    check_restore(test.repository(), &before, &stashes);
     check("restore");
-    pretty_assert(&state_without_stashes(test.repository()), &before);
-    redo(test.repository()).unwrap();
-    check("redo of the restore");
-    pretty_assert(&state(test.repository()), &found);
-    undo(test.repository()).unwrap();
-    check("second restore");
-    pretty_assert(&state_without_stashes(test.repository()), &before);
 }
 
 #[test]

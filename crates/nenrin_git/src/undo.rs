@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    Error, Head, Oid, Repository,
+    Error, Head, Oid, Repository, UndoPreview,
     interruption::InterruptionKind,
     journal::{Attempt, Journal, Pending, Record, now},
     restore::OBJECTS_ARE_MISSING,
@@ -26,8 +26,8 @@ pub struct JournalEntry {
     pub performed_at: i64,
     /// Whether [`Repository::undo`] reversed the operation.
     pub is_undone: bool,
-    /// Whether the app ended before the operation did. An undo then restores the state
-    /// before the operation, but the result can also contain later changes of files.
+    /// Whether the app ended before the operation did. The entry can then contain later
+    /// work, and [`Repository::preview_undo`] describes everything that an undo changes.
     pub is_unfinished: bool,
     /// Why the operation cannot be undone. `None` means that an undo is possible.
     pub obstacle: Option<String>,
@@ -41,7 +41,7 @@ impl JournalEntry {
             commands: record.commands.clone(),
             performed_at: record.performed_at,
             is_undone: record.is_undone,
-            is_unfinished: false,
+            is_unfinished: record.is_unfinished,
             obstacle,
         }
     }
@@ -82,8 +82,8 @@ impl Repository {
     /// An operation that waits for the user is also in the list. It disappears if
     /// the user aborts it.
     ///
-    /// The first call after the end of the app also finds the operation that ended
-    /// together with it.
+    /// The first call after the end of the app also records the operation that ended
+    /// together with it. The current state becomes the state after the operation.
     ///
     /// # Errors
     ///
@@ -91,16 +91,19 @@ impl Repository {
     pub fn journal(&self) -> Result<Vec<JournalEntry>, Error> {
         let (journal, problem) = self.current_journal()?;
         let interruption = self.interruption()?;
-        let running = journal.running.as_ref();
-        let unfinished = running
-            .map(|running| self.unfinished_entry(running, problem, interruption.as_ref()))
-            .transpose()?;
+        let unfinished =
+            Self::unfinished_entries(&journal, problem.as_ref(), interruption.as_ref());
         let waits = interruption
             .as_ref()
             .map(|interruption| waiting_for(interruption.kind));
         let pending = journal
             .pending
-            .filter(|pending| unfinished.is_none() && pending.waits_at(interruption.as_ref()));
+            .filter(|pending| pending.waits_at(interruption.as_ref()))
+            .filter(|pending| {
+                unfinished
+                    .iter()
+                    .all(|entry| entry.id != pending.attempt.id)
+            });
         let objects = journal
             .entries
             .iter()
@@ -152,30 +155,50 @@ impl Repository {
         self.step(Direction::Redo, id, head)
     }
 
+    /// Describes everything that an undo of the operation `id` changes. The undo of an
+    /// operation that ended together with the app can also remove later work.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::undo`]. The undo is then not possible.
+    pub fn preview_undo(&self, id: u64) -> Result<UndoPreview, Error> {
+        let _lock = self.lock_journal()?;
+        let mut journal = self.read_journal()?;
+        self.settle(&mut journal)?;
+        let record = self.find_step(&mut journal, Direction::Undo, id)?;
+        self.preview(&record.change.clone().reversed())
+    }
+
     fn step(&self, direction: Direction, id: u64, head: &Head) -> Result<JournalStep, Error> {
         let _lock = self.lock_journal()?;
-        let journal = self.read_journal()?;
-        self.step_in(journal, direction, id, head)
+        let mut journal = self.read_journal()?;
+        self.settle(&mut journal)?;
+        let record = self.find_step(&mut journal, direction, id)?;
+        let (change, reason) = match direction {
+            Direction::Undo => (record.change.clone().reversed(), "undo"),
+            Direction::Redo => (record.change.clone(), "redo"),
+        };
+        self.check_position(head, change.head.as_ref().map(|head| &head.before))?;
+        let reason = format!("{reason}: {}", record.title);
+        log::info!("{reason}");
+        self.apply(&change, &reason)?;
+        record.is_undone = direction == Direction::Undo;
+        let entry = JournalEntry::new(record, None);
+        self.write_journal(&journal)?;
+        Ok(JournalStep {
+            entry,
+            head: self.head()?,
+        })
     }
 
-    /// Reverses the newest operation in `journal`. The caller holds the lock.
-    pub(crate) fn undo_in(
+    /// Returns the next operation in a direction. It must have the number `id`, and both of
+    /// its states must be available.
+    fn find_step<'a>(
         &self,
-        journal: Journal,
-        id: u64,
-        head: &Head,
-    ) -> Result<JournalStep, Error> {
-        self.step_in(journal, Direction::Undo, id, head)
-    }
-
-    fn step_in(
-        &self,
-        mut journal: Journal,
+        journal: &'a mut Journal,
         direction: Direction,
         id: u64,
-        head: &Head,
-    ) -> Result<JournalStep, Error> {
-        self.prepare_recovery(&mut journal, id, head)?;
+    ) -> Result<&'a mut Record, Error> {
         if let Some(interruption) = self.interruption()? {
             return Err(Error::NotPossible(waiting_for(interruption.kind)));
         }
@@ -197,24 +220,10 @@ impl Repository {
         }
         let objects = record.change.objects();
         let missing = self.missing_objects(&objects)?;
-        if let Some(obstacle) = obstacle(record.performed_at, &objects, &missing) {
-            return Err(Error::NotPossible(obstacle));
+        match obstacle(record.performed_at, &objects, &missing) {
+            Some(obstacle) => Err(Error::NotPossible(obstacle)),
+            None => Ok(record),
         }
-        let (change, reason) = match direction {
-            Direction::Undo => (record.change.clone().reversed(), "undo"),
-            Direction::Redo => (record.change.clone(), "redo"),
-        };
-        self.check_position(head, change.head.as_ref().map(|head| &head.before))?;
-        let reason = format!("{reason}: {}", record.title);
-        log::info!("{reason}");
-        self.apply(&change, &reason)?;
-        record.is_undone = direction == Direction::Undo;
-        let entry = JournalEntry::new(record, None);
-        self.write_journal(&journal)?;
-        Ok(JournalStep {
-            entry,
-            head: self.head()?,
-        })
     }
 }
 
