@@ -514,6 +514,9 @@ impl Repository {
                 // All other operations change only the branches in their arguments.
                 self.keep_other_moves(&before, &mut after, &footprint)?;
             }
+            if let Operation::ApplyStash { id, .. } = operation {
+                self.leave_out_saved_files(*id, &before, &mut after)?;
+            }
             let autostash = if end.is_step {
                 end.autostash
             } else {

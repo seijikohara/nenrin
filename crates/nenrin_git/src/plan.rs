@@ -337,7 +337,7 @@ impl Repository {
 
     /// Lists the files of a commit. The list is empty for an unknown name, because
     /// Git explains the error when the operation runs.
-    fn paths_if_exists(&self, name: &str) -> Result<BTreeSet<PathBuf>, Error> {
+    pub(crate) fn paths_if_exists(&self, name: &str) -> Result<BTreeSet<PathBuf>, Error> {
         match self.paths_in_tree(name) {
             Err(Error::Command { .. }) => Ok(BTreeSet::new()),
             result => result,

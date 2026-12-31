@@ -261,3 +261,79 @@ fn a_stash_with_other_changes_stays_after_the_undo() {
     assert_eq!(test.read("shared.txt").as_deref(), Some("mine\n"));
     assert_eq!(shared.list(), stashes);
 }
+
+#[test]
+fn an_undo_keeps_a_file_that_the_user_saves_while_git_applies_a_stash() {
+    for (drops, has_conflict) in [(false, false), (true, false), (false, true)] {
+        let shared = SharedList::new();
+        let (test, repository) = (&shared.test, shared.test.repository());
+        let id = shared.save("mine\n");
+        if has_conflict {
+            test.commit_file("shared.txt", "other\n", "Change the same file");
+        }
+        let before = test.read("shared.txt");
+        fs::write(&shared.change, "later\n").unwrap();
+        let operation = Operation::ApplyStash { id, drops };
+        let result = repository.perform(&operation, &Control::default()).result;
+        assert_eq!(matches!(result, Ok(Outcome::Done(_))), !has_conflict);
+        assert_eq!(test.read("kept.txt").as_deref(), Some("later\n"));
+        let applied = test.read("shared.txt");
+        assert_ne!(applied, before);
+        undo(repository).unwrap();
+        assert_eq!(test.read("shared.txt"), before);
+        assert_eq!(test.read("kept.txt").as_deref(), Some("later\n"));
+        redo(repository).unwrap();
+        assert_eq!(test.read("shared.txt"), applied);
+        assert_eq!(test.read("kept.txt").as_deref(), Some("later\n"));
+    }
+}
+
+/// Git can change files that the stash does not contain.
+#[test]
+fn an_undo_returns_the_other_files_that_an_applied_stash_changes() {
+    for name in ["renamed file", "renamed folder", "file", "ignored folder"] {
+        println!("{name}");
+        let test = two_branches();
+        let repository = test.repository();
+        test.write("folder/a.txt", "1\n2\n3\n4\n5\n");
+        test.git(&["add", "--all"]);
+        test.commit("Add a folder");
+        match name {
+            "renamed file" => test.write("shared.txt", "1\n2\n3\n4\nmine\n"),
+            "renamed folder" => {
+                test.git(&["mv", "folder", "moved"]);
+                test.write("moved/a.txt", "1\n2\n3\n4\nmine\n");
+            }
+            "file" => test.write("place/new.txt", "mine\n"),
+            _ => test.write("build", "mine\n"),
+        }
+        test.git(&["add", "--all"]);
+        test.git(&["stash", "push"]);
+        let id = test.tip("stash@{0}");
+        match name {
+            "renamed file" => {
+                test.git(&["mv", "shared.txt", "renamed.txt"]);
+                test.commit("Rename the file");
+            }
+            "renamed folder" => {
+                test.commit_file("folder/b.txt", "later\n", "Add a file");
+            }
+            "file" => {
+                test.commit_file("place", "file\n", "Add a file");
+            }
+            _ => {
+                test.commit_file(".gitignore", "build/\n", "Ignore a folder");
+                test.write("build/a.o", "result\n");
+            }
+        }
+        let before = state(repository);
+        let files = test.read("build/a.o");
+        let operation = Operation::ApplyStash { id, drops: false };
+        let result = repository.perform(&operation, &Control::default()).result;
+        println!("{result:?}\n{}", test.git(&["status", "--short"]));
+        if state(repository) != before {
+            check_steps(repository, &before);
+        }
+        assert_eq!(test.read("build/a.o"), files);
+    }
+}

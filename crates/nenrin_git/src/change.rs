@@ -363,6 +363,39 @@ impl Repository {
         Ok(ancestor.text_if_found()?.is_some())
     }
 
+    /// Replaces the files that the user saved while Git applied a stash by their earlier
+    /// versions in the snapshot. The stash does not contain the files, so an undo keeps them.
+    ///
+    /// Git follows a renamed file, and then changes a file that the stash does not contain. The
+    /// snapshot keeps all changes in the case of a rename.
+    pub(crate) fn leave_out_saved_files(
+        &self,
+        stash: Oid,
+        before: &Snapshot,
+        after: &mut Snapshot,
+    ) -> Result<(), Error> {
+        let (Some(old), Some(new)) = (before.files, after.files) else {
+            return Ok(());
+        };
+        let start = self.resolve(&format!("{stash}^1"))?;
+        let mut own = self.paths_if_exists(&format!("{stash}^3"))?;
+        own.extend(self.changes_between(start, stash)?.into_keys());
+        // On most Macs, `README` and `Readme` are the same file.
+        let own: BTreeSet<_> = own.iter().map(|path| lowercase(path)).collect();
+        let mut saved = self.changes_between(old, new)?;
+        saved.retain(|path, (_, after)| after.is_some() && !own.contains(&lowercase(path)));
+        saved.retain(|_, (before, _)| before.is_some());
+        let has_renames = |tree: Oid| {
+            let call = self.call(["diff-tree", "-r", "-M", "-l0", "--diff-filter=R"]);
+            let call = call.args([start, tree].map(|id| id.to_string()));
+            Ok::<_, Error>(!call.output()?.is_empty())
+        };
+        if !saved.is_empty() && !has_renames(stash)? && !has_renames(old)? {
+            after.files = Some(self.replace_files(new, saved)?);
+        }
+        Ok(())
+    }
+
     /// Returns the tree with the files after an operation, but with the earlier
     /// version of the files that the user saved during the operation. The tree also leaves
     /// out the new files that can be older than the operation.
