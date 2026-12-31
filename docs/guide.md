@@ -316,6 +316,11 @@ A pull or a switch to another branch can change the commits that your submodules
 To check out these commits, press <kbd>⌘K</kbd> and select **Update submodules**.
 The list contains the command only if the repository has the file `.gitmodules`. You cannot undo the command.
 
+The setting `submodule.recurse=true` of Git has these effects:
+
+- **Files of submodules:** The setting has no effect. A switch, a reset, and an abort keep the files, because an undo could not restore them.
+- **Fetch and Push:** Git includes the submodules. A push sends the commits of a submodule that the server does not have.
+
 ### Change the remotes
 
 1. Click **Manage remotes** next to **Remotes** in the sidebar.

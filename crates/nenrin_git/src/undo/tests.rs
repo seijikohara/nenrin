@@ -18,6 +18,7 @@ use crate::{
 mod crashes;
 mod endings;
 mod recovery;
+mod submodules;
 
 /// Describes everything that an undo must restore: the position, the branches, the
 /// tags, their settings, the stashes, the index, and all files on the disk.

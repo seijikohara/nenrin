@@ -161,7 +161,7 @@ These times come from the same repository. The test program contains no window:
 - **Graph:** The graph shows at most 10 lines beside each other.
 - **Large files:** Lines have no syntax colors in files over 1 MiB. Nenrin does not show changes over 20,000 lines or 8 MiB.
 - **Trust:** Open only repositories that you trust. Git runs the programs that the settings of a repository name, such as filters and hooks.
-- **Submodules:** Nenrin does not update submodules by itself. Use the command **Update submodules**. The setting `submodule.recurse=true` is untested.
+- **Submodules:** Nenrin does not update submodules by itself. Use the command **Update submodules**. With the setting `submodule.recurse=true`, a push also sends the commits of the submodules.
 - **Git LFS:** Repositories with Git LFS are untested.
 - **Own servers:** Links to GitLab, Bitbucket, and GitHub Enterprise on your own server are untested.
 - **Languages:** The app is available only in English.

@@ -11,7 +11,7 @@ use crate::{
     RebaseStep, Repository, ResetMode, Side,
     disk::{files_in_place_of, is_trackable},
     interruption::{Interruption, InterruptionKind},
-    invocation::Invocation,
+    invocation::{Invocation, KEEP_SUBMODULES, KEEP_SUBMODULES_IN_STEPS},
     operation::UPSTREAM,
     short_name,
     snapshot::{
@@ -489,7 +489,7 @@ impl Repository {
         let mut branch = short.to_owned();
         // In contrast to the other commands, this one accepts only a short name. It
         // never means a tag.
-        let mut arguments = vec!["switch", short];
+        let mut arguments = vec!["switch", KEEP_SUBMODULES, short];
         let mut local = String::new();
         let remote = format!("refs/remotes/{short}");
         if is_remote || !self.exists(&target)? && self.exists(&remote)? {
@@ -497,10 +497,11 @@ impl Repository {
             // A local branch with the same name can have other commits. The user
             // decides later whether to combine them.
             if self.exists(&branch_ref(&local))? {
-                arguments = vec!["switch", &local];
+                arguments = vec!["switch", KEEP_SUBMODULES, &local];
                 target = branch_ref(&local);
             } else {
-                arguments = vec!["switch", "--create", &local, "--track", &remote];
+                arguments = vec!["switch", KEEP_SUBMODULES, "--create", &local];
+                arguments.extend(["--track", &remote]);
                 target.clone_from(&remote);
             }
             branch.clone_from(&local);
@@ -561,7 +562,11 @@ impl Repository {
             (Operation::Abort { .. }, Some(kind)) => [kind.command(), "--abort"],
             (_, Some(kind)) => [kind.command(), "--continue"],
         };
-        Ok(Invocation::new(arguments))
+        let options = match (operation, kind) {
+            (Operation::Continue { .. }, _) | (_, Some(InterruptionKind::Rebase)) => &[],
+            _ => KEEP_SUBMODULES_IN_STEPS,
+        };
+        Ok(Invocation::new(options.iter().copied().chain(arguments)))
     }
 
     /// Describes how files get the selected version.

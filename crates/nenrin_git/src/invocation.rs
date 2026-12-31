@@ -14,6 +14,13 @@ use crate::{
 /// they would fill the list of operations.
 const MAX_DISPLAYED_PATHS: usize = 20;
 
+/// The option that keeps the content of submodules. With the setting `submodule.recurse`,
+/// Git would replace the content, and an undo could not restore it.
+pub(crate) const KEEP_SUBMODULES: &str = "--no-recurse-submodules";
+/// The arguments with the effect of [`KEEP_SUBMODULES`] for commands without the option.
+/// These commands run `git reset` or `git checkout`.
+pub(crate) const KEEP_SUBMODULES_IN_STEPS: &[&str] = &["-c", "submodule.recurse=false"];
+
 /// A run of Git.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Invocation {
