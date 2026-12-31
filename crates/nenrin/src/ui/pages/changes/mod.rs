@@ -9,6 +9,7 @@ mod list;
 mod message;
 mod result;
 mod rows;
+mod stop;
 #[cfg(test)]
 mod tests;
 mod versions;
@@ -22,27 +23,32 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollStrategy,
-    Styled as _, Subscription, UniformListScrollHandle, Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
+    ScrollStrategy, Styled as _, Subscription, UniformListScrollHandle, Window,
     component::{
         input::{InputEvent, InputState},
         resizable::{h_resizable, resizable_panel},
         v_flex,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
-use nenrin_git::{DiffOptions, DiffTarget, Error, FileDiff, Operation, PatchTarget};
+use nenrin_git::{
+    DiffOptions, DiffTarget, Error, FileDiff, Operation, Outcome, PatchTarget, StepId,
+};
 
 use self::{
-    conflict::{ConflictEvent, ConflictView},
+    conflict::{CONFLICT_WIDTH, ConflictEvent, ConflictView},
     message::CommitForm,
     rows::{FileRow, Key, Mark, Row, Section, rows, successor},
+    stop::Progress,
     versions::Versions,
 };
 use crate::{
     assets::IconName,
     drafts::{Draft, EditedResult, KeptText},
-    model::{RepositoryEvent, RepositoryModel, Request, Snapshot},
+    model::{Report, RepositoryEvent, RepositoryModel, Request, Snapshot},
     settings::Settings,
     ui::{
         diff_view::{DiffView, DiffViewEvent},
@@ -87,6 +93,11 @@ pub struct ChangesPage {
     /// The names of both sides of a conflict. The page reads them only while an
     /// operation waits for the user.
     versions: Option<Versions>,
+    /// The state of an operation that waits for the user.
+    progress: Option<Progress>,
+    /// The message of Git at the latest step that the app performed. An operation can stop
+    /// without a conflict there.
+    reason: Option<(StepId, String)>,
     /// The number of the latest reading of a difference. Older results are
     /// outdated.
     request: u64,
@@ -127,6 +138,7 @@ impl ChangesPage {
             cx.subscribe(&model, |this, _, event, cx| {
                 if let RepositoryEvent::Performed(report) = event {
                     this.finish_abort(report, cx);
+                    this.read_reason(report, cx);
                 }
             }),
             cx.observe_global::<Settings>(|this, cx| this.apply_settings(cx)),
@@ -161,6 +173,8 @@ impl ChangesPage {
             results: BTreeMap::new(),
             kept: Vec::new(),
             versions: None,
+            progress: None,
+            reason: None,
             request: 0,
             revision: 0,
             ignores_spaces: Settings::get(cx).ignores_spaces,
@@ -246,24 +260,68 @@ impl ChangesPage {
         }
     }
 
-    /// Reads the names of both sides of a conflict in the background.
+    /// Remembers why Git stopped at a step. Only the output of the command has the reason.
+    fn read_reason(&mut self, report: &Report, cx: &mut Context<Self>) {
+        let is_step = matches!(
+            report.request,
+            Request::Perform(Operation::Continue { .. } | Operation::Skip { .. })
+        );
+        let message = match &report.result {
+            Ok(Outcome::Interrupted(message)) => message,
+            // Other operations fail without an effect on the step.
+            Err(Error::Command { message, .. }) if is_step => message,
+            _ => return,
+        };
+        let Some(reason) = stop::reason(message) else {
+            return;
+        };
+        let repository = self.model.read(cx).repository().clone();
+        let reading = cx.background_spawn(async move { repository.status() });
+        cx.spawn(async move |this, cx| {
+            // The page explains the state also without the reason.
+            let Some(step) = reading.await.ok().and_then(|status| status.step) else {
+                return;
+            };
+            // The page can be gone.
+            let _ = this.update(cx, |this, cx| {
+                this.reason = Some((step, reason));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the names of both sides of a conflict, and the state of the operation, in the
+    /// background.
     fn read_versions(&mut self, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot(cx) else {
             return;
         };
         if snapshot.status.in_progress.is_none() && snapshot.conflicts() == 0 {
             self.versions = None;
+            self.progress = None;
             return;
         }
         let revision = self.revision;
         let repository = self.model.read(cx).repository().clone();
-        let reading = cx.background_spawn(async move { Versions::read(&repository, &snapshot) });
+        let reading = cx.background_spawn(async move {
+            (
+                Versions::read(&repository, &snapshot),
+                Progress::read(&repository, &snapshot),
+            )
+        });
         cx.spawn(async move |this, cx| {
-            let versions = reading.await;
+            let (versions, progress) = reading.await;
             // The page can be gone.
             let _ = this.update(cx, |this, cx| {
-                let is_new = this.versions.as_ref() != Some(&versions);
-                if this.revision == revision && is_new {
+                if this.revision != revision {
+                    return;
+                }
+                if this.progress.as_ref() != Some(&progress) {
+                    this.progress = Some(progress);
+                    cx.notify();
+                }
+                if this.versions.as_ref() != Some(&versions) {
                     this.versions = Some(versions);
                     if this.has_conflict_selected() {
                         this.show_selection(cx);
@@ -546,7 +604,13 @@ impl ChangesPage {
                     .size_range(px(LIST_WIDTHS.0)..px(LIST_WIDTHS.1))
                     .child(list),
             )
-            .child(resizable_panel().child(self.render_detail(cx)))
+            .child(
+                resizable_panel()
+                    .when(self.conflict.is_some(), |this| {
+                        this.size_range(px(CONFLICT_WIDTH)..Pixels::MAX)
+                    })
+                    .child(self.render_detail(cx)),
+            )
             .into_any_element()
     }
 }

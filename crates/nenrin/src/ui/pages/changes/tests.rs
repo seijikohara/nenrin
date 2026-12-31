@@ -11,7 +11,8 @@ use gpui_kit::{
     test::{TestQueryExt as _, TestWindowExt as _},
 };
 use nenrin_git::{
-    ChangeKind, Control, MergeMode, Operation, Outcome, PatchTarget, Repository,
+    ChangeKind, Control, MergeMode, Operation, Outcome, PatchTarget, RebaseAction, RebaseStep,
+    Repository,
     testing::{self, TestRepository},
 };
 
@@ -1248,6 +1249,243 @@ fn a_refused_patch_needs_staged_changes(cx: &mut TestAppContext) {
     scene.click("continue");
     assert!(!scene.has("continue"));
     assert_eq!(test.read("a.txt").unwrap(), "by hand\n");
+}
+
+/// Returns the text below the title of the operation.
+fn explanation(scene: &mut Scene<'_>) -> String {
+    let (page, model) = (scene.page.clone(), scene.model.clone());
+    scene.act(|_, cx| {
+        let snapshot = model.read(cx).snapshot().unwrap();
+        page.read(cx).explanation(snapshot)
+    })
+}
+
+/// Performs an operation, and waits for its end.
+fn perform(scene: &mut Scene<'_>, operation: Operation) {
+    let model = scene.model.clone();
+    scene.act(|_, cx| model.update(cx, |model, cx| model.perform(operation, cx)));
+}
+
+/// Returns a repository with a branch `feature` that adds `b.txt` in its second commit.
+/// The first commit causes a conflict in `a.txt` if `has_conflict` is `true`.
+fn two_commits(has_conflict: bool) -> TestRepository {
+    let test = TestRepository::new();
+    test.commit_file("a.txt", "one\n", "Add a");
+    test.git(&["switch", "--create", "feature"]);
+    test.commit_file(
+        if has_conflict { "a.txt" } else { "c.txt" },
+        "two\n",
+        "First",
+    );
+    test.commit_file("b.txt", "two\n", "Second");
+    test.git(&["switch", "main"]);
+    test.commit_file("a.txt", "three\n", "Change a");
+    test
+}
+
+#[gpui_kit::test]
+fn a_rebase_tries_a_refused_commit_again(cx: &mut TestAppContext) {
+    let test = two_commits(true);
+    test.git(&["switch", "feature"]);
+    let mut scene = Scene::open(&test, cx);
+    rebase(&mut scene);
+    scene.click("use-theirs");
+    scene.click("perform");
+    assert_eq!(explanation(&mut scene), "All conflicts are resolved.");
+    test.write("b.txt", "mine\n");
+    scene.click("continue");
+    let text = explanation(&mut scene);
+    // The reason of Git names the file.
+    assert!(text.contains("overwritten by merge: b.txt."), "{text}");
+    assert!(
+        text.contains("Remove the cause, and click Continue"),
+        "{text}"
+    );
+
+    // A restart of the app forgets the reason.
+    let mut scene = Scene::open(&test, scene.cx);
+    let text = explanation(&mut scene);
+    assert!(text.starts_with("Git did not apply the commit."), "{text}");
+    fs::remove_file(test.repository().root().join("b.txt")).unwrap();
+    scene.click("continue");
+    assert!(!scene.has("continue"));
+    assert_eq!(subject(&test), "Second");
+}
+
+#[gpui_kit::test]
+fn a_sequence_leaves_out_a_refused_commit(cx: &mut TestAppContext) {
+    let test = two_commits(false);
+    test.write("b.txt", "mine\n");
+    let mut scene = Scene::open(&test, cx);
+    let ids = ["feature~1", "feature"].map(|name| test.tip(name)).to_vec();
+    let head = test.repository().head().unwrap();
+    perform(&mut scene, Operation::CherryPick { ids, head });
+    let text = explanation(&mut scene);
+    assert!(text.contains("overwritten by merge: b.txt."), "{text}");
+    assert!(
+        text.contains("Continue and Skip leave the commit out."),
+        "{text}"
+    );
+    let mut scene = Scene::open(&test, scene.cx);
+    let text = explanation(&mut scene);
+    assert!(
+        text.starts_with("Git did not apply the next commit."),
+        "{text}"
+    );
+    fs::remove_file(test.repository().root().join("b.txt")).unwrap();
+    scene.click("continue");
+    assert_eq!(subject(&test), "First", "Git leaves out the commit");
+}
+
+#[gpui_kit::test]
+fn a_commit_without_changes_has_a_way_out(cx: &mut TestAppContext) {
+    let test = two_commits(true);
+    let mut scene = Scene::open(&test, cx);
+    let ids = vec![test.tip("feature~1")];
+    let head = test.repository().head().unwrap();
+    perform(&mut scene, Operation::CherryPick { ids, head });
+    scene.click("use-ours");
+    scene.click("perform");
+    let text = explanation(&mut scene);
+    assert!(
+        text.contains("click Skip to leave the commit out"),
+        "{text}"
+    );
+    assert!(scene.is_disabled("continue"));
+    scene.click("skip");
+    scene.click("perform");
+    assert!(!scene.has("skip"));
+
+    test.git(&["switch", "feature"]);
+    scene.refresh();
+    rebase(&mut scene);
+    scene.click("use-ours");
+    scene.click("perform");
+    let text = explanation(&mut scene);
+    assert!(
+        text.contains("click Continue to leave the commit out"),
+        "{text}"
+    );
+    scene.click("continue");
+    assert!(!scene.has("continue"));
+    assert_eq!(
+        test.git(&["rev-list", "--count", "main..feature"]).trim(),
+        "1"
+    );
+}
+
+#[gpui_kit::test]
+fn a_commit_of_the_user_completes_a_step(cx: &mut TestAppContext) {
+    let test = two_commits(true);
+    let mut scene = Scene::open(&test, cx);
+    let ids = ["feature~1", "feature"].map(|name| test.tip(name)).to_vec();
+    let head = test.repository().head().unwrap();
+    perform(&mut scene, Operation::CherryPick { ids, head });
+    let commit = |scene: &mut Scene<'_>| {
+        test.commit_file("a.txt", "both\n", "By hand");
+        scene.refresh();
+        assert_eq!(explanation(scene), "All conflicts are resolved.");
+        scene.click("continue");
+        assert!(!scene.has("continue"));
+        assert_eq!(subject(&test), "Second");
+    };
+    commit(&mut scene);
+    test.git(&["reset", "--hard", "HEAD~2"]);
+    test.git(&["switch", "feature"]);
+    scene.refresh();
+    rebase(&mut scene);
+    commit(&mut scene);
+}
+
+#[gpui_kit::test]
+fn a_rebase_can_stop_for_the_changes_of_the_user(cx: &mut TestAppContext) {
+    let test = two_commits(false);
+    test.git(&["switch", "feature"]);
+    let mut scene = Scene::open(&test, cx);
+    let step = |name: &str, action| RebaseStep {
+        action,
+        id: test.tip(name),
+        message: None,
+    };
+    let steps = vec![
+        step("feature~1", RebaseAction::Edit),
+        step("feature", RebaseAction::Pick),
+    ];
+    let head = test.repository().head().unwrap();
+    let base = Some(test.tip("feature~2"));
+    perform(&mut scene, Operation::RebaseCommits { base, steps, head });
+    let text = explanation(&mut scene);
+    assert!(text.starts_with("Change the commit"), "{text}");
+    test.write("c.txt", "changed\n");
+    test.git(&["add", "c.txt"]);
+    scene.refresh();
+    assert_eq!(explanation(&mut scene), text);
+    scene.click("continue");
+    assert_eq!(test.git(&["show", "feature~1:c.txt"]).trim(), "changed");
+}
+
+#[gpui_kit::test]
+fn the_page_explains_why_patches_have_no_undo(cx: &mut TestAppContext) {
+    let test = two_commits(false);
+    test.commit_file("b.txt", "mine\n", "Add b");
+    test.start_patches("main..feature");
+    let mut scene = Scene::open(&test, cx);
+    assert!(!explanation(&mut scene).contains("undo"));
+    test.git(&["reset"]);
+    scene.refresh();
+    let text = explanation(&mut scene);
+    assert!(text.contains("You cannot undo the patches"), "{text}");
+}
+
+/// Changes the width of the window, and draws it again.
+fn resize(scene: &mut Scene<'_>, width: f32) {
+    let window = scene.window;
+    scene
+        .cx
+        .simulate_window_resize(window, size(px(width), px(700.)));
+    // The view reads the names again after it knows its width.
+    scene.act(|_, _| {});
+    scene.act(|_, _| {});
+}
+
+#[gpui_kit::test]
+fn long_names_and_lines_leave_space_for_the_buttons(cx: &mut TestAppContext) {
+    let names = [
+        "release/tide-tables-for-all-harbors",
+        "feat/ten-samples-in-each-hour",
+    ];
+    let test = TestRepository::new();
+    let long = "word ".repeat(200);
+    test.commit_file("a.txt", &format!("{long}\none\n"), "Add a");
+    test.git(&["switch", "--create", names[1]]);
+    test.commit_file("a.txt", &format!("{long}\ntwo\n"), "Write two");
+    test.git(&["switch", "--create", names[0], "main"]);
+    test.commit_file("a.txt", &format!("{long}\nthree\n"), "Write three");
+    let mut scene = Scene::open(&test, cx);
+    let head = test.repository().head().unwrap();
+    let source = names[1].to_owned();
+    let mode = MergeMode::Automatic;
+    perform(&mut scene, Operation::Merge { source, mode, head });
+    let ends = |scene: &mut Scene<'_>, width: f32| {
+        resize(scene, width);
+        scene.act(|window, _| {
+            let last = window.find(("accept-both", 0_usize)).bounds().right();
+            let theirs = window.find("use-theirs").bounds().right();
+            last.max(theirs).as_f32()
+        })
+    };
+    // The page has the first width in the smallest window. The letters of the tests are wider
+    // than the ones of macOS there.
+    for (width, tolerance) in [(712., 10.), (1_000., 0.), (1_400., 0.)] {
+        let end = ends(&mut scene, width);
+        assert!(
+            end <= width + tolerance,
+            "a button ends at {end} of {width}"
+        );
+    }
+    scene.click(("accept-incoming", 0_usize));
+    resize(&mut scene, 712.);
+    assert!(!scene.is_disabled("mark-as-resolved"), "the choice stays");
 }
 
 #[gpui_kit::test]

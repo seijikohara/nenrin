@@ -503,6 +503,8 @@ Nenrin then shows the page **Changes**. A bar at the top describes the operation
 4. Repeat these steps for each file.
 5. Click **Continue**.
 
+Long lines wrap in this view, so that the buttons of a conflict stay visible. Nenrin shortens long names of branches. The tooltip of **Use the version of …** shows the full name.
+
 Your selections stay while the page shows another file.
 Select the versions again after another app changed the file, or after the window showed another repository or worktree.
 
@@ -532,11 +534,25 @@ The bar at the top has these buttons:
 | **Abort** | Returns to the state before the operation. Your resolved conflicts and your unsaved texts are lost, so Nenrin asks first. |
 | **End the search** | Ends a search with `git bisect`. To continue the search, use `git bisect` in a terminal. |
 
+### If Git stops without a conflict
+
+Git can also refuse a commit, for example because the commit adds a file that you have as an untracked file.
+The bar then shows the reason. After a restart of Nenrin, the bar shows only that Git did not apply the commit.
+
+| Operation | Next step |
+| --- | --- |
+| Rebase | Remove the cause, and click **Continue**. Git tries the commit again. **Skip** also tries the commit again. |
+| Cherry-pick or revert of several commits | **Continue** leaves the commit out, and so does **Skip** in a cherry-pick. To include the commit, click **Abort**, remove the cause, and start again. |
+| Any commit without changes, for example after you selected the current version of each file | Stage other changes, or leave the commit out. The bar names the button. |
+
+### Apply patches from emails
+
 Another app can also start `git am` to apply patches from emails. If Git stops, the bar shows the current patch, such as **patch 1 of 3**:
 
 - **Skip:** Nenrin leaves out the current patch.
 - **Refused patch:** Git can refuse a patch without a conflict. Change the files, stage them, and click **Continue**.
 - **Undo:** After you complete the operation with **Continue** or **Skip**, the list of operations contains it as **Apply patches**. An undo removes all patches.
+- **Unknown start:** Another command can change the start that Git recorded, for example `git reset`. Nenrin then adds no entry to the list, so you cannot undo the patches. **Abort** can keep the applied patches. The bar shows a message in this case.
 
 ## Use worktrees
 

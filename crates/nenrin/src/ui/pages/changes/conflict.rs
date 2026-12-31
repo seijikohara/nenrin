@@ -7,8 +7,10 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _,
+    Subscription, Window,
+    base::ElementExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -24,14 +26,13 @@ use nenrin_git::{Change, Conflict, Error, LfsFile, Operation, Repository, Side, 
 use super::{
     open_in_editor,
     result::{self, ResultEditor, ResultEvent},
-    versions::Versions,
+    versions::{Versions, shorten},
 };
 use crate::{
     assets::IconName,
     drafts::{ConflictId, EditedResult},
     format,
     model::RepositoryModel,
-    settings::Settings,
     theme::BODY,
     ui::{
         dialogs::{self, Style},
@@ -46,6 +47,20 @@ const THEIR_MARKER: &str = ">>>>>>>";
 /// The width in pixels that the longest usual state needs, such as "Conflict markers in
 /// lines 36, 38, and 40".
 const STATE_WIDTH: f32 = 250.;
+/// The width in pixels that the row of a conflict needs without a name: the title "Current
+/// change" and three buttons. The library does not shorten the name in the row.
+pub(super) const CONFLICT_WIDTH: f32 = 440.;
+/// The space in pixels before and after a name.
+const NAME_MARGIN: f32 = 20.;
+/// The width in pixels of a wide letter in the row.
+const LETTER_WIDTH: f32 = 8.;
+/// The size in pixels of a letter for which these widths are correct. The user can select
+/// another size.
+const USUAL_REM: f32 = 16.;
+/// A shorter part of a name does not help the user.
+const SHORTEST_NAME: usize = 8;
+/// More letters would hide the title of the row.
+const LONGEST_NAME: usize = 48;
 /// The name of the file for the library. The view shows only one file.
 const EXTENSION_ONLY: &str = "file";
 
@@ -83,6 +98,10 @@ pub struct ConflictView {
     model: Entity<RepositoryModel>,
     versions: Versions,
     path: PathBuf,
+    /// The file in the latest state of the repository.
+    change: Change,
+    /// The space for a name in the row of a conflict, in letters.
+    name_limit: usize,
     /// The versions in the index. A view shows only one conflict.
     conflict: ConflictId,
     /// The number of the latest reading. Older results are outdated.
@@ -114,6 +133,8 @@ enum Content {
     Places {
         name: SharedString,
         original: String,
+        /// The names of both versions in the rows of the conflicts.
+        names: [String; 2],
     },
     /// The user can only select one of both versions.
     Whole(SharedString),
@@ -135,6 +156,7 @@ enum Reading {
     Places {
         file: Box<DiffFile>,
         original: String,
+        names: [String; 2],
     },
     Whole(String),
     Damaged {
@@ -183,6 +205,8 @@ impl ConflictView {
             model,
             versions,
             path: change.path.clone(),
+            change: change.clone(),
+            name_limit: LONGEST_NAME,
             conflict,
             revision: 0,
             content: Content::Reading,
@@ -193,7 +217,7 @@ impl ConflictView {
             list,
             _choice: choice,
         };
-        view.read(change, cx);
+        view.read(cx);
         view
     }
 
@@ -205,7 +229,30 @@ impl ConflictView {
             // The names are a part of the text.
             self.content = Content::Reading;
         }
-        self.read(change, cx);
+        self.change = change.clone();
+        self.read(cx);
+    }
+
+    /// Shortens the names in the rows of the conflicts to the width of the view. The
+    /// tooltips of the buttons for the whole file have the full names.
+    fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let limit = name_limit(width);
+        if self.name_limit != limit {
+            self.name_limit = limit;
+            self.read(cx);
+        }
+    }
+
+    /// Returns the names for the rows of the conflicts.
+    fn short_names(&self) -> [String; 2] {
+        let limit = self.name_limit;
+        [self.versions.ours().to_owned(), self.versions.theirs()].map(|name| {
+            if limit == 0 {
+                String::new()
+            } else {
+                shorten(&name, limit)
+            }
+        })
     }
 
     /// Returns the conflict that the view shows.
@@ -282,17 +329,18 @@ impl ConflictView {
         cx.notify();
     }
 
-    fn read(&mut self, change: &Change, cx: &mut Context<Self>) {
+    fn read(&mut self, cx: &mut Context<Self>) {
         self.revision += 1;
         let revision = self.revision;
         let reading = cx.background_spawn({
             let repository = self.model.read(cx).repository().clone();
-            let (change, versions) = (change.clone(), self.versions.clone());
+            let (change, versions) = (self.change.clone(), self.versions.clone());
+            let names = self.short_names();
             let remains = self.remains.clone();
             async move {
                 let file = repository.root().join(&change.path);
                 let is_incomplete = remains.is_some() && fs::read(file).ok() == remains;
-                (!is_incomplete).then(|| Reading::new(&repository, &change, &versions))
+                (!is_incomplete).then(|| Reading::new(&repository, &change, &versions, names))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -319,15 +367,39 @@ impl ConflictView {
 
     fn install(&mut self, result: Result<Reading, Error>, cx: &mut Context<Self>) {
         self.content = match result {
-            Ok(Reading::Places { file, original }) => {
-                if matches!(&self.content, Content::Places { original: current, .. } if *current == original)
+            Ok(Reading::Places {
+                file,
+                original,
+                names,
+            }) => {
+                let mut choices = Vec::new();
+                if let Content::Places {
+                    name,
+                    original: current,
+                    names: current_names,
+                } = &self.content
+                    && *current == original
                 {
-                    return;
+                    if *current_names == names {
+                        return;
+                    }
+                    // Another width changes only the names.
+                    let state = self.state.read(cx);
+                    let count = 0..file.conflicts().len();
+                    choices.extend(count.map(|index| state.conflict_resolution(name, index)));
                 }
                 let name = file.path().clone();
-                self.state
-                    .update(cx, |state, cx| state.set_files([*file], cx));
-                Content::Places { name, original }
+                self.state.update(cx, |state, cx| {
+                    state.set_files([*file], cx);
+                    for (index, choice) in choices.into_iter().enumerate() {
+                        state.resolve_conflict(&name, index, choice, cx);
+                    }
+                });
+                Content::Places {
+                    name,
+                    original,
+                    names,
+                }
             }
             Ok(Reading::Whole(reason)) => Content::Whole(reason.into()),
             Ok(Reading::Damaged { reason, original }) => Content::Damaged {
@@ -446,7 +518,9 @@ impl ConflictView {
             Button::new(id)
                 .outline()
                 .small()
+                // A button of the library keeps its width without a request.
                 .min_w_0()
+                .flex_shrink_1()
                 .tooltip(label.clone())
                 .accessibility_label(label.clone())
                 .child(div().min_w_0().truncate().child(label))
@@ -487,7 +561,9 @@ impl ConflictView {
             Content::Places { .. } => Diff::new(&self.state)
                 .size_full()
                 .header_visible(false)
-                .soft_wrap(Settings::get(cx).wraps_lines)
+                // The buttons of a conflict are at the end of its row. The row would be as
+                // long as the longest line of the file.
+                .soft_wrap(true)
                 .into_any_element(),
         }
     }
@@ -557,9 +633,28 @@ impl Render for ConflictView {
         if let Some((editor, _)) = &self.editor {
             return view.child(editor.clone());
         }
+        let this = cx.weak_entity();
+        let limit = self.name_limit;
+        let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let scale = window.rem_size().as_f32() / USUAL_REM;
+            let width = bounds.size.width.as_f32() / scale;
+            if name_limit(width) != limit {
+                // The view cannot change while the window draws it.
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |this, cx| this.set_width(width, cx));
+                });
+            }
+        };
         let has_sides = !matches!(self.content, Content::Edited { .. });
         view.when(has_sides, |this| this.child(self.render_sides(cx)))
-            .child(div().flex_1().min_h_0().child(self.render_content(cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_content(cx))
+                    .on_prepaint(measure),
+            )
             .child(self.render_footer(cx))
     }
 }
@@ -577,7 +672,13 @@ impl Content {
 
 impl Reading {
     /// Reads the file in the working tree. The function blocks.
-    fn new(repository: &Repository, change: &Change, versions: &Versions) -> Result<Self, Error> {
+    /// `names` are the names of both versions in the rows of the conflicts.
+    fn new(
+        repository: &Repository,
+        change: &Change,
+        versions: &Versions,
+        names: [String; 2],
+    ) -> Result<Self, Error> {
         if change.is_submodule {
             return Ok(Self::Edited {
                 reason: "Check out the correct commit in the submodule. Then mark it as resolved."
@@ -608,7 +709,7 @@ impl Reading {
                 "The file is not a text file, so Nenrin cannot show its conflicts.".to_owned(),
             ));
         };
-        let named = with_names(&original, versions.ours(), &versions.theirs());
+        let named = with_names(&original, &names);
         match DiffFile::parse_conflicts(library_name(&change.path), &named) {
             Ok(file) if file.conflicts().is_empty() => Ok(Self::Edited {
                 reason: "The file has no conflict markers. Mark it as resolved if its content is \
@@ -619,6 +720,7 @@ impl Reading {
             Ok(file) => Ok(Self::Places {
                 file: Box::new(file),
                 original,
+                names,
             }),
             Err(error) => Ok(Self::Damaged {
                 reason: format!(
@@ -689,9 +791,20 @@ fn lfs_version(name: &str, file: Option<&LfsFile>) -> String {
     }
 }
 
+/// Returns the number of letters that fit into the row of a conflict beside its buttons.
+fn name_limit(width: f32) -> usize {
+    // A negative number becomes zero.
+    let letters = ((width - CONFLICT_WIDTH - NAME_MARGIN) / LETTER_WIDTH) as usize;
+    if letters < SHORTEST_NAME {
+        0
+    } else {
+        letters.min(LONGEST_NAME)
+    }
+}
+
 /// Replaces the names in the markers. Git writes "HEAD" and hashes, which do
 /// not help the user. The markers are not a part of the resolved file.
-fn with_names(text: &str, ours: &str, theirs: &str) -> String {
+fn with_names(text: &str, [ours, theirs]: &[String; 2]) -> String {
     let name = |line: &str| {
         [(OUR_MARKER, ours), (THEIR_MARKER, theirs)]
             .into_iter()
@@ -699,7 +812,10 @@ fn with_names(text: &str, ours: &str, theirs: &str) -> String {
                 line.strip_prefix(marker)
                     .is_some_and(|rest| rest.trim_end().is_empty() || rest.starts_with(' '))
             })
-            .map(|(marker, name)| format!("{marker} {name}\n"))
+            .map(|(marker, name)| match &**name {
+                "" => format!("{marker}\n"),
+                name => format!("{marker} {name}\n"),
+            })
     };
     text.split_inclusive('\n')
         .map(|line| name(line).unwrap_or_else(|| line.to_owned()))
@@ -870,7 +986,8 @@ mod tests {
         execution.result.unwrap();
         let snapshot = Snapshot::read(repository).unwrap();
         let versions = Versions::read(repository, &snapshot);
-        let reading = Reading::new(repository, &snapshot.status.changes[0], &versions);
+        let names = Default::default();
+        let reading = Reading::new(repository, &snapshot.status.changes[0], &versions, names);
         let Ok(Reading::Whole(reason)) = reading else {
             panic!("the page offers the lines of the pointer");
         };
@@ -885,9 +1002,21 @@ mod tests {
     fn the_markers_have_the_names_of_the_versions() {
         let text = "a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> 1234567 (Write c)\n<<<<<<<x\n";
         assert_eq!(
-            with_names(text, "main", "“Write c”"),
+            with_names(text, &["main", "“Write c”"].map(str::to_owned)),
             "a\n<<<<<<< main\nb\n=======\nc\n>>>>>>> “Write c”\n<<<<<<<x\n"
         );
+        assert_eq!(
+            with_names(text, &Default::default()),
+            "a\n<<<<<<<\nb\n=======\nc\n>>>>>>>\n<<<<<<<x\n"
+        );
+    }
+
+    #[test]
+    fn a_name_uses_only_the_free_space() {
+        assert_eq!(name_limit(0.), 0);
+        assert_eq!(name_limit(CONFLICT_WIDTH), 0);
+        assert_eq!(name_limit(CONFLICT_WIDTH + 100.), 10);
+        assert_eq!(name_limit(2_000.), LONGEST_NAME);
     }
 
     #[test]

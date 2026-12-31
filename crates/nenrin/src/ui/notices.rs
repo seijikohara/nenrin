@@ -310,7 +310,7 @@ fn excerpt(message: &str) -> String {
 }
 
 /// Starts a message with a capital letter.
-fn sentence(message: &str) -> String {
+pub fn sentence(message: &str) -> String {
     let mut letters = message.chars();
     match letters.next() {
         Some(first) => first.to_uppercase().chain(letters).collect(),

@@ -151,14 +151,15 @@ fn patch_subject(repository: &Repository) -> Option<String> {
 }
 
 fn quoted(subject: &str) -> String {
-    format!("“{}”", shorten(subject))
+    format!("“{}”", shorten(subject, SUBJECT_LIMIT))
 }
 
-fn shorten(text: &str) -> String {
-    if text.chars().count() <= SUBJECT_LIMIT {
+/// Returns a text with at most `limit` characters.
+pub(super) fn shorten(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
         return text.to_owned();
     }
-    let start: String = text.chars().take(SUBJECT_LIMIT - 1).collect();
+    let start: String = text.chars().take(limit.saturating_sub(1)).collect();
     format!("{}…", start.trim_end())
 }
 
@@ -276,8 +277,8 @@ mod tests {
 
     #[test]
     fn a_long_title_is_short() {
-        assert_eq!(shorten("Add a file"), "Add a file");
-        let text = shorten(&"é".repeat(SUBJECT_LIMIT + 1));
+        assert_eq!(shorten("Add a file", SUBJECT_LIMIT), "Add a file");
+        let text = shorten(&"é".repeat(SUBJECT_LIMIT + 1), SUBJECT_LIMIT);
         assert_eq!(text.chars().count(), SUBJECT_LIMIT);
         assert!(text.ends_with('…'));
     }

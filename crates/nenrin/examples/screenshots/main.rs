@@ -217,6 +217,20 @@ impl Scene<'_> {
 
     /// Opens a repository with a conflict.
     fn open_conflict(&mut self) -> Result<()> {
+        self.open_conflict_of("main", "feat/ten-samples")
+    }
+
+    /// Opens a repository with a conflict between branches whose names are too long for the
+    /// buttons.
+    fn open_conflict_with_long_names(&mut self) -> Result<()> {
+        self.open_conflict_of(
+            "release/2026.12-tide-tables-for-all-northern-harbors",
+            "feat/calculate-ten-samples-in-each-hour-for-the-graph",
+        )
+    }
+
+    /// Opens a repository with a conflict between two branches.
+    fn open_conflict_of(&mut self, current: &str, incoming: &str) -> Result<()> {
         let test = TestRepository::new();
         let content = |step: &str| {
             format!(
@@ -228,12 +242,15 @@ impl Scene<'_> {
             )
         };
         test.commit_file("src/tide.rs", &content("0.5"), "feat: start");
-        test.git(&["switch", "--quiet", "--create", "feat/ten-samples"]);
+        test.git(&["switch", "--quiet", "--create", incoming]);
         test.commit_file("src/tide.rs", &content("0.1"), "fix: add samples");
         test.git(&["switch", "--quiet", "main"]);
+        if current != "main" {
+            test.git(&["switch", "--quiet", "--create", current]);
+        }
         test.commit_file("src/tide.rs", &content("0.25"), "fix: add some samples");
         let merge = Operation::Merge {
-            source: "feat/ten-samples".to_owned(),
+            source: incoming.to_owned(),
             mode: MergeMode::Automatic,
             head: test.repository().head()?,
         };
@@ -272,6 +289,29 @@ impl Scene<'_> {
         test.start_patches("main..patches");
         self.show(Destination::Repository(test.repository().root().to_owned()))?;
         Ok(test)
+    }
+
+    /// Copies two commits. An untracked file prevents the second one.
+    fn refuse_commit(&mut self) -> Result<()> {
+        let test = TestRepository::new();
+        test.commit_file("src/tide.rs", "//! The tide.\n", "feat: start");
+        test.git(&["switch", "--quiet", "--create", "feat/moon"]);
+        test.commit_file("src/sun.rs", "//! The sun.\n", "feat: add the sun");
+        test.commit_file("src/moon.rs", "//! The moon.\n", "feat: add the moon");
+        test.git(&["switch", "--quiet", "main"]);
+        test.write("src/moon.rs", "//! My moon.\n");
+        self.show(Destination::Repository(test.repository().root().to_owned()))?;
+        let copy = Operation::CherryPick {
+            ids: ["feat/moon~1", "feat/moon"]
+                .map(|name| test.tip(name))
+                .into(),
+            head: test.repository().head()?,
+        };
+        let model = self.shell.read(&self.cx.app.borrow()).model().cloned();
+        let model = model.context("The window shows a repository")?;
+        self.update(|_, cx| model.update(cx, |model, cx| model.perform(copy, cx)))?;
+        self.other = Some(test);
+        Ok(())
     }
 
     fn update(&mut self, act: impl FnOnce(&mut Window, &mut gpui_kit::App)) -> Result<()> {
@@ -348,10 +388,26 @@ const OTHER: &[(&str, Act)] = &[
     ("other-changes-conflict-small", |scene| {
         scene.open_conflict()
     }),
+    ("other-changes-conflict-names-small", |scene| {
+        scene.open_conflict_with_long_names()
+    }),
     ("other-changes-conflict-edit", |scene| scene.edit_conflict()),
     ("other-changes-conflict-save-small", |scene| {
         scene.edit_conflict()?;
         scene.press("cmd-s")
+    }),
+    ("other-changes-conflict-names", |scene| {
+        scene.open_conflict_with_long_names()
+    }),
+    ("other-changes-conflict-kept-small", |scene| {
+        scene.edit_conflict()?;
+        // Another app resolves the conflict.
+        let test = scene.other.as_ref().context("The repository is open")?;
+        test.git(&["add", "src/tide.rs"]);
+        scene.press("cmd-r")
+    }),
+    ("other-changes-commit-refused-small", |scene| {
+        scene.refuse_commit()
     }),
     ("other-changes-patch-refused", |scene| {
         let test = scene.open_patched_repository()?;
