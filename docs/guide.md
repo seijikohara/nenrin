@@ -31,6 +31,8 @@ For the installation, read the [README](../README.md#install).
 
 - **All commands:** To find a command, press <kbd>⌘K</kbd> and enter a part of its name.
 - **Commands for a row:** To open the menu of a row, right-click the row.
+- **Long text:** If a text does not fit in a row, hold the pointer over the text to read the complete text.
+- **Narrow window:** With a large text or in a narrow window, the button **Commands** shows only its icon.
 
 ### Quit the app
 
@@ -287,6 +289,7 @@ A letter shows how each file changed:
 - **No question:** **Discard** starts without a question, because you can undo the command.
 - **Interrupted merge or rebase:** You cannot undo **Discard** during an interrupted merge or rebase, so Nenrin asks first.
 - **Staged changes:** Unstage a staged change before you discard the change.
+- **Next file:** After you stage or unstage a file, Nenrin selects the next file of the same section.
 
 ### Read the difference
 
@@ -604,6 +607,7 @@ Other ways to resolve a file:
 
 - **Your selections:** Your selections stay while the page shows another file. Select the versions again after another app changed the file, or after the window showed another repository or worktree.
 - **Long lines:** Long lines wrap in the view of a conflict, so that the buttons stay visible.
+- **Large text:** In a narrow window with a large text, scroll the conflicts to the side to reach all buttons.
 - **Long names:** Nenrin shortens long names of branches. The tooltip of **Use the version of …** shows the full name.
 
 ### Edit the result of a conflict
@@ -984,6 +988,11 @@ If the solution in the tables does not help, [report the problem](https://github
 | Reach a control without the pointer | <kbd>Tab</kbd> |
 | Select a page in the sidebar, or a page of the settings | <kbd>↑</kbd> or <kbd>↓</kbd>, and then <kbd>Return</kbd> |
 | Close a dialog | <kbd>Esc</kbd> |
+
+- **Held key:** A held key starts an operation only once. Press the key again to start the next operation.
+- **Open menu:** While a menu is open, all keys apply to the menu.
+- **Missing row:** If the selected row disappears, Nenrin selects no other row. Press <kbd>↓</kbd> or <kbd>↑</kbd> to continue at the same place.
+- **Missing button:** If a button disappears after you press the button, press <kbd>↓</kbd> or <kbd>↑</kbd> to return to the list.
 
 ### Keys of each page
 
