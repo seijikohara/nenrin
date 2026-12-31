@@ -141,20 +141,20 @@ The [user guide](docs/guide.md) explains all pages, the settings, and all keyboa
 | --- | --- | --- |
 | App with an open repository | Memory | 27 MB |
 | App with an open repository | CPU time in 10 minutes without use | 0.01 s |
-| App on the disk | Size | 29 MB |
+| App on the disk | Size | 32 MB |
 | Repository with 55,062 commits | Time to read the complete history | 0.6 s |
-| Repository with 55,062 commits | Time to calculate the graph of the history | 9 ms |
+| Repository with 55,062 commits | Time to calculate the graph of the history | 10 ms |
 | Repository with 55,062 commits | Time to read the status of the files | 0.1 s |
 
 <details>
 <summary>Conditions of the measurement</summary>
 
-- **Build:** A release build on December 31, 2026
+- **Build:** A release build on January 1, 2027
 - **Mac:** Apple M2 Pro with 32 GB of memory and macOS 26.7.5
 - **Repository:** The repository of Homebrew with 55,062 commits, for all values
 - **Memory:** The physical footprint that the command `footprint` reports
 - **Display:** The display slept during the measurement of the app.
-- **Times:** A test program without a window measured the three times.
+- **Times:** A test program without a window measured the three times. The table shows the median of five measurements.
 
 </details>
 
