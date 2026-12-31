@@ -342,6 +342,9 @@ Labels show the branches and the tags at a commit. If you have changes, the firs
   <img src="images/history-light.png" alt="The page History with the graph of all branches, and the details of the selected commit with its difference">
 </picture>
 
+The graph takes up to 30% of the width of the list. If a history needs more space, swipe to the left or to the right to see the other lines.
+You can also drag the scroll bar below the graph. The graph moves by itself to the circle of the commit that you select.
+
 Select a commit to see its message, its author, its parents, and the changed files.
 Select two commits to see the difference between them.
 To see a file in the full width, press <kbd>Return</kbd>. To go back, press <kbd>Esc</kbd>.

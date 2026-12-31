@@ -1,8 +1,10 @@
 use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Modifiers, TestAppContext, WindowHandle,
+    Modifiers, ScrollDelta, TestAppContext, WindowHandle,
     base::Root,
+    component::scroll::ScrollbarHandle as _,
+    point, px,
     test::{TestQueryExt as _, TestWindowExt as _},
 };
 use nenrin_git::{Control, MergeMode, Oid, Operation, Outcome, testing::TestRepository};
@@ -538,6 +540,49 @@ fn a_rebase_changes_the_commits_after_another_one(cx: &mut TestAppContext) {
     fixture.update(cx, |window, cx| window.input("Better", cx));
     fixture.update(cx, |window, cx| window.click("perform", cx));
     assert_eq!(log(&test), ["Better", "d", "base"]);
+}
+
+#[gpui_kit::test]
+fn a_graph_with_many_branches_moves_sideways(cx: &mut TestAppContext) {
+    const BRANCHES: usize = 60;
+    let test = TestRepository::new();
+    let start = test.commit("Start").to_string();
+    for number in 0..BRANCHES {
+        test.git(&["switch", "--quiet", "--create", &number.to_string(), &start]);
+        test.commit(&format!("Commit {number}"));
+    }
+    let fixture = Fixture::new(&test, cx);
+    // Returns the lanes at the left of the graph, and the scroll position of the list.
+    let position = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let list = fixture.page.read(cx).list.read(cx);
+            (list.graph_scroll.offset().x, list.first_row())
+        })
+    };
+    assert_eq!(position(cx), (px(0.), 0));
+    let swipe = |x: f32, y: f32, cx: &mut TestAppContext| {
+        fixture.update(cx, |window, cx| {
+            let delta = ScrollDelta::Pixels(point(px(x), px(y)));
+            window.scroll(("commit", 3_usize), delta, cx);
+        });
+    };
+    swipe(-50., 2., cx);
+    assert_eq!(position(cx), (px(-50.), 0));
+    swipe(500., 0., cx);
+    assert_eq!(position(cx), (px(0.), 0));
+    // The list still handles a vertical gesture.
+    swipe(2., -90., cx);
+    assert_eq!(position(cx), (px(0.), 3));
+    swipe(0., 90., cx);
+
+    // The circle of the selected commit stays visible: the last branch, and the start.
+    fixture.press("end", cx);
+    assert_eq!(position(cx).0, px(0.));
+    fixture.press("up", cx);
+    let (offset, row) = position(cx);
+    assert!(offset < px(-100.) && row > 0, "{offset:?}, {row}");
+    fixture.press("home", cx);
+    assert_eq!(position(cx), (px(0.), 0));
 }
 
 #[gpui_kit::test]

@@ -51,7 +51,7 @@ pub use diff::{
 };
 pub use error::Error;
 pub use git::{Control, Git, Progress};
-pub use graph::{Edge, GraphBuilder, GraphRow, Half};
+pub use graph::{Edge, GraphBuilder, GraphRow, Half, Lane};
 pub use hosting::WebPages;
 pub use interruption::StepId;
 pub use lfs::LfsFile;

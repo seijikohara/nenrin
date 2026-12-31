@@ -156,11 +156,10 @@ impl Scene<'_> {
     }
 
     /// Opens a repository with many branches and long names.
-    fn open_crowded_repository(&mut self) -> Result<()> {
-        const BRANCHES: usize = 14;
+    fn open_crowded_repository(&mut self, branches: usize) -> Result<()> {
         let test = TestRepository::new();
         let start = test.commit("feat: start").to_string();
-        for number in 1..=BRANCHES {
+        for number in 1..=branches {
             let branch = format!("feature/a-very-long-name-of-a-branch-that-never-ends-{number}");
             test.git(&["switch", "--quiet", "--create", &branch, &start]);
             test.commit(&format!(
@@ -368,8 +367,12 @@ const OTHER: &[(&str, Act)] = &[
         scene.press("home s")
     }),
     ("other-history-crowded-small", |scene| {
-        scene.open_crowded_repository()?;
+        scene.open_crowded_repository(14)?;
         scene.press("down")
+    }),
+    ("other-history-lanes", |scene| {
+        scene.open_crowded_repository(40)?;
+        scene.press("end up")
     }),
     ("other-history-blame-small", |scene| {
         scene.show(Destination::Blame("src/tide.rs".into(), None))?;

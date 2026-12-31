@@ -8,8 +8,6 @@ use nenrin_git::{
     Commit, Control, Error, Filter, GraphBuilder, GraphRow, LogQuery, Oid, Repository,
 };
 
-use super::graph;
-
 /// Commits with their places in the graph.
 #[derive(Debug, Default)]
 pub struct Rows {
@@ -29,7 +27,7 @@ impl Rows {
         });
         Self {
             ids: commits.iter().map(|commit| commit.id).collect(),
-            lanes: graph.iter().map(graph::lanes).max().unwrap_or_default(),
+            lanes: graph.iter().map(GraphRow::lanes).max().unwrap_or_default(),
             commits,
             graph,
         }
