@@ -3,13 +3,20 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
+    fs,
     path::{Path, PathBuf},
 };
 
+use tempfile::TempDir;
+
 use crate::{
     Error, Oid, Repository,
+    disk::has_file,
+    git::Call,
+    invocation::nul_separated,
     journal::object_list,
-    snapshot::{OURS, THEIRS, conflicts},
+    restore::ATTRIBUTES_FILE,
+    snapshot::{FileChange, OURS, THEIRS, TemporaryIndex, conflicts, parse_paths},
 };
 
 /// The start of every pointer.
@@ -24,6 +31,13 @@ const SIZE_START: &str = "size ";
 const EXTENSION_START: &str = "ext-";
 /// The number of bytes of the longest pointer. Git LFS has the same limit.
 const MAX_POINTER_LENGTH: usize = 1024;
+/// The file with the settings of Git LFS in the root folder of a repository.
+const SETTINGS_FILE: &str = ".lfsconfig";
+/// The values of an attribute that name no filter.
+const NO_FILTER: [&[u8]; 3] = [b"unspecified", b"unset", b"set"];
+/// The number of fields that `git check-attr` prints for each file: the path, the name of
+/// the attribute, and its value.
+const ATTRIBUTE_FIELDS: usize = 3;
 
 /// The content of a file that Git LFS stores.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,25 +93,45 @@ impl Repository {
         Ok(versions.iter().any(Option::is_some).then_some(versions))
     }
 
-    /// Returns [`Error::NotPossible`] if Git LFS cannot supply the content of files.
+    /// Returns [`Error::NotPossible`] if Git LFS cannot supply the content that `changes`
+    /// need. `tree` contains all files after the changes.
     ///
     /// Git deletes the current version of a file before it asks Git LFS for the other one.
     /// The command `git lfs prune` deletes content that no commit contains.
-    pub(crate) fn check_lfs_files(&self, files: &BTreeMap<PathBuf, Oid>) -> Result<(), Error> {
-        let pointers = self.lfs_files(&files.values().copied().collect())?;
-        for (path, id) in files {
-            let Some(file) = pointers.get(id) else {
-                continue;
-            };
-            if self.stored_file(file).exists() {
+    pub(crate) fn check_lfs_files(
+        &self,
+        changes: &BTreeMap<PathBuf, FileChange>,
+        tree: Oid,
+    ) -> Result<(), Error> {
+        let ids: BTreeMap<_, _> = changes
+            .iter()
+            .filter_map(|(path, (_, after))| {
+                let entry = after.as_ref().filter(|entry| !entry.is_submodule())?;
+                Some((path, entry.id))
+            })
+            .collect();
+        let pointers = self.lfs_files(&ids.values().copied().collect())?;
+        let mut files: BTreeMap<_, _> = ids
+            .into_iter()
+            .filter_map(|(path, id)| Some((path, (id, pointers.get(&id)?))))
+            .collect();
+        if files.is_empty() {
+            return Ok(());
+        }
+        // The changes can contain the attributes that select Git LFS.
+        let destination = Destination::new(self, changes, tree, files.keys().copied())?;
+        let filtered = destination.filtered(files.keys().copied())?;
+        files.retain(|path, _| filtered.contains(*path));
+        for (position, (path, (id, file))) in files.into_iter().enumerate() {
+            // The first file shows whether the program works.
+            if position > 0 && self.stored_file(file).exists() {
                 continue;
             }
             // Git LFS can download the content, or it can use another folder.
             let mut option = OsString::from("--path=");
             option.push(path);
-            let id = id.to_string();
-            let call = self.call(["cat-file", "--filters"]).args([option]);
-            match call.args([&id]).output_up_to(0) {
+            let call = destination.call(["cat-file", "--filters"]).args([option]);
+            match call.args([id.to_string()]).output_up_to(0) {
                 Ok(_) => {}
                 Err(Error::Command { message, .. }) => {
                     return Err(Error::NotPossible(format!(
@@ -142,6 +176,87 @@ impl Repository {
         let command = call.display();
         let output = call.output()?;
         read_pointers(&output).ok_or(Error::UnknownOutput { command })
+    }
+}
+
+/// The settings of files after a change. The change itself has not started yet.
+struct Destination<'a> {
+    repository: &'a Repository,
+    /// The files after the change.
+    index: TemporaryIndex<'a>,
+    /// A working tree that contains only the files with settings. Git reads attributes from
+    /// the working tree. Only Git 2.41 and later can read them from a commit.
+    folder: TempDir,
+}
+
+impl<'a> Destination<'a> {
+    /// Prepares the settings of the files `paths` in the tree after `changes`.
+    fn new<'b>(
+        repository: &'a Repository,
+        changes: &BTreeMap<PathBuf, FileChange>,
+        tree: Oid,
+        paths: impl IntoIterator<Item = &'b PathBuf>,
+    ) -> Result<Self, Error> {
+        let destination = Self {
+            repository,
+            index: TemporaryIndex::from_tree(repository, tree)?,
+            folder: tempfile::tempdir()?,
+        };
+        let folders = paths.into_iter().flat_map(|path| path.ancestors().skip(1));
+        let attributes = folders.map(|folder| folder.join(ATTRIBUTES_FILE));
+        let files: BTreeSet<PathBuf> = attributes.chain([SETTINGS_FILE.into()]).collect();
+        let known = repository.paths_in_tree(&tree.to_string())?;
+        let mut others = Vec::new();
+        for file in files {
+            let source = repository.root().join(&file);
+            // The user can have changed a file that the change leaves alone.
+            if !changes.contains_key(&file) && has_file(repository.root(), &file)? {
+                // Git ignores links.
+                if !source.is_symlink() {
+                    let copy = destination.folder.path().join(&file);
+                    if let Some(folder) = copy.parent() {
+                        fs::create_dir_all(folder)?;
+                    }
+                    fs::copy(source, copy)?;
+                }
+            } else if known.contains(&file) {
+                others.push(file);
+            }
+        }
+        if !others.is_empty() {
+            destination
+                .call(["checkout-index", "--force", "-z", "--stdin"])
+                .input(nul_separated(&others))
+                .output()?;
+        }
+        Ok(destination)
+    }
+
+    fn call<'b>(&self, arguments: impl IntoIterator<Item = &'b str>) -> Call<'a> {
+        let folder = self.folder.path();
+        self.index
+            .call(["-C"])
+            .args([folder])
+            .args(arguments)
+            .env("GIT_DIR", self.repository.git_folder())
+            .env("GIT_WORK_TREE", folder)
+    }
+
+    /// Returns the files that Git passes through a filter.
+    fn filtered<'b>(
+        &self,
+        paths: impl IntoIterator<Item = &'b PathBuf>,
+    ) -> Result<BTreeSet<PathBuf>, Error> {
+        let call = self.call(["check-attr", "-z", "--stdin", "filter"]);
+        let output = call.input(nul_separated(paths)).output()?;
+        let fields: Vec<_> = output.split(|byte| *byte == 0).collect();
+        let (records, _) = fields.as_chunks::<ATTRIBUTE_FIELDS>();
+        let records = records.iter();
+        let paths: Vec<_> = records
+            .filter(|[_, _, value]| !NO_FILTER.contains(value))
+            .map(|[path, ..]| *path)
+            .collect();
+        Ok(parse_paths(&paths.join(&0)))
     }
 }
 

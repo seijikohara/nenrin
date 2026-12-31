@@ -26,7 +26,7 @@ const MAX_LISTED_NAMES: usize = 3;
 /// The full name of the newest stash.
 const STASH_REF: &str = "refs/stash";
 /// The file with the settings that convert other files during a checkout.
-const ATTRIBUTES_FILE: &str = ".gitattributes";
+pub(crate) const ATTRIBUTES_FILE: &str = ".gitattributes";
 
 /// The changes of files that remain to be done.
 #[derive(Default)]
@@ -313,19 +313,23 @@ impl Repository {
                 .filter(|entry| !entry.is_submodule())
                 .map(|entry| entry.id),
         );
-        let mut files = BTreeMap::new();
-        if let Some(trees) = &change.files {
-            let changes = self.changes_between(trees.before, trees.after)?;
-            files.extend(changes.into_iter().filter_map(|(path, (_, after))| {
-                let entry = after.filter(|entry| !entry.is_submodule())?;
-                Some((path, entry.id))
-            }));
-            objects.extend(files.values());
-        }
+        let files = match &change.files {
+            Some(trees) => self.changes_between(trees.before, trees.after)?,
+            None => BTreeMap::new(),
+        };
+        let entries = files.values().filter_map(|(_, after)| after.as_ref());
+        objects.extend(
+            entries
+                .filter(|entry| !entry.is_submodule())
+                .map(|entry| entry.id),
+        );
         if !self.missing_objects(&objects)?.is_empty() {
             return Err(Error::NotPossible(OBJECTS_ARE_MISSING.to_owned()));
         }
-        self.check_lfs_files(&files)
+        match &change.files {
+            Some(trees) => self.check_lfs_files(&files, trees.after),
+            None => Ok(()),
+        }
     }
 
     fn write_files(&self, plan: &FilePlan) -> Result<(), Error> {

@@ -187,6 +187,74 @@ fn a_remote_keeps_the_large_files() {
     pretty_assert(&state(&clone), &before);
 }
 
+/// Creates a repository in which only the branch `feature` uses Git LFS. The file
+/// `folder/data.bin` is a usual file on `main`. Returns `None` if the Mac has no Git LFS.
+fn with_large_file_on_feature(on_main: &str) -> Option<TestRepository> {
+    let test = TestRepository::with_git(&git_with_lfs()?);
+    test.git(&["lfs", "install", "--local"]);
+    test.commit_file("folder/data.bin", on_main, "Start");
+    test.git(&["switch", "--create", "feature"]);
+    test.write("folder/.gitattributes", "*.bin filter=lfs -text\n");
+    test.commit_file("folder/data.bin", "large\n", "Use Git LFS");
+    Some(test)
+}
+
+#[test]
+fn missing_content_blocks_an_undo_across_the_first_use_of_git_lfs() {
+    let Some(test) = with_large_file_on_feature("plain\n") else {
+        return;
+    };
+    let repository = test.repository();
+    done(repository, &switch("main"));
+    let after = state(repository);
+    let folder = repository.git_folder().join("lfs/objects");
+    let moved = test.beside("objects");
+    fs::rename(&folder, &moved).unwrap();
+    let error = undo(repository).unwrap_err();
+    let text = error.to_string();
+    assert!(matches!(error, Error::NotPossible(_)), "{text}");
+    assert!(
+        text.contains("Git LFS cannot read the content of folder/data.bin, so nothing changed"),
+        "{text}"
+    );
+    pretty_assert(&state(repository), &after);
+
+    // The program itself can be missing, too.
+    fs::remove_dir_all(&folder).unwrap();
+    fs::rename(&moved, &folder).unwrap();
+    let programs = test.beside("programs");
+    fs::create_dir(&programs).unwrap();
+    symlink(git().program(), programs.join("git")).unwrap();
+    let search_path = format!("{}:/usr/bin:/bin", programs.display());
+    let other = Repository::open(&git_from(search_path.into()), repository.root()).unwrap();
+    let error = undo(&other).unwrap_err().to_string();
+    assert!(error.contains("folder/data.bin"), "{error}");
+    pretty_assert(&state(repository), &after);
+
+    undo(repository).unwrap();
+    assert_eq!(test.read("folder/data.bin").as_deref(), Some("large\n"));
+}
+
+/// The current branch uses Git LFS, but the destination does not. The text of a pointer is
+/// then the content of a usual file.
+#[test]
+fn a_usual_file_with_a_pointer_needs_no_content() {
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 10\n",
+        "1".repeat(64)
+    );
+    let Some(test) = with_large_file_on_feature(&pointer) else {
+        return;
+    };
+    let repository = test.repository();
+    test.git(&["switch", "main"]);
+    let before = state(repository);
+    done(repository, &switch("feature"));
+    undo(repository).unwrap();
+    pretty_assert(&state(repository), &before);
+    assert_eq!(test.read("folder/data.bin"), Some(pointer));
+}
+
 /// Reads the difference of the large file. Git LFS then stores the content.
 fn unstaged_content(repository: &Repository) {
     let path = "data.bin".into();
