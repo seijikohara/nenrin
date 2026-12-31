@@ -551,9 +551,11 @@ impl Repository {
         let after = running.left.as_ref().unwrap_or(before);
         let mut footprint = footprint.clone();
         footprint.files = footprint.files.after_early_end();
+        // The state contains only the stashes of the operation.
+        footprint.stashes = StashFootprint::Any;
         Ok(Change {
             renamed_branch: running.renamed_branch(after),
-            ..self.change(before.clone(), after.clone(), &footprint)?
+            ..self.change(before.clone(), after.clone(), &footprint, None)?
         })
     }
 

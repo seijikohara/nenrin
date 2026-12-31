@@ -2,6 +2,7 @@
 //! a fact, the change comes from the user, and an undo leaves it alone.
 
 use super::*;
+use crate::snapshot::{FileFootprint, Footprint, StashFootprint, branch_ref};
 
 /// Creates a repository in which `main` and `feature` conflict in `file.txt`. The branch
 /// `mid` is in the middle of the commits on `main`.
@@ -92,4 +93,128 @@ fn an_interrupted_operation_without_a_mark_counts_as_another_one() {
     assert_eq!(repository.journal().unwrap(), []);
     finish(&test);
     assert_eq!(repository.journal().unwrap(), []);
+}
+
+#[test]
+fn an_undo_keeps_the_stash_of_another_rebase() {
+    let test = stacked_branches();
+    let repository = test.repository();
+    interrupted(
+        repository,
+        &merge(repository, "feature", MergeMode::Automatic),
+    );
+    let other = test.beside("other");
+    let path = other.to_string_lossy();
+    test.git(&["worktree", "add", &path, "-b", "side", "main~1"]);
+    fs::write(other.join("file.txt"), "valuable\n").unwrap();
+    // The rebase ends, but the changes conflict with the new content.
+    let call = repository
+        .git()
+        .call(&other, ["rebase", "--autostash", "feature"]);
+    call.output().unwrap();
+    let stashes = test.git(&["stash", "list", "--format=%H %gs"]);
+    assert!(stashes.ends_with(" autostash"), "{stashes}");
+    finish(&test);
+    undo(repository).unwrap();
+    assert_eq!(test.git(&["stash", "list", "--format=%H %gs"]), stashes);
+}
+
+#[test]
+fn an_undo_keeps_a_stash_of_an_earlier_rebase_in_the_same_working_tree() {
+    let test = stacked_branches();
+    let repository = test.repository();
+    interrupted(repository, &rebase_onto(repository, "feature"));
+    test.git(&["rebase", "--abort"]);
+    test.git(&["switch", "--create", "side", "main~1"]);
+    test.write("file.txt", "valuable\n");
+    // The rebase ends, but the changes conflict with the new content.
+    test.git(&["rebase", "--autostash", "feature"]);
+    test.git(&["reset", "--hard"]);
+    test.git(&["switch", "main"]);
+    let stashes = test.git(&["stash", "list", "--format=%H %gs"]);
+    assert!(stashes.ends_with(" autostash"), "{stashes}");
+    test.write("mid.txt", "changed\n");
+    let before = state(repository);
+    interrupted(repository, &rebase_onto(repository, "feature"));
+    finish(&test);
+    check_steps(repository, &before);
+}
+
+#[test]
+fn an_undo_removes_the_stash_of_its_own_operation() {
+    // The changes conflict with the resolved file.
+    let test = stacked_branches();
+    let repository = test.repository();
+    test.write("mid.txt", "changed\n");
+    let before = state(repository);
+    interrupted(repository, &rebase_onto(repository, "feature"));
+    test.write("mid.txt", "resolved\n");
+    test.write("file.txt", "resolved\n");
+    test.git(&["add", "mid.txt", "file.txt"]);
+    interrupted(repository, &proceed(repository));
+    assert_eq!(test.git(&["stash", "list", "--format=%gs"]), "autostash");
+    check_steps(repository, &before);
+}
+
+#[test]
+fn a_branch_without_a_reflog_stays_after_the_undo_of_a_rebase() {
+    for has_reflog in [true, false] {
+        let test = stacked_branches();
+        let repository = test.repository();
+        test.git(&["config", "rebase.updateRefs", "true"]);
+        if !has_reflog {
+            test.git(&["config", "core.logAllRefUpdates", "false"]);
+            fs::remove_file(repository.git_folder().join("logs/refs/heads/mid")).unwrap();
+        }
+        let start = [test.tip("main"), test.tip("mid")];
+        interrupted(repository, &rebase_onto(repository, "feature"));
+        finish(&test);
+        let end = [test.tip("main"), test.tip("mid")];
+        assert_ne!(end[0], start[0]);
+        assert_ne!(end[1], start[1]);
+        undo(repository).unwrap();
+        assert_eq!(test.tip("main"), start[0]);
+        assert_eq!(test.tip("mid"), if has_reflog { start[1] } else { end[1] });
+        redo(repository).unwrap();
+        assert_eq!([test.tip("main"), test.tip("mid")], end);
+    }
+}
+
+#[test]
+fn only_the_reflog_connects_other_branches_to_a_rebase() {
+    let test = stacked_branches();
+    let repository = test.repository();
+    test.git(&["config", "rebase.updateRefs", "true"]);
+    test.git(&["reset", "--hard", "HEAD~1"]);
+    test.git(&["branch", "upper"]);
+    test.commit_file("upper.txt", "upper\n", "Upper");
+    let footprint = Footprint {
+        refs: ["mid", "upper"].map(branch_ref).into(),
+        stashes: StashFootprint::OnlyAutostash,
+        files: FileFootprint::None,
+    };
+    let capture = || repository.capture(&footprint.files, &[], None).unwrap();
+    let before = capture();
+    test.git(&["rebase", "feature"]);
+    let mut after = capture();
+    let moved = after.refs.clone();
+    assert_ne!(moved[&branch_ref("mid")], before.refs[&branch_ref("mid")]);
+    repository
+        .keep_other_moves(&before, &mut after, &footprint)
+        .unwrap();
+    assert_eq!(after.refs, moved);
+
+    // The user moves one branch, and the previous value of the other one was different.
+    test.git(&["branch", "--force", "mid", "feature"]);
+    let other = [(branch_ref("upper"), test.tip("feature~1"))];
+    let mut earlier = before.clone();
+    earlier.refs.extend(other);
+    let mut after = capture();
+    repository
+        .keep_other_moves(&earlier, &mut after, &footprint)
+        .unwrap();
+    for name in ["mid", "upper"].map(branch_ref) {
+        assert_eq!(after.refs[&name], earlier.refs[&name], "{name}");
+    }
+    assert_eq!(after.refs[&branch_ref("main")], moved[&branch_ref("main")]);
 }

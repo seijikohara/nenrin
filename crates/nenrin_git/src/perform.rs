@@ -43,6 +43,20 @@ struct Recorded {
     remains: Option<String>,
 }
 
+/// The end of a run of Git, as far as the journal needs it.
+struct End<'a> {
+    /// The operation that waits for the user.
+    interruption: Option<Interruption>,
+    /// Whether Git ended before the operation was complete.
+    is_partial: bool,
+    /// The untracked files that the run could replace or delete.
+    untracked: &'a [PathBuf],
+    /// Whether the run belongs to an operation that Git interrupted earlier.
+    is_step: bool,
+    /// The commit with the changes that the interrupted operation put aside.
+    autostash: Option<Oid>,
+}
+
 /// The state before a run of Git, as far as it explains the state afterwards.
 struct Start {
     interruption: Option<Interruption>,
@@ -242,15 +256,14 @@ impl Repository {
             journal.pending = None;
         }
         let recorded = attempt.map_or(Ok(Recorded::default()), |attempt| {
-            let end = end.clone().filter(|_| can_interrupt);
-            self.record(
-                &mut journal,
-                attempt,
-                operation,
-                &plan.untracked,
+            let end = End {
+                interruption: end.clone().filter(|_| can_interrupt),
                 is_partial,
-                end,
-            )
+                untracked: &plan.untracked,
+                is_step,
+                autostash: start.autostash,
+            };
+            self.record(&mut journal, attempt, operation, end)
         });
         let recorded = recorded.map(|recorded| {
             let new = recorded.entry.filter(|_| !is_step || end.is_none());
@@ -459,21 +472,18 @@ impl Repository {
         Ok(Outcome::Done(joined(messages)))
     }
 
-    /// Adds an operation to the journal if Git does not wait for the user.
-    ///
-    /// `is_partial` means that Git ended before the operation was complete. The
-    /// function then explains what remains.
+    /// Adds an operation to the journal if Git does not wait for the user. The result
+    /// explains what remains of an operation that ended early.
     fn record(
         &self,
         journal: &mut Journal,
         attempt: Attempt,
         operation: &Operation,
-        untracked: &[PathBuf],
-        is_partial: bool,
-        end: Option<Interruption>,
+        end: End<'_>,
     ) -> Result<Recorded, Error> {
         let mut recorded = Recorded::default();
-        if let Some(end) = end {
+        let is_partial = end.is_partial;
+        if let Some(end) = end.interruption {
             recorded.entry = Some(JournalEntry::waiting(&attempt, None));
             journal.pending = Some(Pending {
                 kind: end.kind,
@@ -487,12 +497,21 @@ impl Repository {
                 created,
                 ..
             } = attempt;
-            let mut untracked = untracked.to_vec();
+            let mut untracked = end.untracked.to_vec();
             if is_partial {
                 untracked.extend(created);
                 footprint.files = footprint.files.after_early_end();
             }
-            let after = self.capture(&footprint.files, &untracked, Some(&before))?;
+            let mut after = self.capture(&footprint.files, &untracked, Some(&before))?;
+            if end.is_step || operation.can_wait() {
+                // All other operations change only the branches in their arguments.
+                self.keep_other_moves(&before, &mut after, &footprint)?;
+            }
+            let autostash = if end.is_step {
+                end.autostash
+            } else {
+                self.new_autostash(&before, &after)?
+            };
             let names = operation.rename();
             let renamed_branch = names.and_then(|names| Rename::between(&before, &after, &names));
             let changes = if is_partial {
@@ -502,7 +521,7 @@ impl Repository {
             };
             let change = Change {
                 renamed_branch,
-                ..self.change(before, after, &footprint)?
+                ..self.change(before, after, &footprint, autostash)?
             };
             if !change.is_empty() {
                 recorded.remains = is_partial.then_some(changes);

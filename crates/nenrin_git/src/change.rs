@@ -16,6 +16,9 @@ use crate::{
 /// conflict afterwards.
 pub(crate) const AUTOSTASH_MESSAGE: &str = "autostash";
 
+/// The text that a rebase adds to the reflog of the other branches that it moves.
+const MOVED_BY_REBASE: &str = "rewritten during rebase";
+
 /// A value before and after an operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Transition<T> {
@@ -142,12 +145,14 @@ impl Change {
 }
 
 impl Repository {
-    /// Compares two snapshots, but only the parts in the footprint.
+    /// Compares two snapshots, but only the parts in the footprint. `autostash` is the commit
+    /// with the changes that the operation put aside.
     pub(crate) fn change(
         &self,
         before: Snapshot,
         after: Snapshot,
         footprint: &Footprint,
+        autostash: Option<Oid>,
     ) -> Result<Change, Error> {
         let files = match (&before.files, &after.files) {
             (Some(tree), Some(_)) => Transition::between(
@@ -183,7 +188,12 @@ impl Repository {
                 Some((branch.to_owned(), settings.get(branch)?.clone()))
             })
             .collect();
-        let stashes = stashes_after(&before.stashes, after.stashes, footprint.stashes);
+        let stashes = match footprint.stashes {
+            StashFootprint::Any => after.stashes,
+            StashFootprint::OnlyAutostash => {
+                stashes_after(&before.stashes, after.stashes, autostash)
+            }
+        };
         Ok(Change {
             head: footprint.files.has_index().then_some(Transition {
                 before: before.head,
@@ -199,6 +209,90 @@ impl Repository {
             },
             files,
         })
+    }
+
+    /// Finds the stash with the changes that a complete operation put aside. Git adds the
+    /// stash if the changes conflict afterwards.
+    ///
+    /// Other operations add stashes with the same message. Only the content of the stash
+    /// shows that the operation created it.
+    pub(crate) fn new_autostash(
+        &self,
+        before: &Snapshot,
+        after: &Snapshot,
+    ) -> Result<Option<Oid>, Error> {
+        for stash in &after.stashes {
+            if stash.message == AUTOSTASH_MESSAGE
+                && !before.stashes.contains(stash)
+                && self.contains_changes(stash.id, before, &BTreeSet::new())?
+            {
+                return Ok(Some(stash.id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Returns the branches in the middle of a rebase to their values from before, unless
+    /// the rebase moved them. The user can move them while the rebase waits.
+    ///
+    /// The current branch is not one of them. The other branches stay where they are if Git
+    /// keeps no reflog for them.
+    pub(crate) fn keep_other_moves(
+        &self,
+        before: &Snapshot,
+        after: &mut Snapshot,
+        footprint: &Footprint,
+    ) -> Result<(), Error> {
+        let current = before.head.branch_ref();
+        for name in footprint
+            .refs
+            .iter()
+            .filter(|name| Some(*name) != current.as_ref())
+        {
+            let ids = (
+                before.refs.get(name).copied(),
+                after.refs.get(name).copied(),
+            );
+            if ids.0 == ids.1 {
+                continue;
+            }
+            if let (Some(old), Some(new)) = ids
+                && self.is_moved_by_rebase(name, old, new, after.head.commit)?
+            {
+                continue;
+            }
+            match ids.0 {
+                Some(old) => after.refs.insert(name.clone(), old),
+                None => after.refs.remove(name),
+            };
+        }
+        Ok(())
+    }
+
+    /// Returns whether a rebase moved a branch from the commit `old` to `new`, which is one
+    /// of the commits before `tip`.
+    pub(crate) fn is_moved_by_rebase(
+        &self,
+        name: &str,
+        old: Oid,
+        new: Oid,
+        tip: Option<Oid>,
+    ) -> Result<bool, Error> {
+        let Some(tip) = tip else {
+            return Ok(false);
+        };
+        let call = self.call(["log", "--walk-reflogs", "--max-count=1", "--format=%gs"]);
+        if call.args([name]).text()? != MOVED_BY_REBASE {
+            return Ok(false);
+        }
+        let previous = self.call(["rev-parse", "--quiet", "--verify"]);
+        let previous = previous.args([format!("{name}@{{1}}")]).text_if_found()?;
+        if previous != Some(old.to_string()) {
+            return Ok(false);
+        }
+        let ancestor = self.call(["merge-base", "--is-ancestor"]);
+        let ancestor = ancestor.args([new.to_string(), tip.to_string()]);
+        Ok(ancestor.text_if_found()?.is_some())
     }
 
     /// Returns the tree with the files after an operation, but with the earlier
@@ -243,16 +337,13 @@ impl Repository {
 fn stashes_after(
     before: &[StashRecord],
     after: Vec<StashRecord>,
-    footprint: StashFootprint,
+    autostash: Option<Oid>,
 ) -> Vec<StashRecord> {
-    if footprint == StashFootprint::Any {
-        return after;
-    }
-    let is_autostash =
-        |record: &StashRecord| record.message == AUTOSTASH_MESSAGE && !before.contains(record);
+    let is_known = |id: Oid| before.iter().any(|record| record.id == id);
+    let new = autostash.filter(|id| !is_known(*id));
     after
         .into_iter()
-        .filter(is_autostash)
+        .filter(|record| Some(record.id) == new)
         .chain(before.iter().cloned())
         .collect()
 }

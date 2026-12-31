@@ -10,9 +10,6 @@ use crate::{
     snapshot::{Snapshot, branch_ref},
 };
 
-/// The text that a rebase adds to the reflog of the other branches that it moves.
-const MOVED_BY_REBASE: &str = "rewritten during rebase";
-
 /// What an operation does with the branches and the tags in its footprint.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) enum NameChange {
@@ -88,7 +85,9 @@ impl Repository {
                     Some(*target)
                 }
                 (NameChange::Rebase, Some(id)) => {
-                    if self.is_moved_by_rebase(name, id, after.head.commit)? {
+                    if let Some(old) = earlier
+                        && self.is_moved_by_rebase(name, old, id, after.head.commit)?
+                    {
                         continue;
                     }
                     // The rebase could have moved the branch before the user did.
@@ -121,20 +120,6 @@ impl Repository {
         Ok(parts.is_some_and(|(object, text)| {
             object == target.to_string() && has_same_words(text, message)
         }))
-    }
-
-    /// Returns whether a rebase moved a branch to one of the commits before `tip`.
-    fn is_moved_by_rebase(&self, name: &str, id: Oid, tip: Option<Oid>) -> Result<bool, Error> {
-        let Some(tip) = tip else {
-            return Ok(false);
-        };
-        let call = self.call(["log", "--walk-reflogs", "--max-count=1", "--format=%gs"]);
-        if call.args([name]).text()? != MOVED_BY_REBASE {
-            return Ok(false);
-        }
-        let ancestor = self.call(["merge-base", "--is-ancestor"]);
-        let ancestor = ancestor.args([id.to_string(), tip.to_string()]);
-        Ok(ancestor.text_if_found()?.is_some())
     }
 }
 
