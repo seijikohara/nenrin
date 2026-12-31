@@ -80,6 +80,10 @@ flowchart TD
 | `nenrin_git/src/change.rs` | Compares the states before and after an operation |
 | `nenrin_git/src/journal.rs` | Reads and writes the file with the operations |
 | `nenrin_git/src/recovery.rs` | Finds the state that an operation left if the app ended too early |
+| `nenrin_git/src/recovery/trace.rs` | Lists the entries that an operation adds to the reflog |
+| `nenrin_git/src/recovery/content.rs` | Lists the versions of the files that an operation writes |
+| `nenrin_git/src/recovery/names.rs` | Lists the branches and the tags that an operation changes |
+| `nenrin_git/src/recovery/rest.rs` | Describes the remaining part of an interrupted operation |
 | `nenrin_git/src/undo.rs` | Checks the operation to undo or to repeat, and explains obstacles |
 | `nenrin_git/src/restore.rs` | Changes the repository back, and refuses to remove later work |
 

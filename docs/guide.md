@@ -153,7 +153,7 @@ Nenrin does not undo an operation in the following situations:
 | **… is checked out in …** | Another worktree uses the branch. Switch to another branch in the other worktree. |
 | **The operation is more than 14 days old** | Restore the state with Git commands. `git reflog` lists the previous commits. |
 | **Git has deleted a part of the previous state** | A cleanup of Git, such as `git gc`, removed the data. You cannot undo the operation. |
-| **Git LFS cannot read the content of …, so nothing changed …** | Check your connection to the server, and try again. If `git lfs prune` deleted content that no commit contains, you cannot undo the operation. |
+| **Git LFS cannot read the content of …, so nothing changed …** | Install `git-lfs` if the program is missing. Check your connection to the server, and try again. If `git lfs prune` deleted content that no commit contains, you cannot undo the operation. |
 | **there is nothing to undo** | The list contains no operation to undo or to repeat. |
 
 An undo does not restore the following parts:
