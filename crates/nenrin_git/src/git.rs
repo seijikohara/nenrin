@@ -395,8 +395,8 @@ impl Call<'_> {
         Ok(Finished { output, ..finished })
     }
 
-    /// Runs Git, and passes its output to `on_part`. The run ends early if `on_part`
-    /// breaks. The result does not contain the output.
+    /// Runs Git, and passes its output to `on_part`. The run and its helpers end early if
+    /// `on_part` breaks. The result does not contain the output.
     ///
     /// A cancellation ends Git. After the end of Git, it only ends the reading.
     fn read(
@@ -433,7 +433,10 @@ impl Call<'_> {
             match part {
                 Ok(Part::Output(part)) => {
                     if on_part(&part).is_break() {
-                        child.kill()?;
+                        if !has_ended {
+                            // The helpers of Git can have an output without an end.
+                            end_group(&mut child)?;
+                        }
                         break;
                     }
                 }
@@ -1071,6 +1074,38 @@ mod tests {
         );
         assert_eq!(read("printf abc").unwrap(), b"abc");
         assert!(read("printf abc; exit 3").is_err());
+    }
+
+    #[test]
+    fn a_limit_ends_the_helpers_of_git() {
+        let git = Git::with_search_path(DEFAULT_SEARCH_PATH).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        // Git starts a shell, and the shell starts a program without an end.
+        let helper = "ps -o pgid= -p $$ > group; cat /dev/zero; true";
+        let alias = format!("alias.print=!{helper}");
+        let call = || git.call(folder.path(), ["-c", &alias, "print"]);
+        let has_helper = || {
+            let group = fs::read_to_string(folder.path().join("group")).unwrap();
+            let signal = |name: &str| {
+                let group = format!("-{}", group.trim());
+                let mut command = Command::new("/bin/kill");
+                command.args([name, "--", &group]).stderr(Stdio::null());
+                command.status().unwrap().success()
+            };
+            let remains = signal("-0");
+            if remains {
+                // A failed test must not leave a program that uses the processor.
+                signal("-KILL");
+            }
+            remains
+        };
+        call().output_up_to(PART_LENGTH).unwrap();
+        assert!(!has_helper(), "the limit left a helper");
+        let control = Control::default();
+        call()
+            .for_each_record(0, &control, |_| ControlFlow::Break(()))
+            .unwrap();
+        assert!(!has_helper(), "the last record left a helper");
     }
 
     #[test]
