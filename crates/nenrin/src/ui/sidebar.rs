@@ -864,7 +864,7 @@ impl Render for Sidebar {
                     .track_focus(&self.focus)
                     .key_context(LIST_CONTEXT)
                     .role(Role::Tree)
-                    .aria_label("Worktrees, branches, and tags")
+                    .aria_label("Branches and tags")
                     .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
                     .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
                     .on_action(cx.listener(|this, _: &actions::Confirm, _, cx| {

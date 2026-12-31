@@ -751,10 +751,16 @@ mod tests {
         assert!(!window.is_enabled("Merge"), "no branch is selected");
         // The Return key opens the list.
         window.press("enter");
+        // The sidebar has a row with the same name.
+        let is_in_list = |window: &mut TestWindow| {
+            let branch = window.find("other").unwrap();
+            branch.role() != Some(gpui_kit::Role::TreeItem)
+        };
+        assert!(is_in_list(&mut window));
         window.update(|window, cx| {
             gpui_kit::test::TestWindowExt::input(window, "top", cx);
         });
-        assert!(!window.has("other"));
+        assert!(!is_in_list(&mut window));
         window.press("enter");
         window.click("Squash");
         window.click("Merge");
