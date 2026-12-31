@@ -21,6 +21,7 @@ mod endings;
 mod identity;
 mod large_files;
 mod patches;
+mod positions;
 mod recovery;
 mod stashes;
 mod submodules;

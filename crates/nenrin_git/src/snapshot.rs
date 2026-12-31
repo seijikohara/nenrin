@@ -150,14 +150,6 @@ impl From<Head> for Position {
 /// A setting of a branch, such as `remote` with the value `origin`.
 pub(crate) type Setting = (String, String);
 
-/// A branch or a tag.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Reference {
-    pub id: Oid,
-    /// The working tree that has checked out the branch.
-    pub worktree: Option<PathBuf>,
-}
-
 /// An entry in the list of stashes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StashRecord {
@@ -266,11 +258,7 @@ impl Repository {
         };
         Ok(Snapshot {
             head: self.head()?.into(),
-            refs: self
-                .references()?
-                .into_iter()
-                .map(|(name, reference)| (name, reference.id))
-                .collect(),
+            refs: self.references()?,
             settings: self.branch_settings()?,
             stashes: self.stash_records()?,
             index,
@@ -278,24 +266,23 @@ impl Repository {
         })
     }
 
-    /// Reads the branches and the tags. The list contains no symbolic names,
+    /// Reads the objects of the branches and the tags. The list contains no symbolic names,
     /// because they follow another branch.
-    pub(crate) fn references(&self) -> Result<BTreeMap<String, Reference>, Error> {
-        const FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)";
+    pub(crate) fn references(&self) -> Result<BTreeMap<String, Oid>, Error> {
+        const FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(symref)";
         let call = self.call(["for-each-ref", FORMAT, "refs/heads", "refs/tags"]);
         let command = call.display();
         let mut references = BTreeMap::new();
         for line in call.text()?.lines() {
             let fields: Vec<&str> = line.split('\0').collect();
-            let [name, id, target, worktree] = fields[..] else {
+            let [name, id, target] = fields[..] else {
                 return Err(Error::UnknownOutput { command });
             };
             let Ok(id) = id.parse() else {
                 return Err(Error::UnknownOutput { command });
             };
             if target.is_empty() {
-                let worktree = (!worktree.is_empty()).then(|| worktree.into());
-                references.insert(name.to_owned(), Reference { id, worktree });
+                references.insert(name.to_owned(), id);
             }
         }
         Ok(references)

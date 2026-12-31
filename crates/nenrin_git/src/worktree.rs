@@ -2,8 +2,9 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    fs, io,
     ops::ControlFlow,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
 };
@@ -11,10 +12,17 @@ use std::{
 use crate::{
     Commit, Error, Head, InProgress, Oid, Repository, Upstream,
     git::path_from_bytes,
+    interruption::read_if_exists,
     refs::DefaultBranch,
-    snapshot::{Entry, conflicts},
+    snapshot::{Entry, branch_ref, conflicts},
 };
 
+/// The files with the branch that a working tree returns to after a rebase or a bisection.
+const PREVIOUS_BRANCHES: [&str; 3] = [
+    "rebase-merge/head-name",
+    "rebase-apply/head-name",
+    "BISECT_START",
+];
 /// The first words of reflog entries for a new commit on the branch.
 const COMMIT_ACTIONS: [&str; 4] = ["am", "cherry-pick", "commit", "revert"];
 /// The reflog entry of `git cherry-pick --ff` that made no commit.
@@ -136,6 +144,53 @@ impl Repository {
             }
         }
         Ok(worktrees)
+    }
+
+    /// Lists the branches that other working trees use, and their folders. The names are
+    /// complete, such as `refs/heads/main`.
+    ///
+    /// `git switch` refuses the same branches. During a rebase or a bisection, a working tree
+    /// has no current branch, but it returns to the previous one.
+    pub(crate) fn branches_in_other_worktrees(&self) -> Result<BTreeMap<String, PathBuf>, Error> {
+        let mut branches = BTreeMap::new();
+        for worktree in self.worktrees()? {
+            if is_same_folder(&worktree.path, self.root()) {
+                continue;
+            }
+            let names = match worktree.head.branch() {
+                Some(name) => vec![branch_ref(name)],
+                None => match self.state_folder(&worktree)? {
+                    Some(folder) => paused_branches(&folder)?,
+                    None => Vec::new(),
+                },
+            };
+            let path = &worktree.path;
+            branches.extend(names.into_iter().map(|name| (name, path.clone())));
+        }
+        Ok(branches)
+    }
+
+    /// Returns the folder in which Git keeps the state of a working tree. The folder also
+    /// exists for a missing working tree.
+    fn state_folder(&self, worktree: &Worktree) -> io::Result<Option<PathBuf>> {
+        if worktree.is_main {
+            return Ok(Some(self.common_folder().to_owned()));
+        }
+        for entry in fs::read_dir(self.common_folder().join("worktrees"))? {
+            let folder = entry?.path();
+            let Some(link) = read_if_exists(&folder.join("gitdir"))? else {
+                continue;
+            };
+            // The path of the link can be relative to the folder.
+            let link = folder.join(path_from_bytes(link.trim_ascii_end()));
+            if link
+                .parent()
+                .is_some_and(|path| is_same_folder(path, &worktree.path))
+            {
+                return Ok(Some(folder));
+            }
+        }
+        Ok(None)
     }
 
     /// Reads the fields that `git worktree list --porcelain` prints for a working
@@ -360,6 +415,29 @@ impl Repository {
             .and_then(|commit| commit.split(' ').nth(1));
         Ok(parent == Some(id.to_string().as_str()))
     }
+}
+
+/// Returns whether two paths lead to the same folder. A missing folder has only one path.
+fn is_same_folder(first: &Path, second: &Path) -> bool {
+    first == second
+        || first
+            .canonicalize()
+            .is_ok_and(|first| second.canonicalize().is_ok_and(|second| first == second))
+}
+
+/// Reads the branches that a working tree returns to. `folder` contains the state of the
+/// working tree. Git writes the full name for a rebase, and the short name for a bisection.
+/// A text without a branch, such as `detached HEAD`, is the name of no existing branch.
+fn paused_branches(folder: &Path) -> io::Result<Vec<String>> {
+    let mut branches = Vec::new();
+    for file in PREVIOUS_BRANCHES {
+        if let Some(name) = read_if_exists(&folder.join(file))? {
+            let name = String::from_utf8_lossy(&name);
+            let name = name.trim();
+            branches.push(branch_ref(name.strip_prefix("refs/heads/").unwrap_or(name)));
+        }
+    }
+    Ok(branches)
 }
 
 #[cfg(test)]

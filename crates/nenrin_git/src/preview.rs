@@ -2,12 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::{
-    Error, Oid, Repository,
-    change::Change,
-    restore::Remaining,
-    snapshot::{Position, Reference},
-};
+use crate::{Error, Oid, Repository, change::Change, restore::Remaining, snapshot::Position};
 
 /// The number of commits whose descriptions a preview contains.
 const MAX_SUBJECTS: usize = 5;
@@ -102,7 +97,7 @@ impl Repository {
     ) -> Result<Vec<MovedReference>, Error> {
         let current = self.references()?;
         // The names that remain after the undo, with their new commits.
-        let kept = current.iter().filter_map(|(name, Reference { id, .. })| {
+        let kept = current.iter().filter_map(|(name, id)| {
             let change = remaining.refs.get(name);
             change.map_or(Some(*id), |change| change.after)
         });
