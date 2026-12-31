@@ -792,15 +792,18 @@ If Git or SSH needs more information, Nenrin shows a dialog:
 
 Press <kbd>⌘,</kbd> to open the settings. Each change applies immediately.
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| **Pull** | **Fast-forward only** | The behavior of **Pull** if both branches have new commits |
-| **Terminal** | The first app that Nenrin finds | The app for **Open in Terminal** |
-| **Editor** | The first app that Nenrin finds | The app for **Open in Editor** |
-| **Text size** | 16 | The size of all texts, from 12 to 22 |
-| **Differences** | **Unified** | **Unified** shows one column. **Split** shows both versions side by side. |
-| **Wrap lines** | Off | Breaks lines that are wider than the window |
-| **Ignore changes of spaces** | Off | Hides changes that contain only spaces |
+| Page | Setting | Default | Meaning |
+| --- | --- | --- | --- |
+| **General** | **Text size** | 16 | The size of all texts, from 12 to 22 |
+| **General** | **Terminal** | The first app that Nenrin finds | The app for **Open in Terminal** |
+| **General** | **Editor** | The first app that Nenrin finds | The app for **Open in Editor** |
+| **Git** | **Pull** | **Fast-forward only** | The behavior of **Pull** if both branches have new commits |
+| **Differences** | **Layout** | **Unified** | **Unified** shows one column. **Split** shows both versions side by side. |
+| **Differences** | **Wrap lines** | Off | Breaks lines that are wider than the window |
+| **Differences** | **Ignore changes of spaces** | Off | Hides changes that contain only spaces |
+
+- **Search:** To find a setting, enter a part of its name. <kbd>Esc</kbd> clears the search.
+- **End:** To close the settings, click **Done**, or press <kbd>Esc</kbd> with an empty search.
 
 The lists **Terminal** and **Editor** contain the supported apps that are on your Mac:
 
@@ -965,6 +968,7 @@ If the solution in the tables does not help, [report the problem](https://github
 | Copy the path, the ID, the message, the name, or the command | <kbd>⌘C</kbd> |
 | Stage or unstage the selected files on the page **Changes** | <kbd>Space</kbd> |
 | Reach a control without the pointer | <kbd>Tab</kbd> |
+| Select a page in the sidebar, or a page of the settings | <kbd>↑</kbd> or <kbd>↓</kbd>, and then <kbd>Return</kbd> |
 | Close a dialog | <kbd>Esc</kbd> |
 
 ### Keys of each page
