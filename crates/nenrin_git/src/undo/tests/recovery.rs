@@ -734,6 +734,19 @@ fn an_operation_of_another_window_is_not_offered() {
     assert!(newest(repository).is_unfinished);
 }
 
+/// A process that another thread starts has a copy of each open file until its program runs.
+#[test]
+fn a_starting_process_does_not_keep_the_lock() {
+    let test = two_branches();
+    let repository = test.repository();
+    test.perform_unrecorded(&switch("feature"));
+    let lock = repository.lock_journal().unwrap();
+    let copy = lock.0.try_clone().unwrap();
+    drop(lock);
+    assert!(newest(repository).is_unfinished);
+    drop(copy);
+}
+
 #[test]
 fn another_step_does_not_skip_the_unfinished_operation() {
     let test = two_branches();

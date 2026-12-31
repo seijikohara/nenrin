@@ -25,6 +25,20 @@ const VERSION: u32 = 1;
 /// The number of operations in the file. Older operations disappear.
 const MAX_ENTRIES: usize = 100;
 
+/// The permission to change a working tree. Only one thread of all processes has it.
+#[derive(Debug)]
+pub(crate) struct JournalLock(pub(crate) File);
+
+impl Drop for JournalLock {
+    fn drop(&mut self) {
+        // The end of the file is not enough. A process that another thread starts has a copy of
+        // the file until its program runs, and the copy would keep the lock.
+        if let Err(error) = self.0.unlock() {
+            log::warn!("Cannot release the list of operations: {error}");
+        }
+    }
+}
+
 /// The operations in a working tree.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Journal {
@@ -171,19 +185,18 @@ impl Repository {
         Ok(folder)
     }
 
-    /// Waits until no other thread changes this working tree. The lock ends
-    /// together with the returned file.
-    pub(crate) fn lock_journal(&self) -> Result<File, Error> {
+    /// Waits until no other thread changes this working tree.
+    pub(crate) fn lock_journal(&self) -> Result<JournalLock, Error> {
         let file = File::create(self.data_folder()?.join("lock"))?;
         file.lock()?;
-        Ok(file)
+        Ok(JournalLock(file))
     }
 
     /// Returns `None` if another thread changes this working tree.
-    pub(crate) fn try_lock_journal(&self) -> Result<Option<File>, Error> {
+    pub(crate) fn try_lock_journal(&self) -> Result<Option<JournalLock>, Error> {
         let file = File::create(self.data_folder()?.join("lock"))?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(JournalLock(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(error.into()),
         }
