@@ -9,6 +9,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
+        description_list::DescriptionList,
         h_flex,
         list::ListItem,
         menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
@@ -42,7 +43,8 @@ const FILE_HEIGHT: f32 = 28.;
 const MESSAGE_SHARE: f32 = 0.45;
 const FILES_HEIGHT: f32 = 168.;
 const FILES_HEIGHTS: (f32, f32) = (72., 600.);
-const FIELD_WIDTH: Rems = rems(5.);
+/// The width of the names in the lists of facts.
+const NAME_WIDTH: Rems = rems(5.5);
 
 impl Details {
     fn render_commit(&self, details: &CommitDetails, cx: &mut Context<Self>) -> Div {
@@ -51,7 +53,8 @@ impl Details {
         let author = person("Author", &commit.author, commit.authored_at, cx);
         let committer = (*commit.author != details.committer)
             .then(|| person("Committer", &details.committer, commit.committed_at, cx));
-        let hash = field("Commit", cx)
+        let hash = h_flex()
+            .gap_2()
             .child(
                 code(id.to_string(), cx)
                     .min_w_0()
@@ -77,6 +80,7 @@ impl Details {
                     this.show_page(Destination::Commit(parent), cx);
                 }))
         });
+        let parents = h_flex().flex_wrap().gap_x_3().children(parents);
         let name = if commit.parents.len() > 1 {
             "Parents"
         } else {
@@ -97,23 +101,19 @@ impl Details {
                         .child(message(&details.body, cx)),
                 )
             })
-            .child(
-                v_flex()
-                    .text_size(BODY)
-                    .child(author)
-                    .children(committer)
-                    .child(hash)
-                    .when(!commit.parents.is_empty(), |this| {
-                        let parents = h_flex().flex_wrap().gap_x_3().children(parents);
-                        this.child(field(name, cx).child(parents))
-                    }),
-            )
+            .child(facts(
+                std::iter::once(author)
+                    .chain(committer)
+                    .chain([("Commit", hash)])
+                    .chain((!commit.parents.is_empty()).then_some((name, parents))),
+            ))
     }
 
     fn render_range(&self, from: &Commit, to: &Commit, cx: &mut Context<Self>) -> Div {
         let side = |name: &'static str, commit: &Commit, cx: &mut Context<Self>| {
             let id = commit.id;
-            field(name, cx)
+            let value = h_flex()
+                .gap_2()
                 .child(
                     Button::new(name)
                         .link()
@@ -132,14 +132,13 @@ impl Details {
                         .min_w_0()
                         .truncate()
                         .child(SharedString::from(commit.subject.clone())),
-                )
+                );
+            (name, value)
         };
-        v_flex().gap_3().child(title("Compare two commits")).child(
-            v_flex()
-                .text_size(BODY)
-                .child(side("From", from, cx))
-                .child(side("To", to, cx)),
-        )
+        v_flex()
+            .gap_3()
+            .child(title("Compare two commits"))
+            .child(facts([side("From", from, cx), side("To", to, cx)]))
     }
 
     fn show_page(&self, destination: Destination, cx: &mut Context<Self>) {
@@ -376,28 +375,31 @@ fn title(text: &str) -> Div {
         .child(SharedString::from(text.to_owned()))
 }
 
-/// Returns a row with a name. The caller adds the value.
-fn field(name: &'static str, cx: &App) -> Div {
-    h_flex()
-        .min_h_6()
-        .min_w_0()
-        .gap_2()
-        .child(caption(name, cx).flex_none().w(FIELD_WIDTH))
+/// Shows names with their values in two columns.
+fn facts(facts: impl IntoIterator<Item = (&'static str, Div)>) -> DescriptionList {
+    let list = DescriptionList::horizontal()
+        .small()
+        .columns(1)
+        .bordered(false)
+        .label_width(NAME_WIDTH);
+    facts.into_iter().fold(list, |list, (name, value)| {
+        // Both columns start at the same line.
+        let name = h_flex().h_6().text_size(CAPTION).child(name);
+        let value = value.min_h_6().min_w_0().text_size(BODY);
+        list.item(name.into_any_element(), value.into_any_element(), 1)
+    })
 }
 
 /// Shows a person, and below the time of the work.
-fn person(name: &'static str, person: &Person, time: i64, cx: &App) -> Div {
+fn person(name: &'static str, person: &Person, time: i64, cx: &App) -> (&'static str, Div) {
     let email = caption(person.email.clone(), cx).min_w_0().truncate();
     let person = div()
         .flex_none()
         .child(SharedString::from(person.name.clone()));
-    field(name, cx).items_start().py_0p5().child(
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .child(h_flex().gap_2().child(person).child(email))
-            .child(caption(format::date_time(time), cx)),
-    )
+    let value = v_flex()
+        .child(h_flex().min_h_6().gap_2().child(person).child(email))
+        .child(caption(format::date_time(time), cx));
+    (name, value)
 }
 
 /// Returns the bar above a difference. The difference has its own border.
