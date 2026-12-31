@@ -160,6 +160,9 @@ impl ChangesPage {
 
     /// Stages the selected files, or unstages them if all of them are staged.
     pub(super) fn toggle(&mut self, _: &Toggle, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leaves_key_to_button(window, cx) {
+            return;
+        }
         let files = self.selected();
         let command = [FileCommand::Stage, FileCommand::Unstage]
             .into_iter()
@@ -174,6 +177,15 @@ impl ChangesPage {
                 cx,
             ),
         }
+    }
+
+    /// Returns whether a button in the list has the focus. The button then gets the key.
+    fn leaves_key_to_button(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let has_button = !self.focus.is_focused(window);
+        if has_button {
+            cx.propagate();
+        }
+        has_button
     }
 
     pub(super) fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -193,6 +205,9 @@ impl ChangesPage {
     /// Moves the focus to the content of the selected file.
     pub(super) fn enter(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::Focusable as _;
+        if self.leaves_key_to_button(window, cx) {
+            return;
+        }
         let focus = match &self.conflict {
             Some(conflict) => conflict.focus_handle(cx),
             None if self.diff.read(cx).file().is_some() => self.diff.focus_handle(cx),

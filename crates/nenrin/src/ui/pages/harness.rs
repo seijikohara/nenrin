@@ -3,8 +3,8 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, Role, TestAppContext, Window, base::Root, px,
-    size, test::TestWindowExt as _,
+    AnyWindowHandle, App, AppContext as _, ElementId, Entity, Role, TestAppContext, Window,
+    base::Root, px, size, test::TestWindowExt as _,
 };
 use nenrin_git::testing::{self, TestRepository};
 
@@ -125,6 +125,17 @@ impl<'a> TestWindow<'a> {
     /// Returns whether the window contains an element.
     pub fn has(&mut self, id: &'static str) -> bool {
         self.read(|window, _| window.try_find(id).is_some())
+    }
+
+    /// Returns whether an element is visible and has the keyboard focus.
+    pub fn is_focused(&mut self, id: impl Into<ElementId>) -> bool {
+        let id = id.into();
+        let control = self.read(|window, _| window.try_find(id));
+        control.and_then(|control| control.focused()) == Some(true)
+    }
+
+    pub fn shell(&self) -> &Entity<Shell> {
+        &self.shell
     }
 
     pub fn model(&mut self) -> Entity<RepositoryModel> {

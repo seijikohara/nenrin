@@ -7,8 +7,8 @@ use std::{
 
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, Styled as _, Subscription, Task, Window,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task, Window,
     component::{
         ActiveTheme as _, WindowExt as _, input,
         resizable::{h_resizable, resizable_panel},
@@ -129,6 +129,7 @@ impl Shell {
                 }
             }),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            cx.on_focus_lost(window, Self::keep_focus),
         ];
         let shell = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -564,6 +565,36 @@ impl Shell {
     fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &self.open {
             open.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    /// Gives the focus to the window itself after the element with the focus disappeared.
+    /// The keys of the window need an element with the focus.
+    ///
+    /// The page does not get the focus. A second Return key would start an operation of
+    /// the page that the user did not select.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A dialog keeps the focus itself.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.focus.focus(window, cx);
+        // GPUI ignores a request to draw while it draws.
+        window.defer(cx, |window, _| window.refresh());
+    }
+
+    /// Returns from the window to the list of the page with an arrow key.
+    fn return_to_page(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        let is_arrow = matches!(key.key.as_str(), "up" | "down") && !key.modifiers.modified();
+        if is_arrow && self.focus.is_focused(window) {
+            cx.stop_propagation();
+            self.focus_page(window, cx);
         }
     }
 
@@ -1048,6 +1079,7 @@ impl Render for Shell {
             .size_full()
             .bg(background)
             .text_color(foreground)
+            .on_key_down(cx.listener(Self::return_to_page))
             .on_drop(cx.listener(Self::open_dropped));
         let content = Self::add_app_commands(content, cx);
         let content = if has_git {
@@ -1134,6 +1166,9 @@ fn ask_with_dialogs(git: Git) -> Git {
         }
     }
 }
+
+#[cfg(test)]
+mod focus_tests;
 
 #[cfg(test)]
 mod tests {

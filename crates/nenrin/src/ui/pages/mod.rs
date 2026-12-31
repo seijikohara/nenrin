@@ -2,7 +2,7 @@
 
 pub mod changes;
 #[cfg(test)]
-mod harness;
+pub(super) mod harness;
 pub mod history;
 pub mod stashes;
 pub mod undo;
