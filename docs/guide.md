@@ -112,7 +112,7 @@ The page **Undo history** lists the operations with their Git commands. The newe
 | **Undo** | Reverses the newest operation |
 | **Undo until here** | Reverses the operation of the row and all newer operations. The command stops if another operation starts before the end. |
 | **Redo** | Repeats the operation that you undid last |
-| **Restore…** | Returns to the state before an operation that [the app did not finish](#restore-the-state-after-a-forced-quit) |
+| **Restore…** | Shows what changes, and returns to the state before an operation that [the app did not finish](#restore-the-state-after-a-forced-quit) |
 
 > [!NOTE]
 > If you start another operation, you cannot repeat the undone operations any more.
@@ -151,6 +151,8 @@ Nenrin does not undo an operation in the following situations:
 | **The branch … changed after Nenrin read it. Nothing changed …** | Another app created or removed a commit. Check the commits, and repeat the command. |
 | **The merge is not complete. Continue or abort it first** | Complete or abort the operation on the page **Changes**. The message also exists for the other kinds of operations. |
 | **… is checked out in …** | Another worktree uses the branch. Switch to another branch in the other worktree. |
+| **The branch … is checked out. Switch to another branch first** | The undo would delete the current branch. Switch to another branch, and repeat the command. |
+| **… is a repository of its own. This step would change … in it** | The folder contains a submodule or another repository, and Nenrin changes no files in other repositories. Move the folder out of the repository, and repeat the command. |
 | **The operation is more than 14 days old** | Restore the state with Git commands. `git reflog` lists the previous commits. |
 | **Nenrin cannot read the result. Solve the following problem, and try again: …** | Git or the disk reported a problem. Solve the problem in the last sentence of the message, and repeat the command. |
 | **Git has deleted a part of the previous state** | A cleanup of Git, such as `git gc`, removed the data. You cannot undo the operation. |
@@ -172,23 +174,26 @@ An undo does not restore the following parts:
 If you force the app to quit during an operation, the operation can be half done.
 When you open the repository again, a message with the button **Restore…** appears, and the page **Undo history** shows the operation with the label **Unfinished**.
 
-1. Click **Restore…** in the message or on the page.
-2. Read the explanation, and click **Restore**.
+1. If Git waits for you, complete the operation with **Continue**, **Skip**, or **Abort** on the page **Changes**.
+2. Click **Restore…** in the message or on the page **Undo history**.
+3. Read the list of the changes.
+4. Click **Restore**.
 
-- **Return:** To return to the state after the forced quit, press <kbd>⇧⌘Z</kbd>.
-- **Kept state:** If you keep the state, the operation stays in the list.
-- **Later work:** The restore keeps later branches, tags, and stashes, and later changes in other files.
-- **Same branch or same file:** If the restore would remove a later commit, a later change of a file, or a later conflict in the same file, nothing changes. A message [shows the reason](#how-an-undo-works).
-- **Hooks:** If a hook of Git changed the content of a commit, the commit counts as later work. Nenrin then offers no restore.
-- **Git continues:** Git can still run after the forced quit. Nenrin starts no operation in the repository until Git ends.
+The dialog lists everything that the restore changes:
+
+- **Branches and tags:** The current commit and the previous commit of each name. If commits leave a branch, the dialog also shows their number and the descriptions of the latest five commits.
+- **Files:** The number of the files, and the first ten paths.
+- **Stashes:** The number of the stashes that return. The restore deletes no stash.
 
 > [!CAUTION]
-> The restore can replace later changes of a file in the following situations:
->
-> - The operation caused a conflict in the file.
-> - Git stopped in the middle of a rebase, a cherry-pick, a revert, or patches, and the operation changes the file.
->
-> Git combines the content of the files, so Nenrin cannot recognize your changes. Press <kbd>⇧⌘Z</kbd> to get the changes back.
+> The list can contain commits and changes that you made after the forced quit, because Nenrin records the state at the next start. Press <kbd>⇧⌘Z</kbd> to get them back.
+
+- **Return:** To return to the state before the restore, press <kbd>⇧⌘Z</kbd>.
+- **Kept state:** If you keep the state, the operation stays in the list.
+- **Kept work:** The restore keeps the branches, tags, and stashes that you created after the forced quit, and all files that the list does not contain.
+- **Work after the start:** If you change the same branch or the same file after you opened the repository again, the restore changes nothing. The dialog [shows the reason](#how-an-undo-works).
+- **Question:** Every undo of the operation shows the dialog. **Undo until here** does not include the operation.
+- **Git continues:** Git can still run after the forced quit. Nenrin starts no operation in the repository until Git ends.
 
 ## See the Git commands
 
@@ -917,8 +922,8 @@ If the solution in the tables does not help, [report the problem](https://github
 | **Nenrin cannot write …** | Check the permissions of the file and the free space of the disk. |
 | **Git cannot …** | Read the reason below the message, and press <kbd>⌘R</kbd>. If the message stays, run `git status` in a terminal. |
 | **Git still runs the operation. Wait until the process … ends** | The app stopped during the operation, but Git continues. Wait, and press <kbd>⌘R</kbd>. If the process does not end, stop the process in the app **Activity Monitor**. |
-| **Nenrin cannot read the result of …, so no other operation can start** | The app stopped during an operation, and Nenrin cannot read a file or the repository. Solve the problem in the last sentence of the message, and repeat your command. |
-| **Nenrin stopped in the middle of …. Abort it to restore the state before it** | The app stopped during **Continue**, **Skip**, or **Abort**. Click **Abort** on the page **Changes**. |
+| **No operation can start after …. Nenrin cannot read the result. …** | The app stopped during an operation, and Nenrin cannot read a file or the repository. Solve the problem in the last sentence of the message, and repeat your command. |
+| **Untracked working tree file … would be overwritten by merge**, or **The following untracked working tree files would be overwritten by reset** | The app and Git stopped while Git wrote the files. Move the files that the message names out of the repository, and click **Abort** again. |
 
 ## Keyboard shortcuts
 
