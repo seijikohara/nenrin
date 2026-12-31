@@ -241,10 +241,9 @@ impl WorktreesPage {
     fn install(&mut self, result: Result<Vec<WorktreeOverview>, Error>, cx: &mut Context<Self>) {
         match result {
             Ok(worktrees) => {
+                let is_first = self.worktrees().is_empty();
                 self.set_worktrees(worktrees, cx);
-                if self.selection.is_empty()
-                    && let Some(first) = self.paths().first()
-                {
+                if is_first && let Some(first) = self.paths().first() {
                     self.selection.select(first.clone());
                 }
             }

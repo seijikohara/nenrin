@@ -120,6 +120,36 @@ fn the_list_has_two_orders(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_selection_stays_with_its_worktree(cx: &mut TestAppContext) {
+    let test = worktrees();
+    let mut window = TestWindow::open(&test, Page::Worktrees, cx);
+    select(&mut window, "idea");
+    let selected = |window: &mut TestWindow<'_>| {
+        let rows = window.rows("worktree");
+        let mut selected = rows.into_iter().enumerate().filter(|(index, _)| {
+            window.read(|window, _| window.find(("worktree", *index)).selected()) == Some(true)
+        });
+        selected.next().map(|(_, row)| row)
+    };
+    // Another app adds and removes worktrees.
+    test.git(&["branch", "other"]);
+    add(&test, "other", "other");
+    test.git(&["worktree", "remove", "../project-new"]);
+    window.press("cmd-r");
+    assert!(selected(&mut window).unwrap().starts_with("project-idea,"));
+
+    // The selected worktree disappears, and the keys have no target.
+    test.git(&["worktree", "remove", "../project-idea"]);
+    window.press("cmd-r");
+    assert_eq!(selected(&mut window), None);
+    window.press("backspace enter cmd-c");
+    assert_eq!(window.rows("worktree").len(), 3);
+    assert_eq!(window.copied(), "");
+    window.press("down");
+    assert!(selected(&mut window).is_some());
+}
+
+#[gpui_kit::test]
 fn a_worktree_opens_in_the_window(cx: &mut TestAppContext) {
     let test = worktrees();
     let mut window = TestWindow::open(&test, Page::Worktrees, cx);

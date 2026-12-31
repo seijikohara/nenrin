@@ -187,7 +187,7 @@ impl UndoPage {
         let previous = ids(&self.entries);
         self.entries = entries;
         self.selection.update(&previous, &ids(&self.entries));
-        if self.selection.is_empty() {
+        if previous.is_empty() {
             let mut entries = self.entries.iter();
             let newest = entries.find(|entry| !entry.is_undone);
             if let Some(entry) = newest.or(self.entries.first()) {

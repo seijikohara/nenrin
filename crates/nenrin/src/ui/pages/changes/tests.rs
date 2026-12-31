@@ -275,6 +275,56 @@ fn delete_discards_only_unstaged_changes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_selection_stays_with_its_file(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    scene.press("down");
+    // Another app changes the list around the selected file.
+    test.write("a-new.txt", "new\n");
+    test.git(&["checkout", "--quiet", "a.txt"]);
+    scene.refresh();
+    assert_eq!(scene.selected(), ["Changes b.txt"]);
+    test.git(&["add", "b.txt"]);
+    scene.refresh();
+    assert_eq!(scene.selected(), ["Staged b.txt"]);
+    test.git(&["reset", "--quiet"]);
+    scene.refresh();
+    assert_eq!(scene.selected(), ["Changes b.txt"]);
+
+    // The selected file has no change any more, and the keys have no target.
+    test.git(&["checkout", "--quiet", "b.txt"]);
+    scene.refresh();
+    assert!(scene.selected().is_empty());
+    scene.press("backspace space");
+    assert_eq!(scene.files(), ["Changes a-new.txt", "Changes src/c.txt"]);
+    // The arrow keys continue at the same place.
+    scene.press("down");
+    assert_eq!(scene.selected(), ["Changes src/c.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_discarded_file_selects_no_other_file(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    scene.press("backspace backspace backspace");
+    assert_eq!(scene.files(), ["Changes b.txt", "Changes src/c.txt"]);
+    scene.press("up");
+    assert_eq!(scene.selected(), ["Changes b.txt"]);
+    scene.press("down backspace up backspace");
+    assert!(scene.files().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_last_file_of_a_section_keeps_the_selection(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    scene.press("space space space");
+    assert_eq!(scene.selected(), ["Staged src/c.txt"]);
+    scene.press("space");
+    assert_eq!(staged(&test), ["a.txt", "b.txt"]);
+}
+
+#[gpui_kit::test]
 fn the_row_below_the_pointer_has_buttons(cx: &mut TestAppContext) {
     let test = repository();
     let mut scene = Scene::open(&test, cx);
@@ -396,10 +446,10 @@ fn a_hunk_button_applies_only_its_lines(cx: &mut TestAppContext) {
     assert_eq!(scene.selected(), ["Changes a.txt"]);
     assert_eq!(scene.files().len(), 4);
 
-    // One hunk is left. After it disappears, the next file is selected.
+    // One hunk is left. After it disappears, the file is only in the other section.
     scene.click(hunk_button(0, PatchTarget::Discard));
     assert_eq!(test.read("a.txt").unwrap(), LINES.replace("ten", "TEN"));
-    assert_eq!(scene.selected(), ["Changes b.txt"]);
+    assert_eq!(scene.selected(), ["Staged a.txt"]);
 }
 
 /// Returns a repository with a file that changed in three places, and the lines

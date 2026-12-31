@@ -1,11 +1,11 @@
 //! The rows of the list, and the paths that a command changes.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
-use nenrin_git::{Change, ChangeKind};
+use nenrin_git::{Change, ChangeKind, Operation, PatchTarget};
 
 use crate::format;
 
@@ -153,8 +153,39 @@ pub fn paths<'a>(files: impl IntoIterator<Item = &'a FileRow>, section: Section)
         .collect()
 }
 
-/// Finds the row to select after the row at the cursor disappeared: the next
-/// row of the same section, or the previous one. The user can therefore stage
+/// Returns the files that a successful operation can move to another section.
+pub fn moved_files(operation: &Operation) -> Vec<Key> {
+    let (section, paths) = match operation {
+        Operation::Stage { paths } => (Section::Unstaged, paths.as_slice()),
+        Operation::Unstage { paths } => (Section::Staged, paths.as_slice()),
+        Operation::Resolve { paths, .. } => (Section::Conflicts, paths.as_slice()),
+        Operation::ApplyLines { target, path, .. } => {
+            let section = match target {
+                PatchTarget::Stage => Section::Unstaged,
+                PatchTarget::Unstage => Section::Staged,
+                PatchTarget::Discard => return Vec::new(),
+            };
+            (section, std::slice::from_ref(path))
+        }
+        _ => return Vec::new(),
+    };
+    let paths = paths.iter().cloned();
+    paths.map(|path| Key { section, path }).collect()
+}
+
+/// Returns a function that finds the key of a file after it moved to another section. A
+/// file without a change keeps its key.
+pub fn present_keys(order: &[Key]) -> impl Fn(&Key) -> Key {
+    let known: HashSet<&Key> = order.iter().collect();
+    let paths: HashMap<&Path, &Key> = order.iter().map(|key| (&*key.path, key)).collect();
+    move |key| {
+        let moved = paths.get(&*key.path).filter(|_| !known.contains(key));
+        moved.copied().unwrap_or(key).clone()
+    }
+}
+
+/// Finds the row to select after the user moved the file at the cursor to another section:
+/// the next row of the same section, or the previous one. The user can therefore stage
 /// one file after another.
 pub fn successor(previous: &[Key], order: &[Key], cursor: &Key) -> Option<Key> {
     let position = previous.iter().position(|key| key == cursor)?;

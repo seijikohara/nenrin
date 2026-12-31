@@ -206,7 +206,7 @@ fn the_difference_can_take_the_page(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_selection_survives_a_refresh(cx: &mut TestAppContext) {
     let test = TestRepository::new();
-    let [_, second, _] = three_commits(&test);
+    let [third, second, _] = three_commits(&test);
     let fixture = Fixture::new(&test, cx);
     fixture.press("down", cx);
     let fourth = test.commit_file("c.txt", "four\n", "Add a third file");
@@ -215,10 +215,13 @@ fn the_selection_survives_a_refresh(cx: &mut TestAppContext) {
     fixture.press("up up", cx);
     assert_eq!(fixture.subject(cx), Subject::Commit(fourth));
 
-    // The commit disappears, so the list selects the commit at its place.
+    // The commit disappears, and no other commit replaces it.
     test.git(&["reset", "--quiet", "--hard", "HEAD~1"]);
     fixture.refresh(cx);
-    assert_ne!(fixture.subject(cx), Subject::Commit(fourth));
+    assert_eq!(fixture.subject(cx), Subject::Nothing);
+    // The arrow keys continue at the same place.
+    fixture.press("down", cx);
+    assert_eq!(fixture.subject(cx), Subject::Commit(third));
 }
 
 #[gpui_kit::test]

@@ -80,6 +80,24 @@ fn stashes(count: usize) -> TestRepository {
 }
 
 #[gpui_kit::test]
+fn the_keys_work_after_the_button_of_a_stash(cx: &mut TestAppContext) {
+    let test = stashes(3);
+    let mut window = TestWindow::open(&test, Page::Stashes, cx);
+    window.focus_on("drop");
+    window.press("enter");
+    assert_eq!(window.snapshot().stashes.len(), 2);
+    // The second key drops no other stash.
+    window.press("enter space");
+    assert_eq!(window.snapshot().stashes.len(), 2);
+    window.expect_return();
+    window.press("down");
+    window.focus_on("drop");
+    window.press("enter");
+    assert_eq!(window.snapshot().stashes.len(), 1);
+    window.expect_keys();
+}
+
+#[gpui_kit::test]
 fn the_keys_work_after_the_last_stash(cx: &mut TestAppContext) {
     let test = stashes(1);
     let mut window = TestWindow::open(&test, Page::Stashes, cx);

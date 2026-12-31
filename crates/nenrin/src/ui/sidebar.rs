@@ -1,6 +1,6 @@
 //! The pages of the window, and the worktrees, branches, and tags.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, path::PathBuf};
 
 use gpui_kit::{
     App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -23,6 +23,7 @@ use nenrin_git::{Operation, Upstream, Worktree};
 use super::{
     dialogs,
     elements::{caption, copy, icon_button, quiet_icon},
+    selection::Selection,
 };
 use crate::{
     actions::{self, CopyRow, LIST_CONTEXT, SelectNext, SelectPrevious},
@@ -75,6 +76,17 @@ enum Row {
     },
 }
 
+/// The identity of a row. The positions of the rows change with the repository.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Section(Section),
+    /// The name in the set of closed folders.
+    Folder(String),
+    Worktree(PathBuf),
+    /// The full name of a branch, a remote branch, or a tag.
+    Name(String),
+}
+
 pub struct Sidebar {
     model: Entity<RepositoryModel>,
     page: Page,
@@ -87,8 +99,10 @@ pub struct Sidebar {
     /// The closed sections and folders.
     closed: HashSet<String>,
     rows: Vec<Row>,
+    /// The identities of the rows, in the same order.
+    keys: Vec<Key>,
     /// The row that the keyboard moves.
-    cursor: Option<usize>,
+    selection: Selection<Key>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _refresh: Subscription,
@@ -102,6 +116,22 @@ impl Row {
             Self::Worktree(_) => 1,
             Self::Folder { depth, .. } | Self::Name { depth, .. } => *depth,
         }
+    }
+
+    /// Returns the identity of the row. `snapshot` contains its worktree or its name.
+    fn key(&self, snapshot: &Snapshot) -> Option<Key> {
+        let refs = &snapshot.refs;
+        Some(match self {
+            Self::Section { section, .. } => Key::Section(*section),
+            Self::Folder { key, .. } => Key::Folder(key.clone()),
+            Self::Worktree(index) => Key::Worktree(snapshot.worktrees.get(*index)?.path.clone()),
+            Self::Name { section, index, .. } => Key::Name(match section {
+                Section::Branches => refs.branches.get(*index)?.full_name(),
+                Section::Remotes => refs.remote_branches.get(*index)?.full_name(),
+                Section::Tags => refs.tags.get(*index)?.full_name(),
+                Section::Worktrees => return None,
+            }),
+        })
     }
 
     /// Returns whether the rows below a section or a folder are visible.
@@ -191,7 +221,8 @@ impl Sidebar {
             visits: 0,
             closed: HashSet::from([Section::Tags.key("")]),
             rows: Vec::new(),
-            cursor: None,
+            keys: Vec::new(),
+            selection: Selection::default(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
             _refresh: refresh,
@@ -215,12 +246,23 @@ impl Sidebar {
     }
 
     fn update_rows(&mut self, cx: &mut Context<Self>) {
-        self.rows = match self.model.read(cx).snapshot() {
-            Some(snapshot) => rows(snapshot, &self.closed),
-            None => Vec::new(),
+        let (rows, keys) = match self.model.read(cx).snapshot() {
+            Some(snapshot) => rows(snapshot, &self.closed)
+                .into_iter()
+                .filter_map(|row| Some((row.key(snapshot)?, row)))
+                .map(|(key, row)| (row, key))
+                .unzip(),
+            None => (Vec::new(), Vec::new()),
         };
-        self.cursor = self.cursor.filter(|&cursor| cursor < self.rows.len());
+        self.rows = rows;
+        let previous = std::mem::replace(&mut self.keys, keys);
+        self.selection.update(&previous, &self.keys);
         cx.notify();
+    }
+
+    /// Returns the present position of a row.
+    fn position(&self, key: &Key) -> Option<usize> {
+        self.keys.iter().position(|other| other == key)
     }
 
     fn toggle(&mut self, key: String, cx: &mut Context<Self>) {
@@ -231,23 +273,22 @@ impl Sidebar {
     }
 
     fn step(&mut self, distance: isize, cx: &mut Context<Self>) {
-        let Some(last) = self.rows.len().checked_sub(1) else {
-            return;
-        };
-        let target = self
-            .cursor
-            .map_or(0, |cursor| cursor.saturating_add_signed(distance).min(last));
-        self.cursor = Some(target);
-        self.scroll.scroll_to_item(target, ScrollStrategy::Nearest);
+        self.selection.step(distance, false, &self.keys);
+        let cursor = self.selection.cursor();
+        if let Some(position) = cursor.and_then(|key| self.position(key)) {
+            self.scroll
+                .scroll_to_item(position, ScrollStrategy::Nearest);
+        }
         cx.notify();
     }
 
-    /// Opens or closes a folder, or shows a name.
-    fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(index).cloned() else {
+    /// Opens or closes a folder, or shows a name. A row that disappeared before the click
+    /// does nothing.
+    fn activate(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let Some(row) = self.position(key).map(|index| self.rows[index].clone()) else {
             return;
         };
-        self.cursor = Some(index);
+        self.selection.select(key.clone());
         match row {
             Row::Section { section, .. } => self.toggle(section.key(""), cx),
             Row::Folder { key, .. } => self.toggle(key, cx),
@@ -279,35 +320,19 @@ impl Sidebar {
         })
     }
 
-    /// Returns the full name of a branch or a tag.
-    fn name(&self, row: &Row, cx: &App) -> Option<String> {
-        let snapshot = self.model.read(cx).snapshot()?;
-        let refs = &snapshot.refs;
-        let Row::Name { section, index, .. } = row else {
-            return None;
-        };
-        Some(match section {
-            Section::Branches => refs.branches.get(*index)?.full_name(),
-            Section::Remotes => refs.remote_branches.get(*index)?.full_name(),
-            Section::Tags => refs.tags.get(*index)?.full_name(),
-            Section::Worktrees => return None,
-        })
-    }
-
     /// Checks out the branch of a row.
-    fn switch(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(index).cloned() else {
+    fn switch(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let Key::Name(name) = key else {
             return;
         };
-        let Some(name) = self.name(&row, cx) else {
-            return;
-        };
-        let operation = match row {
-            Row::Name {
+        let name = name.clone();
+        let operation = match self.position(key).map(|index| &self.rows[index]) {
+            None => return,
+            Some(Row::Name {
                 section: Section::Tags,
                 ..
-            } => Operation::SwitchCommit { target: name },
-            _ => Operation::SwitchBranch { name },
+            }) => Operation::SwitchCommit { target: name },
+            Some(_) => Operation::SwitchBranch { name },
         };
         self.model
             .update(cx, |model, cx| model.perform(operation, cx));
@@ -449,8 +474,9 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let row = self.rows[index].clone();
-        let is_focused = self.focus.is_focused(window) && self.cursor == Some(index);
+        let (row, key) = (self.rows[index].clone(), self.keys[index].clone());
+        let is_selected = self.selection.contains(&key);
+        let is_focused = self.focus.is_focused(window) && is_selected;
         let theme = cx.theme().clone();
         let base = h_flex()
             .id(("row", index))
@@ -458,7 +484,7 @@ impl Sidebar {
             .role(Role::TreeItem)
             .aria_label(self.row_name(&row, cx).unwrap_or_default())
             .aria_level(row.depth() + 1)
-            .aria_selected(self.cursor == Some(index))
+            .aria_selected(is_selected)
             .when_some(row.is_open(), |this, is_open| this.aria_expanded(is_open))
             .when(is_focused, |this| this.aria_active_descendant())
             .h(px(ROW_HEIGHT))
@@ -475,9 +501,9 @@ impl Sidebar {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.focus.focus(window, cx);
                 if event.click_count() > 1 {
-                    this.switch(index, cx);
+                    this.switch(&key, cx);
                 } else {
-                    this.activate(index, cx);
+                    this.activate(&key, cx);
                 }
             }));
         let this = cx.weak_entity();
@@ -868,14 +894,13 @@ impl Render for Sidebar {
                     .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
                     .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
                     .on_action(cx.listener(|this, _: &actions::Confirm, _, cx| {
-                        if let Some(cursor) = this.cursor {
-                            this.activate(cursor, cx);
+                        if let Some(cursor) = this.selection.cursor().cloned() {
+                            this.activate(&cursor, cx);
                         }
                     }))
                     .on_action(cx.listener(|this, _: &CopyRow, window, cx| {
-                        let row = this.cursor.and_then(|cursor| this.rows.get(cursor));
-                        if let Some(name) = row.and_then(|row| this.name(row, cx)) {
-                            copy(name, "the name", window, cx);
+                        if let Some(Key::Name(name)) = this.selection.cursor() {
+                            copy(name.clone(), "the name", window, cx);
                         }
                     }))
                     .child(
@@ -1039,6 +1064,49 @@ mod tests {
         window.click("feat, 2");
         assert_eq!(state(&mut window, "feat, 2"), (Some(false), Some(true)));
         assert!(!window.has("a"));
+    }
+
+    #[gpui_kit::test]
+    fn the_selection_stays_with_its_branch(cx: &mut TestAppContext) {
+        let test = TestRepository::new();
+        test.commit("Start");
+        for name in ["b", "d"] {
+            test.git(&["branch", name]);
+        }
+        let mut window = TestWindow::new(test.repository(), cx);
+        window.click("d");
+        // The selected row shows its commit, so the focus is on another page.
+        let sidebar = window
+            .shell
+            .read_with(&window.cx, |shell, _| shell.sidebar());
+        let focus = |window: &mut TestWindow| {
+            window.update(|window, cx| sidebar.focus_handle(cx).focus(window, cx));
+        };
+        let selected = |window: &mut TestWindow| {
+            let controls = window.update(|window, _| snapshots(window));
+            let mut rows = controls
+                .iter()
+                .filter(|it| it.role() == Some(Role::TreeItem) && it.selected() == Some(true));
+            // The other list contains the pages.
+            rows.find(|row| row.label() != Some("History"))
+                .and_then(|row| row.label().map(str::to_owned))
+        };
+        focus(&mut window);
+        assert_eq!(selected(&mut window).as_deref(), Some("d"));
+        // Another app adds and deletes branches.
+        test.git(&["branch", "a"]);
+        test.git(&["branch", "c"]);
+        window.press("cmd-r");
+        assert_eq!(selected(&mut window).as_deref(), Some("d"));
+        test.git(&["branch", "--delete", "a"]);
+        test.git(&["branch", "--delete", "d"]);
+        window.press("cmd-r");
+        assert_eq!(selected(&mut window), None);
+        window.press("cmd-c enter");
+        assert_eq!(window.cx.read_from_clipboard(), None);
+        // The arrow keys continue at the same place.
+        window.press("up");
+        assert_eq!(selected(&mut window).as_deref(), Some("c"));
     }
 
     #[test]

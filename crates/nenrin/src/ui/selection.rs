@@ -13,6 +13,8 @@ pub struct Selection<K: Eq + Hash> {
     /// The other end of a range.
     anchor: Option<K>,
     keys: HashSet<K>,
+    /// The place of the last cursor whose row disappeared. The arrow keys continue there.
+    gap: Option<usize>,
 }
 
 impl<K: Eq + Hash> Default for Selection<K> {
@@ -21,6 +23,7 @@ impl<K: Eq + Hash> Default for Selection<K> {
             cursor: None,
             anchor: None,
             keys: HashSet::new(),
+            gap: None,
         }
     }
 }
@@ -57,6 +60,7 @@ impl<K: Clone + Eq + Hash> Selection<K> {
 
     /// Selects only one row.
     pub fn select(&mut self, key: K) {
+        self.gap = None;
         self.keys = HashSet::from([key.clone()]);
         self.anchor = Some(key.clone());
         self.cursor = Some(key);
@@ -104,10 +108,14 @@ impl<K: Clone + Eq + Hash> Selection<K> {
         let Some(last) = order.len().checked_sub(1) else {
             return;
         };
-        let target = match self.position(self.cursor.as_ref(), order) {
-            Some(position) => position.saturating_add_signed(distance).min(last),
-            None if distance < 0 => last,
-            None => 0,
+        let position = self.position(self.cursor.as_ref(), order);
+        let target = match (position, self.gap) {
+            (Some(position), _) => position.saturating_add_signed(distance).min(last),
+            // The next row is now at the position of the missing one.
+            (None, Some(gap)) if distance > 0 => gap.saturating_add_signed(distance - 1).min(last),
+            (None, Some(gap)) => gap.saturating_add_signed(distance).min(last),
+            (None, None) if distance < 0 => last,
+            (None, None) => 0,
         };
         let key = order[target].clone();
         if extends {
@@ -134,9 +142,16 @@ impl<K: Clone + Eq + Hash> Selection<K> {
         order.iter().position(|other| other == key)
     }
 
-    /// Adapts the selection to a new list. If no selected row is left, the row
-    /// at the position of the cursor is the new selection. The user can
-    /// therefore stage one file after another.
+    /// Gives the selected rows other keys, for example after an item moved to another group.
+    pub fn rename(&mut self, new_key: impl Fn(&K) -> K) {
+        self.cursor = self.cursor.as_ref().map(&new_key);
+        self.anchor = self.anchor.as_ref().map(&new_key);
+        self.keys = self.keys.iter().map(&new_key).collect();
+    }
+
+    /// Adapts the selection to a new list. A row that disappeared is not selected any more,
+    /// and no other row replaces it. The next key would otherwise change a row that the user
+    /// did not select.
     pub fn update(&mut self, previous: &[K], order: &[K]) {
         let position = self.position(self.cursor.as_ref(), previous);
         let known: HashSet<&K> = order.iter().collect();
@@ -149,14 +164,13 @@ impl<K: Clone + Eq + Hash> Selection<K> {
             return;
         }
         self.cursor = None;
-        if self.keys.is_empty() {
-            let last = order.len().checked_sub(1);
-            if let Some((position, last)) = position.zip(last) {
-                self.select(order[position.min(last)].clone());
-            }
-        } else {
-            self.cursor = order.iter().find(|key| self.keys.contains(key)).cloned();
-        }
+        // Other rows can appear and disappear, so the place is after the row before it.
+        self.gap = position.or(self.gap).map(|place| {
+            let before = previous.iter().take(place).rev();
+            let neighbor = before.into_iter().find(|key| known.contains(key));
+            self.position(neighbor, order).map_or(0, |index| index + 1)
+        });
+        self.cursor = order.iter().find(|key| self.keys.contains(key)).cloned();
     }
 }
 
@@ -226,16 +240,45 @@ mod tests {
     }
 
     #[test]
-    fn the_next_row_replaces_a_missing_one() {
+    fn no_row_replaces_a_missing_one() {
+        let order = ['a', 'c', 'd', 'e'];
+        let step = |distance| {
+            let mut selection = Selection::default();
+            selection.select('b');
+            selection.update(&ORDER, &order);
+            assert!(selection.is_empty());
+            assert_eq!(selection.cursor(), None);
+            // Another update keeps the place.
+            selection.update(&order, &order);
+            selection.step(distance, false, &order);
+            selected(&selection)
+        };
+        assert_eq!(step(1), "c");
+        assert_eq!(step(-1), "a");
+        assert_eq!(step(isize::MAX), "e");
+        assert_eq!(step(isize::MIN), "a");
+
         let mut selection = Selection::default();
-        selection.select('b');
-        selection.update(&ORDER, &['a', 'c', 'd', 'e']);
-        assert_eq!(selection.cursor(), Some(&'c'));
-        selection.update(&['a', 'c'], &['a']);
-        assert_eq!(selection.cursor(), Some(&'a'));
-        selection.update(&['a'], &[]);
-        assert!(selection.is_empty());
-        assert_eq!(selection.cursor(), None);
+        selection.select('c');
+        selection.update(&ORDER, &['b', 'd']);
+        // The rows above the place change.
+        selection.update(&['b', 'd'], &['a', 'b', 'd']);
+        selection.step(1, false, &['a', 'b', 'd']);
+        assert_eq!(selected(&selection), "d");
+        selection.select('e');
+        selection.update(&ORDER, &['a', 'b']);
+        selection.step(1, false, &['a', 'b']);
+        assert_eq!(selected(&selection), "b");
+    }
+
+    #[test]
+    fn a_renamed_row_stays_selected() {
+        let mut selection = Selection::default();
+        selection.click('b', Modifiers::none(), &ORDER);
+        selection.click('c', shift(), &ORDER);
+        selection.rename(|key| if *key == 'c' { 'e' } else { *key });
+        assert_eq!(selected(&selection), "be");
+        assert_eq!(selection.cursor(), Some(&'e'));
     }
 
     #[test]

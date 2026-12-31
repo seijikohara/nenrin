@@ -1168,6 +1168,13 @@ fn ask_with_dialogs(git: Git) -> Git {
 }
 
 #[cfg(test)]
+impl Shell {
+    pub(super) fn sidebar(&self) -> Entity<Sidebar> {
+        self.open.as_ref().unwrap().sidebar.clone()
+    }
+}
+
+#[cfg(test)]
 mod focus_tests;
 
 #[cfg(test)]

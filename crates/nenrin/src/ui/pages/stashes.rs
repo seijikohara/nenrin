@@ -173,7 +173,7 @@ impl StashesPage {
         self.files.retain(|id, _| order.contains(id));
         let selected = self.selection.cursor().copied();
         self.selection.update(&previous, &order);
-        if self.selection.is_empty()
+        if previous.is_empty()
             && let Some(&first) = order.first()
         {
             self.selection.select(first);
@@ -634,7 +634,7 @@ impl StashesPage {
     }
 
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(stash) = self.selected() else {
+        if self.stashes.is_empty() {
             let explanation = "A stash keeps changes for later, and gives you a clean working tree. \
                                You can apply it on every branch.";
             let save = Button::new("save-first")
@@ -644,8 +644,11 @@ impl StashesPage {
             return explained(IconName::Archive, "There are no stashes", explanation)
                 .content(empty_actions([save]))
                 .into_any_element();
+        }
+        let details = match self.selected() {
+            Some(stash) => self.render_details(stash, cx),
+            None => self.diff.clone().into_any_element(),
         };
-        let summary = self.render_summary(stash, cx).into_any_element();
         h_resizable("stash-columns")
             .child(
                 resizable_panel()
@@ -653,22 +656,25 @@ impl StashesPage {
                     .size_range(px(LIST_WIDTHS.0)..px(LIST_WIDTHS.1))
                     .child(self.render_stashes(cx)),
             )
+            .child(resizable_panel().child(details))
+            .into_any_element()
+    }
+
+    /// Shows the content of the selected stash.
+    fn render_details(&self, stash: &Stash, cx: &mut Context<Self>) -> AnyElement {
+        let parts = v_resizable("stash-parts")
             .child(
-                resizable_panel().child(
-                    v_flex().size_full().min_w_0().child(summary).child(
-                        div().flex_1().min_h_0().child(
-                            v_resizable("stash-parts")
-                                .child(
-                                    resizable_panel()
-                                        .size(px(FILES_HEIGHT))
-                                        .size_range(px(FILES_HEIGHTS.0)..px(FILES_HEIGHTS.1))
-                                        .child(self.render_files(cx)),
-                                )
-                                .child(resizable_panel().child(self.diff.clone())),
-                        ),
-                    ),
-                ),
+                resizable_panel()
+                    .size(px(FILES_HEIGHT))
+                    .size_range(px(FILES_HEIGHTS.0)..px(FILES_HEIGHTS.1))
+                    .child(self.render_files(cx)),
             )
+            .child(resizable_panel().child(self.diff.clone()));
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .child(self.render_summary(stash, cx))
+            .child(div().flex_1().min_h_0().child(parts))
             .into_any_element()
     }
 }

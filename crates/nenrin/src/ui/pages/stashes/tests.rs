@@ -135,8 +135,10 @@ fn a_dropped_stash_comes_back(cx: &mut TestAppContext) {
     let mut window = TestWindow::open(&test, Page::Stashes, cx);
     window.press("backspace");
     assert_eq!(messages(&mut window), ["Changes without a message"]);
-    // The next stash is selected.
+    // No other stash replaces the selected one.
     window.press("backspace");
+    assert_eq!(messages(&mut window).len(), 1);
+    window.press("down backspace");
     assert!(messages(&mut window).is_empty());
     assert!(window.has("save-first"));
     window.press("cmd-z cmd-z");
@@ -199,4 +201,40 @@ fn the_dialog_saves_a_message(cx: &mut TestAppContext) {
     window.click("perform");
     assert_eq!(messages(&mut window).len(), 2);
     assert_eq!(test.read("new.txt"), None);
+}
+
+#[gpui_kit::test]
+fn the_selection_stays_with_its_stash(cx: &mut TestAppContext) {
+    let test = stashes();
+    test.write("a.txt", "four\n");
+    save(&test, "Four");
+    let mut window = TestWindow::open(&test, Page::Stashes, cx);
+    window.press("down");
+    let selected = |window: &mut TestWindow<'_>| {
+        let count = window.rows("stash").len();
+        (0..count).find(|&index| {
+            window.read(|window, _| window.find(("stash", index)).selected()) == Some(true)
+        })
+    };
+    assert_eq!(selected(&mut window), Some(1));
+    // Another app changes the list above the selected stash.
+    test.write("a.txt", "five\n");
+    save(&test, "Five");
+    window.press("cmd-r");
+    assert_eq!(selected(&mut window), Some(2));
+    test.git(&["stash", "drop", "--quiet", "stash@{1}"]);
+    window.press("cmd-r");
+    assert_eq!(selected(&mut window), Some(1));
+
+    // The selected stash disappears, and the keys have no target.
+    test.git(&["stash", "drop", "--quiet", "stash@{1}"]);
+    window.press("cmd-r");
+    assert_eq!(selected(&mut window), None);
+    assert!(!window.has("drop"));
+    window.press("backspace enter cmd-c");
+    assert_eq!(messages(&mut window), ["Five", "Changes without a message"]);
+    assert_eq!(window.copied(), "");
+    // The arrow keys continue at the same place.
+    window.press("down");
+    assert_eq!(selected(&mut window), Some(1));
 }
