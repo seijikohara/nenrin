@@ -322,7 +322,7 @@ impl Repository {
 
         let index = TemporaryIndex::from_tree(self, *before)?;
         index.add(&existing)?;
-        let changed_since = parse_changes(index.call([
+        let mut changed_since = parse_changes(index.call([
             "diff-index",
             "--cached",
             "-z",
@@ -330,6 +330,8 @@ impl Repository {
             "--no-renames",
             &before.to_string(),
         ]))?;
+        // The state before can contain another form of a file than the one that Git would add.
+        self.leave_out_files_from_git(*before, &mut changed_since)?;
         let existing: BTreeSet<_> = existing.into_iter().collect();
         let mut plan = FilePlan {
             tree: Some(*after),

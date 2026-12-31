@@ -441,32 +441,32 @@ impl Repository {
         Ok((files, !saved.is_empty()))
     }
 
-    /// Removes the files that have the content from a checkout of the tree `index`. `unstaged`
-    /// contains the differences between the tree and the files on the disk.
+    /// Removes the files that have the content from a checkout of `tree`. `changes` contains the
+    /// differences between the tree and the files on the disk, as Git would add them.
     ///
     /// Git reports a file as changed directly after a checkout if the commit contains another
     /// form than the one that Git would add. An example is a large file without a pointer of
     /// Git LFS. A file stays in the list if Git cannot write it again.
     pub(crate) fn leave_out_files_from_git(
         &self,
-        index: Oid,
-        unstaged: &mut BTreeMap<PathBuf, FileChange>,
+        tree: Oid,
+        changes: &mut BTreeMap<PathBuf, FileChange>,
     ) -> Result<(), Error> {
-        let has_equal_mode = |(staged, file): &FileChange| match (staged, file) {
-            (Some(staged), Some(file)) => staged.mode == file.mode && !staged.is_submodule(),
+        let has_equal_mode = |(in_tree, file): &FileChange| match (in_tree, file) {
+            (Some(in_tree), Some(file)) => in_tree.mode == file.mode && !in_tree.is_submodule(),
             _ => false,
         };
-        let candidates = unstaged.iter().filter(|(_, change)| has_equal_mode(change));
+        let candidates = changes.iter().filter(|(_, change)| has_equal_mode(change));
         let candidates: Vec<_> = candidates.map(|(path, _)| path.clone()).collect();
         if candidates.is_empty() {
             return Ok(());
         }
         let folder = tempfile::tempdir()?;
-        TemporaryIndex::from_tree(self, index)?.copy_files(&candidates, folder.path());
+        TemporaryIndex::from_tree(self, tree)?.copy_files(&candidates, folder.path());
         for path in candidates {
             let files = [self.root(), folder.path()].map(|folder| folder.join(&path));
             if has_same_content(&files[0], &files[1]).unwrap_or(false) {
-                unstaged.remove(&path);
+                changes.remove(&path);
             }
         }
         Ok(())

@@ -429,32 +429,34 @@ fn with_other_forms() -> TestRepository {
     test
 }
 
+/// Operations that write the files of the current commit again. A pull is another one.
+const REWRITES: [&str; 5] = ["save", "save all", "reset", "reset to parent", "merge"];
+
+/// Changes files of [`with_other_forms`], and returns the operation with the name.
+fn rewrite(test: &TestRepository, name: &str) -> Operation {
+    for path in ["doc.txt", "plain.txt", "shared.txt"] {
+        test.write(path, "mine\n");
+    }
+    test.write("untracked.txt", "untracked\n");
+    let repository = test.repository();
+    match name {
+        "save" => save_stash(false),
+        "save all" => save_stash(true),
+        "reset" => reset(repository, "HEAD", ResetMode::Hard),
+        "reset to parent" => reset(repository, "HEAD~1", ResetMode::Hard),
+        "merge" => merge(repository, "feature", MergeMode::Automatic),
+        _ => pull(repository, PullMode::Rebase),
+    }
+}
+
 #[test]
 fn an_undo_returns_the_changes_of_a_file_whose_commit_has_another_form() {
-    for name in [
-        "save",
-        "save all",
-        "reset",
-        "reset to parent",
-        "merge",
-        "pull",
-    ] {
+    for name in REWRITES.into_iter().chain(["pull"]) {
         println!("{name}");
         let test = with_other_forms();
         let repository = test.repository();
-        for path in ["doc.txt", "plain.txt", "shared.txt"] {
-            test.write(path, "mine\n");
-        }
-        test.write("untracked.txt", "untracked\n");
+        let operation = rewrite(&test, name);
         let before = state(repository);
-        let operation = match name {
-            "save" => save_stash(false),
-            "save all" => save_stash(true),
-            "reset" => reset(repository, "HEAD", ResetMode::Hard),
-            "reset to parent" => reset(repository, "HEAD~1", ResetMode::Hard),
-            "merge" => merge(repository, "feature", MergeMode::Automatic),
-            _ => pull(repository, PullMode::Rebase),
-        };
         let result = repository.perform(&operation, &Control::default()).result;
         // Git does not start a rebase with files that it reports as changed.
         assert_eq!(result.is_err(), name == "pull", "{result:?}");
@@ -472,6 +474,34 @@ fn an_undo_returns_the_changes_of_a_file_whose_commit_has_another_form() {
         pretty_assert(&state(repository), &after);
         undo(repository).unwrap();
         pretty_assert(&state(repository), &before);
+    }
+}
+
+/// Git trusts the times of the files that are older than the index. It then does not report
+/// the other form of a file.
+#[test]
+fn an_undo_does_not_take_the_other_form_of_a_commit_for_later_work() {
+    for name in REWRITES {
+        println!("{name}");
+        let test = with_other_forms();
+        let repository = test.repository();
+        add_hook(&test, "post-index-change", "touch -A 0100 .git/index");
+        let operation = rewrite(&test, name);
+        let before = state(repository);
+        // The changes of `shared.txt` conflict with the ones on `feature`.
+        perform(repository, &operation);
+        // The redo writes the file with the line breaks of its attributes.
+        let after = state(repository).replace("\\r\\n", "\\n");
+        for _ in 0..2 {
+            undo(repository).unwrap();
+            pretty_assert(&state(repository), &before);
+            redo(repository).unwrap();
+            pretty_assert(&state(repository).replace("\\r\\n", "\\n"), &after);
+        }
+        if name.starts_with("reset") {
+            test.write("doc.txt", "later\n");
+            assert_refused(repository, "doc.txt");
+        }
     }
 }
 
