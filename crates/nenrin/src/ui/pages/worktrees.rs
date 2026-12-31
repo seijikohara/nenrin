@@ -16,6 +16,7 @@ use gpui_kit::{
         scroll::Scrollbar,
         spinner::Spinner,
         tab::{Tab, TabBar},
+        tag::Tag,
         tooltip::Tooltip,
         v_flex,
     },
@@ -39,8 +40,8 @@ use crate::{
     ui::{
         dialogs::worktrees as commands,
         elements::{
-            badge, caption, copy, empty_actions, explained, header, icon_button, quiet_icon,
-            reading,
+            caption, copy, empty_actions, explained, header, icon_button, quiet_icon, reading,
+            state_tag,
         },
         notices,
         selection::Selection,
@@ -547,7 +548,7 @@ impl WorktreesPage {
                     .child(div().min_w_0().truncate().child(worktree.head.label())),
             )
             .when(is_open, |this| {
-                this.child(badge("In this window", theme.primary))
+                this.child(state_tag(Tag::primary().outline(), "In this window"))
             });
         let facts = h_flex()
             .min_w_0()

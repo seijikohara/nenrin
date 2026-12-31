@@ -14,6 +14,7 @@ use gpui_kit::{
         list::ListItem,
         menu::{ContextMenuExt as _, PopupMenuItem},
         scroll::Scrollbar,
+        tag::Tag,
         tooltip::Tooltip,
         v_flex,
     },
@@ -34,7 +35,9 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs,
-        elements::{badge, banner, caption, code, copy, explained, header, icon_button, reading},
+        elements::{
+            banner, caption, code, copy, explained, header, icon_button, reading, state_tag,
+        },
         notices,
         selection::Selection,
     },
@@ -431,10 +434,10 @@ impl UndoPage {
                     .child(entry.title.clone()),
             )
             .when(entry.is_undone, |this| {
-                this.child(badge("Undone", theme.muted_foreground))
+                this.child(state_tag(Tag::secondary().outline(), "Undone"))
             })
             .when(entry.is_unfinished, |this| {
-                this.child(badge("Unfinished", theme.warning))
+                this.child(state_tag(Tag::warning().outline(), "Unfinished"))
             })
             .child(
                 caption(format::age(time, format::now()), cx)

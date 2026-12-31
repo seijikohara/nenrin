@@ -14,6 +14,7 @@ use gpui_kit::{
         h_flex,
         notification::{Notification, NotificationType},
         spinner::Spinner,
+        tag::Tag,
     },
     div, px,
 };
@@ -48,20 +49,14 @@ pub fn quiet_icon(icon: IconName, cx: &App) -> Icon {
         .text_color(cx.theme().muted_foreground)
 }
 
-/// Shows a short state, such as the name of a branch or "Merged".
-pub fn badge(text: impl Into<SharedString>, color: Hsla) -> Div {
-    div()
+/// Adds a short state, such as "Unfinished", to a tag. A long text ends with an
+/// ellipsis.
+pub fn state_tag(tag: Tag, text: impl Into<SharedString>) -> Tag {
+    tag.small()
         .flex_none()
         .max_w_64()
-        .truncate()
-        .px_1p5()
-        .rounded_sm()
-        .border_1()
-        .border_color(color.opacity(0.4))
-        .bg(color.opacity(0.08))
         .text_size(CAPTION)
-        .text_color(color)
-        .child(text.into())
+        .child(div().min_w_0().truncate().child(text.into()))
 }
 
 /// Shows in the middle of a page that it has no content. The caller adds the buttons

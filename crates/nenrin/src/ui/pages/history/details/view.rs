@@ -86,7 +86,7 @@ impl Details {
             .gap_3()
             .child(title(&commit.subject))
             .when(!self.labels.is_empty(), |this| {
-                let labels = self.labels.iter().map(|name| label(name, cx));
+                let labels = self.labels.iter().map(label);
                 this.child(h_flex().flex_wrap().gap_1().children(labels))
             })
             .when(!details.body.is_empty(), |this| {

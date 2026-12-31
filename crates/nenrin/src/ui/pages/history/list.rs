@@ -561,7 +561,7 @@ impl CommitList {
                     }),
             )
             .when(!labels.is_empty(), |this| {
-                this.child(labels::row(labels, limit, cx))
+                this.child(labels::row(labels, limit))
             })
             .child(
                 div()

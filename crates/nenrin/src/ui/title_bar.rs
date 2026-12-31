@@ -8,14 +8,14 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         separator::Separator,
+        tag::Tag,
     },
     div,
     prelude::FluentBuilder as _,
-    px,
 };
 use nenrin_git::{Head, Operation};
 
-use super::Shell;
+use super::{Shell, elements::state_tag};
 use crate::{
     actions::{
         Fetch, Pull, Push, RedoOperation, ShowCommands, SwitchBranch, SwitchRepository,
@@ -57,7 +57,7 @@ impl Shell {
                 .child(div().flex_1())
                 .child(history_buttons(model))
                 .child(Separator::vertical().h_4().mx_1())
-                .children(transfer_buttons(model, cx))
+                .children(transfer_buttons(model))
                 .child(Separator::vertical().h_4().mx_1())
                 .child(
                     Button::new("commands")
@@ -182,7 +182,7 @@ fn history_buttons(model: &RepositoryModel) -> impl IntoElement + use<> {
 }
 
 /// Returns the buttons that exchange commits with a remote.
-fn transfer_buttons(model: &RepositoryModel, cx: &App) -> [AnyElement; 3] {
+fn transfer_buttons(model: &RepositoryModel) -> [AnyElement; 3] {
     let is_running = |matches: fn(&Operation) -> bool| {
         model.is_performing(
             |request| matches!(request, Request::Perform(operation) if matches(operation)),
@@ -196,19 +196,8 @@ fn transfer_buttons(model: &RepositoryModel, cx: &App) -> [AnyElement; 3] {
         .filter(|upstream| !upstream.is_gone);
     let ahead = upstream.map_or(0, |upstream| upstream.ahead);
     let behind = upstream.map_or(0, |upstream| upstream.behind);
-    let count = |count: usize| {
-        (count > 0).then(|| {
-            div()
-                .px_1()
-                .min_w(px(16.))
-                .rounded_sm()
-                .bg(cx.theme().primary)
-                .text_color(cx.theme().primary_foreground)
-                .text_size(CAPTION)
-                .text_center()
-                .child(format::digits(count))
-        })
-    };
+    let count =
+        |count: usize| (count > 0).then(|| state_tag(Tag::primary(), format::digits(count)));
     let button = |id: &'static str, icon: IconName| Button::new(id).ghost().small().icon(icon);
     [
         button("fetch", IconName::RefreshCw)
