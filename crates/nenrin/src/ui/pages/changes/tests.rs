@@ -4,15 +4,15 @@ use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
-    Subscription, TestAppContext, Window,
+    InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Render,
+    Styled as _, Subscription, TestAppContext, VisualTestContext, Window,
     base::Root,
     div, px, size,
     test::{TestQueryExt as _, TestWindowExt as _},
 };
 use nenrin_git::{
-    ChangeKind, Control, MergeMode, Operation, Outcome, PatchTarget, RebaseAction, RebaseStep,
-    Repository,
+    ChangeKind, Control, DiffOptions, DiffTarget, MergeMode, Operation, Outcome, PatchTarget,
+    RebaseAction, RebaseStep, Repository,
     testing::{self, TestRepository},
 };
 
@@ -24,9 +24,10 @@ use super::{
 };
 use crate::{
     actions::{self, Commit, Find, UndoOperation, WINDOW_CONTEXT},
-    model::{Destination, RepositoryEvent, RepositoryModel},
+    model::{Destination, RepositoryEvent, RepositoryModel, Snapshot},
     settings::{Settings, Values},
     theme,
+    ui::pages::harness::click,
 };
 
 const LINES: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
@@ -275,6 +276,101 @@ fn delete_discards_only_unstaged_changes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_selection_stays_with_its_file(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    scene.press("down");
+    // Another app changes the list around the selected file.
+    test.write("a-new.txt", "new\n");
+    test.git(&["checkout", "--quiet", "a.txt"]);
+    scene.refresh();
+    assert_eq!(scene.selected(), ["Changes b.txt"]);
+    test.git(&["add", "b.txt"]);
+    scene.refresh();
+    assert_eq!(scene.selected(), ["Staged b.txt"]);
+    test.git(&["reset", "--quiet"]);
+    scene.refresh();
+    assert_eq!(scene.selected(), ["Changes b.txt"]);
+
+    // The selected file has no change any more, and the keys have no target.
+    test.git(&["checkout", "--quiet", "b.txt"]);
+    scene.refresh();
+    assert!(scene.selected().is_empty());
+    scene.press("backspace space");
+    assert_eq!(scene.files(), ["Changes a-new.txt", "Changes src/c.txt"]);
+    // The arrow keys continue at the same place.
+    scene.press("down");
+    assert_eq!(scene.selected(), ["Changes src/c.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_discarded_file_selects_no_other_file(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    scene.press("backspace backspace backspace");
+    assert_eq!(scene.files(), ["Changes b.txt", "Changes src/c.txt"]);
+    scene.press("up");
+    assert_eq!(scene.selected(), ["Changes b.txt"]);
+    scene.press("down backspace up backspace");
+    assert!(scene.files().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_new_list_selects_no_file_before_the_next_key(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    // Another app hides the changes for a moment.
+    let replace_list = |scene: &mut Scene<'_>| {
+        test.git(&["stash", "push", "--quiet"]);
+        scene.refresh();
+        assert!(scene.files().is_empty());
+        test.git(&["stash", "pop", "--quiet"]);
+        scene.refresh();
+    };
+    scene.press("end");
+    replace_list(&mut scene);
+    let files = scene.files();
+    scene.press("backspace space");
+    assert_eq!(scene.files(), files);
+    assert!(scene.selected().is_empty());
+    scene.press("down");
+    assert_eq!(scene.selected(), ["Changes a.txt"]);
+
+    // The next key reaches the message, so the page can show the changes of a file.
+    scene.press("cmd-enter");
+    assert!(scene.is_message_focused());
+    replace_list(&mut scene);
+    assert_eq!(scene.selected(), ["Changes a.txt"]);
+}
+
+#[gpui_kit::test]
+fn the_page_shows_the_first_file_from_another_app(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    scene.act(|window, _| window.activate_window());
+    scene.press("cmd-a backspace");
+    assert!(scene.files().is_empty());
+    assert!(scene.is_list_focused());
+
+    // The user continues in an editor, which can save the file after the user comes back.
+    VisualTestContext::from_window(scene.window, scene.cx).deactivate_window();
+    scene.act(|window, _| window.activate_window());
+    test.write("b.txt", "new\n");
+    scene.refresh();
+    assert_eq!(scene.selected(), ["Changes b.txt"]);
+}
+
+#[gpui_kit::test]
+fn the_last_file_of_a_section_keeps_the_selection(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    scene.press("space space space");
+    assert_eq!(scene.selected(), ["Staged src/c.txt"]);
+    scene.press("space");
+    assert_eq!(staged(&test), ["a.txt", "b.txt"]);
+}
+
+#[gpui_kit::test]
 fn the_row_below_the_pointer_has_buttons(cx: &mut TestAppContext) {
     let test = repository();
     let mut scene = Scene::open(&test, cx);
@@ -396,10 +492,10 @@ fn a_hunk_button_applies_only_its_lines(cx: &mut TestAppContext) {
     assert_eq!(scene.selected(), ["Changes a.txt"]);
     assert_eq!(scene.files().len(), 4);
 
-    // One hunk is left. After it disappears, the next file is selected.
+    // One hunk is left. After it disappears, the file is only in the other section.
     scene.click(hunk_button(0, PatchTarget::Discard));
     assert_eq!(test.read("a.txt").unwrap(), LINES.replace("ten", "TEN"));
-    assert_eq!(scene.selected(), ["Changes b.txt"]);
+    assert_eq!(scene.selected(), ["Staged a.txt"]);
 }
 
 /// Returns a repository with a file that changed in three places, and the lines
@@ -698,6 +794,29 @@ fn the_user_writes_the_result_of_a_conflict(cx: &mut TestAppContext) {
         test.git(&["show", "HEAD:a.txt"]).trim_end(),
         "start\ntwo and three\nend"
     );
+}
+
+#[gpui_kit::test]
+fn the_text_of_a_result_follows_the_text_size(cx: &mut TestAppContext) {
+    fn line_height(scene: &mut Scene<'_>) -> f32 {
+        let page = scene.page.clone();
+        // The first step draws the text with the current settings.
+        scene.act(|window, _| window.refresh());
+        scene.act(|_, cx| {
+            let conflict = page.read(cx).conflict.clone().unwrap();
+            let editor = conflict.read(cx).editor().unwrap().clone();
+            editor.read(cx).line_height(cx).unwrap().as_f32()
+        })
+    }
+
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    let usual = line_height(&mut scene);
+    scene.act(|_, cx| Settings::update(cx, |values| values.text_size = 22));
+    let large = line_height(&mut scene);
+    assert!(large > usual * 1.3, "{usual} {large}");
 }
 
 #[gpui_kit::test]
@@ -1395,6 +1514,40 @@ fn a_commit_without_changes_has_a_way_out(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_page_shows_the_conflict_of_the_next_commit(cx: &mut TestAppContext) {
+    let test = TestRepository::new();
+    let write_both = |text: &str| {
+        test.commit_file("a.txt", text, "Change a");
+        test.commit_file("b.txt", text, "Change b");
+    };
+    write_both("one\n");
+    test.git(&["switch", "--create", "feature"]);
+    write_both("two\n");
+    test.git(&["switch", "main"]);
+    write_both("three\n");
+    test.git(&["switch", "feature"]);
+    test.write("c.txt", "mine\n");
+    let mut scene = Scene::open(&test, cx);
+    // Another app removes the selected file, so the list has no selected file.
+    fs::remove_file(test.repository().root().join("c.txt")).unwrap();
+    scene.refresh();
+    assert!(scene.files().is_empty());
+
+    rebase(&mut scene);
+    assert_eq!(scene.selected(), ["Conflicts a.txt"]);
+    scene.click("use-theirs");
+    scene.click("perform");
+    assert_eq!(scene.selected(), ["Staged a.txt"]);
+    scene.click("continue");
+    assert_eq!(scene.selected(), ["Conflicts b.txt"]);
+    assert!(scene.has("use-theirs"));
+    // The keys that meant the previous file change nothing.
+    let state = test.git(&["status", "--porcelain"]);
+    scene.press("backspace space");
+    assert_eq!(test.git(&["status", "--porcelain"]), state);
+}
+
+#[gpui_kit::test]
 fn a_commit_of_the_user_completes_a_step(cx: &mut TestAppContext) {
     let test = two_commits(true);
     let mut scene = Scene::open(&test, cx);
@@ -1585,4 +1738,53 @@ fn a_long_list_follows_the_keyboard(cx: &mut TestAppContext) {
     assert!(is_drawn(&mut scene));
     scene.press("cmd-a space");
     assert_eq!(staged(&test).len(), 200);
+}
+
+#[gpui_kit::test]
+fn a_click_reaches_the_files_that_the_user_sees(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    // The other files disappear or appear before the click.
+    test.git(&["checkout", "--quiet", "b.txt"]);
+    test.write("new.txt", "new\n");
+    let change = |scene: &mut Scene<'_>, id: ElementId| {
+        let snapshot = Snapshot::read(test.repository()).unwrap();
+        let (page, model) = (scene.page.clone(), scene.model.clone());
+        scene.act(|window, cx| {
+            let position = window.find(id).bounds().center();
+            model.update(cx, |model, _| model.set_snapshot(snapshot));
+            page.update(cx, |page, cx| page.update_rows(cx));
+            click(position, MouseButton::Left, window, cx);
+        });
+    };
+    change(&mut scene, ("file", 2_usize).into());
+    assert_eq!(scene.selected(), ["Changes a.txt"]);
+
+    test.write("other.txt", "new\n");
+    change(&mut scene, "stage-all".into());
+    assert_eq!(staged(&test), ["a.txt", "new.txt", "src/c.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_click_reaches_the_lines_that_the_user_sees(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    test.write("a.txt", LINES.replace("two", "TWO"));
+    let target = DiffTarget::Unstaged {
+        path: "a.txt".into(),
+    };
+    let file = test
+        .repository()
+        .diff(&target, DiffOptions::default())
+        .unwrap();
+    let page = scene.page.clone();
+    scene.act(|window, cx| {
+        let button = window.find(hunk_button(0, PatchTarget::Discard));
+        let position = button.bounds().center();
+        let diff = page.read(cx).diff.clone();
+        let targets = vec![PatchTarget::Discard, PatchTarget::Stage];
+        diff.update(cx, |diff, cx| diff.set_file(file, targets, cx));
+        click(position, MouseButton::Left, window, cx);
+    });
+    assert_eq!(test.read("a.txt").unwrap(), LINES.replace("two", "TWO"));
 }

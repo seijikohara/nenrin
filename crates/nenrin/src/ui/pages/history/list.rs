@@ -9,8 +9,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
     bounds,
     component::{
-        ActiveTheme as _, button::Button, h_flex, list::ListItem, menu::ContextMenuExt as _,
-        scroll::Scrollbar, tooltip::Tooltip,
+        ActiveTheme as _, button::Button, h_flex, menu::ContextMenuExt as _, scroll::Scrollbar,
+        tooltip::Tooltip,
     },
     div, point,
     prelude::FluentBuilder as _,
@@ -35,7 +35,10 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::commits::commit_menu,
-        elements::{Placeholder, caption, code, copy, reading},
+        elements::{
+            caption, code, copy, empty_actions, explained, item_row, list_item, one_line,
+            one_line_caption, reading,
+        },
         selection::Selection,
     },
 };
@@ -311,7 +314,8 @@ impl CommitList {
         if let Some(previous) = self.previous.take() {
             let before = self.selection.clone();
             self.selection.update(&previous, &self.rows.ids);
-            if self.selection.is_empty() {
+            // The user can select a commit before the list contains it.
+            if previous.is_empty() && self.selection.is_empty() {
                 self.select_first(cx);
             } else if self.selection != before {
                 cx.emit(ListEvent::Selected);
@@ -483,9 +487,7 @@ impl CommitList {
     fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let connection = self.connects_changes().then_some(Half::Lower);
         let files = format::count(self.changes, "file");
-        ListItem::new("changes")
-            .role(Role::ListItem)
-            .accessibility_label(format!("Uncommitted changes in {files}"))
+        list_item("changes", format!("Uncommitted changes in {files}"), false)
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()
@@ -514,7 +516,7 @@ impl CommitList {
                             ))
                     }))
                     .child(div().flex_none().child("Uncommitted changes"))
-                    .child(caption(files, cx)),
+                    .child(one_line_caption("files", files, cx)),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 let page = Destination::Page(Page::Changes);
@@ -523,11 +525,14 @@ impl CommitList {
             .into_any_element()
     }
 
+    /// Shows a commit. No component of GPUI Kit draws a graph beside its rows, and a uniform list
+    /// draws only the visible rows of a long history.
     fn render_commit(
         &self,
         index: usize,
         columns: Columns,
         now: i64,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let commit = &self.rows.commits[index];
@@ -561,21 +566,14 @@ impl CommitList {
                     }),
             )
             .when(!labels.is_empty(), |this| {
-                this.child(labels::row(labels, limit, cx))
+                this.child(labels::row(labels, limit))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(commit.subject.clone())),
-            )
+            .child(one_line("subject", SharedString::from(commit.subject.clone())).flex_1())
             .when(columns.author, |this| {
                 this.child(
-                    caption(author.clone(), cx)
+                    one_line_caption("author", author.clone(), cx)
                         .flex_none()
-                        .w(AUTHOR_WIDTH)
-                        .truncate(),
+                        .w(AUTHOR_WIDTH),
                 )
             })
             .when(columns.age, |this| {
@@ -599,10 +597,11 @@ impl CommitList {
                 )
             });
         let this = cx.weak_entity();
-        ListItem::new(("commit", index))
-            .role(Role::ListItem)
-            .accessibility_label(format!("{}, {author}, {age}", commit.subject))
-            .selected(self.selection.contains(&id))
+        let label = format!("{}, {author}, {age}", commit.subject);
+        // VoiceOver follows only one of the selected rows.
+        let is_current = self.focus.is_focused(window) && self.selection.cursor() == Some(&id);
+        let row = list_item(("commit", index), label, self.selection.contains(&id))
+            .when(is_current, |this| this.aria_active_descendant())
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()
@@ -624,7 +623,8 @@ impl CommitList {
                     this.selection.select_for_menu(id);
                     this.change_selection(cx);
                 }),
-            )
+            );
+        item_row(index, id, row)
             .context_menu(move |menu, _, cx| {
                 let Some(this) = this.upgrade() else {
                     return menu;
@@ -664,7 +664,7 @@ impl CommitList {
         let now = format::now();
         range
             .map(|row| match row.checked_sub(offset) {
-                Some(index) => self.render_commit(index, columns, now, cx),
+                Some(index) => self.render_commit(index, columns, now, window, cx),
                 None => self.render_changes(cx),
             })
             .collect()
@@ -679,40 +679,48 @@ impl CommitList {
             };
             return reading(text, cx).into_any_element();
         }
-        let placeholder = match (&self.end, &self.query.filter) {
+        let content = match (&self.end, &self.query.filter) {
             (End::Failed(error), _) => {
-                Placeholder::new(IconName::CircleAlert, "Git cannot show the commits")
-                    .explanation(error.clone())
+                let title = "Git cannot show the commits";
+                explained(IconName::CircleAlert, title, error.clone())
             }
-            (End::Stopped, _) => Placeholder::new(IconName::Search, "You stopped the search")
-                .explanation("Nenrin found no commit until then."),
+            (End::Stopped, _) => explained(
+                IconName::Search,
+                "You stopped the search",
+                "Nenrin found no commit until then.",
+            ),
             (End::Complete, Filter::None) => {
-                Placeholder::new(IconName::GitGraph, "There are no commits")
-                    .explanation("The first commit of your changes starts the history.")
-                    .action(
-                        Button::new("show-changes")
-                            .label("Show the changes")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let page = Destination::Page(Page::Changes);
-                                this.model.update(cx, |model, cx| model.show(page, cx));
-                            })),
-                    )
-            }
-            (End::Complete, Filter::Text(_)) => {
-                Placeholder::new(IconName::Search, "No commit matches").explanation(
-                    "The search compares the message, the author, and the start of the ID.",
+                let show = Button::new("show-changes")
+                    .outline()
+                    .label("Show the changes")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let page = Destination::Page(Page::Changes);
+                        this.model.update(cx, |model, cx| model.show(page, cx));
+                    }));
+                explained(
+                    IconName::GitGraph,
+                    "There are no commits",
+                    "The first commit of your changes starts the history.",
                 )
+                .content(empty_actions([show]))
             }
-            (End::Complete, Filter::Path(_)) => {
-                Placeholder::new(IconName::Search, "No commit changes this file")
-                    .explanation("Write the complete path from the folder of the repository.")
-            }
-            (End::Complete, Filter::Content(_)) => {
-                Placeholder::new(IconName::Search, "No commit adds or removes this text")
-                    .explanation("The search distinguishes upper case and lower case.")
-            }
+            (End::Complete, Filter::Text(_)) => explained(
+                IconName::Search,
+                "No commit matches",
+                "The search compares the message, the author, and the start of the ID.",
+            ),
+            (End::Complete, Filter::Path(_)) => explained(
+                IconName::Search,
+                "No commit changes this file",
+                "Write the complete path from the folder of the repository.",
+            ),
+            (End::Complete, Filter::Content(_)) => explained(
+                IconName::Search,
+                "No commit adds or removes this text",
+                "The search distinguishes upper case and lower case.",
+            ),
         };
-        placeholder.render(cx).into_any_element()
+        content.into_any_element()
     }
 }
 

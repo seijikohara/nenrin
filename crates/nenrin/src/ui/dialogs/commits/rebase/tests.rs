@@ -151,3 +151,38 @@ fn the_first_commit_can_change(cx: &mut TestAppContext) {
     window.click("Rebase");
     assert_eq!(subjects(&test, "main"), "New Base B");
 }
+
+#[gpui_kit::test]
+fn the_letters_belong_to_an_open_menu(cx: &mut TestAppContext) {
+    let (test, base) = commits();
+    let mut window = TestWindow::new(test.repository(), cx);
+    window.open(|model, window, cx| open(model, Some(base), window, cx));
+    window.click_id(("choice", 1_usize));
+    // No item of the menu starts with the letter.
+    window.press("r");
+    window.press("escape");
+    assert!(window.has("Keep: B"));
+    window.press("r");
+    assert!(window.has("Edit message: B"));
+}
+
+#[gpui_kit::test]
+fn the_smallest_window_has_space_for_the_dialog(cx: &mut TestAppContext) {
+    let (test, base) = commits();
+    test.git(&["switch", "--quiet", "--create", "feature"]);
+    for number in 1..=VISIBLE_ROWS {
+        test.commit(&format!("Commit {number}"));
+    }
+    test.git(&["switch", "--quiet", "main"]);
+    test.git(&["merge", "--quiet", "--no-ff", "--no-edit", "feature"]);
+    let mut window = TestWindow::new(test.repository(), cx);
+    window.shrink();
+    window.open(|model, window, cx| open(model, Some(base), window, cx));
+    // The warning about the merge and the field for a message need the largest height.
+    window.press("end");
+    window.press("s");
+    assert_eq!(window.unreachable(), [""; 0]);
+    let field = window.place("Message");
+    let result = window.place("11 commits become 10.");
+    assert!(field.bottom() <= result.top(), "{field:?} {result:?}");
+}

@@ -4,13 +4,13 @@ use std::{ops::Range, path::Path};
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Rems, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    ParentElement as _, Rems, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
+        description_list::DescriptionList,
         h_flex,
-        list::ListItem,
         menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
         resizable::{resizable_panel, v_resizable},
         scroll::{ScrollableElement as _, Scrollbar},
@@ -32,7 +32,10 @@ use crate::{
     model::{Destination, RepositoryModel},
     theme::{BODY, CAPTION, TITLE},
     ui::{
-        elements::{Placeholder, caption, code, copy, icon_button, reading},
+        elements::{
+            caption, copy, empty, explained, icon_button, list_item, one_line, one_line_caption,
+            reading,
+        },
         pages::history::{files, labels::label, message::message},
     },
 };
@@ -42,7 +45,8 @@ const FILE_HEIGHT: f32 = 28.;
 const MESSAGE_SHARE: f32 = 0.45;
 const FILES_HEIGHT: f32 = 168.;
 const FILES_HEIGHTS: (f32, f32) = (72., 600.);
-const FIELD_WIDTH: Rems = rems(5.);
+/// The width of the names in the lists of facts.
+const NAME_WIDTH: Rems = rems(5.5);
 
 impl Details {
     fn render_commit(&self, details: &CommitDetails, cx: &mut Context<Self>) -> Div {
@@ -51,11 +55,11 @@ impl Details {
         let author = person("Author", &commit.author, commit.authored_at, cx);
         let committer = (*commit.author != details.committer)
             .then(|| person("Committer", &details.committer, commit.committed_at, cx));
-        let hash = field("Commit", cx)
+        let hash = h_flex()
+            .gap_2()
             .child(
-                code(id.to_string(), cx)
-                    .min_w_0()
-                    .truncate()
+                one_line("id", id.to_string())
+                    .font_family(cx.theme().mono_font_family.clone())
                     .text_size(CAPTION),
             )
             .child(
@@ -77,6 +81,7 @@ impl Details {
                     this.show_page(Destination::Commit(parent), cx);
                 }))
         });
+        let parents = h_flex().flex_wrap().gap_x_3().children(parents);
         let name = if commit.parents.len() > 1 {
             "Parents"
         } else {
@@ -86,7 +91,7 @@ impl Details {
             .gap_3()
             .child(title(&commit.subject))
             .when(!self.labels.is_empty(), |this| {
-                let labels = self.labels.iter().map(|name| label(name, cx));
+                let labels = self.labels.iter().map(label);
                 this.child(h_flex().flex_wrap().gap_1().children(labels))
             })
             .when(!details.body.is_empty(), |this| {
@@ -97,23 +102,19 @@ impl Details {
                         .child(message(&details.body, cx)),
                 )
             })
-            .child(
-                v_flex()
-                    .text_size(BODY)
-                    .child(author)
-                    .children(committer)
-                    .child(hash)
-                    .when(!commit.parents.is_empty(), |this| {
-                        let parents = h_flex().flex_wrap().gap_x_3().children(parents);
-                        this.child(field(name, cx).child(parents))
-                    }),
-            )
+            .child(facts(
+                std::iter::once(author)
+                    .chain(committer)
+                    .chain([("Commit", hash)])
+                    .chain((!commit.parents.is_empty()).then_some((name, parents))),
+            ))
     }
 
     fn render_range(&self, from: &Commit, to: &Commit, cx: &mut Context<Self>) -> Div {
         let side = |name: &'static str, commit: &Commit, cx: &mut Context<Self>| {
             let id = commit.id;
-            field(name, cx)
+            let value = h_flex()
+                .gap_2()
                 .child(
                     Button::new(name)
                         .link()
@@ -127,19 +128,16 @@ impl Details {
                             this.show_page(Destination::Commit(id), cx);
                         })),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(commit.subject.clone())),
-                )
+                .child(one_line(
+                    "subject",
+                    SharedString::from(commit.subject.clone()),
+                ));
+            (name, value)
         };
-        v_flex().gap_3().child(title("Compare two commits")).child(
-            v_flex()
-                .text_size(BODY)
-                .child(side("From", from, cx))
-                .child(side("To", to, cx)),
-        )
+        v_flex()
+            .gap_3()
+            .child(title("Compare two commits"))
+            .child(facts([side("From", from, cx), side("To", to, cx)]))
     }
 
     fn show_page(&self, destination: Destination, cx: &mut Context<Self>) {
@@ -208,20 +206,21 @@ impl Details {
             }))
     }
 
+    /// Shows the changed files. A uniform list draws only the visible rows of a large commit.
     fn render_file_rows(
         &mut self,
         range: Range<usize>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         range
             .map(|index| {
                 let file = &self.files[index];
                 let menu = self.file_menu(file);
-                ListItem::new(("file", index))
-                    .role(Role::ListItem)
-                    .accessibility_label(files::description(file))
-                    .selected(self.selected == Some(index))
+                let is_selected = self.selected == Some(index);
+                let is_current = self.focus.is_focused(window) && is_selected;
+                list_item(("file", index), files::description(file), is_selected)
+                    .when(is_current, |this| this.aria_active_descendant())
                     // The element with the menu does not stretch the row.
                     .w_full()
                     .h(px(FILE_HEIGHT))
@@ -330,7 +329,7 @@ impl Details {
                     )
                     .child(path_text(&file.path).flex_none().max_w(relative(0.5)))
                     .children(file.lines.map(|lines| files::changed_lines(lines, cx)))
-                    .child(caption(subject, cx).flex_1().min_w_0().truncate())
+                    .child(one_line_caption("subject", subject, cx).flex_1())
                     .child(caption(position, cx).flex_none())
                     .child(
                         icon_button("previous-file", IconName::ChevronUp, "Previous file")
@@ -346,23 +345,24 @@ impl Details {
             .child(div().flex_1().min_h_0().child(self.diff.clone()))
     }
 
-    fn render_placeholder(&self, cx: &App) -> Div {
+    fn render_empty(&self, cx: &App) -> AnyElement {
         if let Some(error) = &self.error {
-            return Placeholder::new(IconName::CircleAlert, "Git cannot show the commit")
-                .explanation(error.clone())
-                .render(cx);
+            let title = "Git cannot show the commit";
+            return explained(IconName::CircleAlert, title, error.clone()).into_any_element();
         }
         match self.subject {
             Subject::Nothing => {
-                Placeholder::new(IconName::GitCommitHorizontal, "No commit is selected").render(cx)
+                empty(IconName::GitCommitHorizontal, "No commit is selected").into_any_element()
             }
-            Subject::Many(count) => Placeholder::new(
+            Subject::Many(count) => explained(
                 IconName::GitCommitHorizontal,
                 format!("{} are selected", format::count(count, "commit")),
+                "Select one commit to see its changes, or two commits to compare them.",
             )
-            .explanation("Select one commit to see its changes, or two commits to compare them.")
-            .render(cx),
-            Subject::Commit(_) | Subject::Range { .. } => reading("Reading the commit…", cx),
+            .into_any_element(),
+            Subject::Commit(_) | Subject::Range { .. } => {
+                reading("Reading the commit…", cx).into_any_element()
+            }
         }
     }
 }
@@ -375,28 +375,31 @@ fn title(text: &str) -> Div {
         .child(SharedString::from(text.to_owned()))
 }
 
-/// Returns a row with a name. The caller adds the value.
-fn field(name: &'static str, cx: &App) -> Div {
-    h_flex()
-        .min_h_6()
-        .min_w_0()
-        .gap_2()
-        .child(caption(name, cx).flex_none().w(FIELD_WIDTH))
+/// Shows names with their values in two columns.
+fn facts(facts: impl IntoIterator<Item = (&'static str, Div)>) -> DescriptionList {
+    let list = DescriptionList::horizontal()
+        .small()
+        .columns(1)
+        .bordered(false)
+        .label_width(NAME_WIDTH);
+    facts.into_iter().fold(list, |list, (name, value)| {
+        // Both columns start at the same line.
+        let name = h_flex().h_6().text_size(CAPTION).child(name);
+        let value = value.min_h_6().min_w_0().text_size(BODY);
+        list.item(name.into_any_element(), value.into_any_element(), 1)
+    })
 }
 
 /// Shows a person, and below the time of the work.
-fn person(name: &'static str, person: &Person, time: i64, cx: &App) -> Div {
-    let email = caption(person.email.clone(), cx).min_w_0().truncate();
+fn person(name: &'static str, person: &Person, time: i64, cx: &App) -> (&'static str, Div) {
+    let email = one_line_caption(name, person.email.clone(), cx);
     let person = div()
         .flex_none()
         .child(SharedString::from(person.name.clone()));
-    field(name, cx).items_start().py_0p5().child(
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .child(h_flex().gap_2().child(person).child(email))
-            .child(caption(format::date_time(time), cx)),
-    )
+    let value = v_flex()
+        .child(h_flex().min_h_6().gap_2().child(person).child(email))
+        .child(caption(format::date_time(time), cx));
+    (name, value)
 }
 
 /// Returns the bar above a difference. The difference has its own border.
@@ -404,13 +407,10 @@ fn bar() -> Div {
     h_flex().flex_none().h_10().gap_2()
 }
 
-fn path_text(path: &Path) -> Div {
-    div()
-        .min_w_0()
-        .truncate()
+fn path_text(path: &Path) -> Stateful<Div> {
+    one_line("path", path.display().to_string())
         .text_size(BODY)
         .font_medium()
-        .child(path.display().to_string())
 }
 
 fn copy_path(path: &Path, window: &mut Window, cx: &mut App) {
@@ -433,11 +433,11 @@ impl Render for Details {
             Some(Content::Commit(details)) => self.render_commit(details, cx),
             Some(Content::Range { from, to }) => self.render_range(from, to, cx),
             None => {
-                let placeholder = self.render_placeholder(cx);
+                let content = self.render_empty(cx);
                 return self
                     .focusable(cx)
                     .size_full()
-                    .child(placeholder)
+                    .child(content)
                     .into_any_element();
             }
         };

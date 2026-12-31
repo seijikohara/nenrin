@@ -3,12 +3,11 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, Render,
+    SharedString, Window,
     component::{
         input::{Input, InputState, Textarea, TextareaState},
         menu::{PopupMenu, PopupMenuItem},
-        v_flex,
     },
 };
 use nenrin_git::Operation;
@@ -16,12 +15,11 @@ use nenrin_git::Operation;
 use super::{
     Form, Style,
     branches::{copy_item, create_item, perform, read_revision},
-    check_name, field, hint, open_form,
+    check_name, field, fields, open_form,
 };
 use crate::{
     assets::IconName,
     model::{RepositoryModel, Snapshot},
-    ui::held_keys,
 };
 
 /// The rows of the message without text, and the most rows before it scrolls.
@@ -127,25 +125,19 @@ impl Form for CreateTag {
 }
 
 impl Render for CreateTag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_4()
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fields()
             .child(field("Name", Input::new(&self.name).aria_label("Name")))
             .child(field(
                 "Commit",
                 Input::new(&self.target).aria_label("Commit"),
             ))
             .child(
-                v_flex()
-                    .gap_1p5()
-                    .child(field(
-                        "Message",
-                        held_keys::long_text(Textarea::new(&self.message).aria_label("Message")),
-                    ))
-                    .child(hint(
-                        "A tag with a message also records its author and its date.",
-                        cx,
-                    )),
+                field(
+                    "Message",
+                    Textarea::new(&self.message).aria_label("Message"),
+                )
+                .description("A tag with a message also records its author and its date."),
             )
     }
 }

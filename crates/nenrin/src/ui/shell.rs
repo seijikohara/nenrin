@@ -7,8 +7,8 @@ use std::{
 
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, Styled as _, Subscription, Task, Window,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    PathPromptOptions, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window,
     component::{
         ActiveTheme as _, WindowExt as _, input,
         resizable::{h_resizable, resizable_panel},
@@ -21,7 +21,7 @@ use gpui_kit::{
 use nenrin_git::{Error, Git, JournalEntry, Operation, Repository};
 
 use super::{
-    dialogs, notices,
+    dialogs, held_keys, notices,
     pages::{ChangesPage, DraftChanged, HistoryPage, StashesPage, UndoPage, WorktreesPage},
     sidebar::Sidebar,
 };
@@ -129,6 +129,7 @@ impl Shell {
                 }
             }),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            cx.on_focus_lost(window, Self::keep_focus),
         ];
         let shell = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -543,13 +544,17 @@ impl Shell {
             | Destination::Repository(_) => Page::History,
         };
         open.page = page;
-        open.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_page(page, cx));
+        let keeps_focus = open.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_page(page, cx);
+            sidebar.take_keeps_focus()
+        });
         if page == Page::History {
             open.history
                 .update(cx, |history, cx| history.show(destination, window, cx));
         }
-        self.focus_page(window, cx);
+        if !keeps_focus {
+            self.focus_page(window, cx);
+        }
         cx.notify();
     }
 
@@ -560,6 +565,36 @@ impl Shell {
     fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &self.open {
             open.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    /// Gives the focus to the window itself after the element with the focus disappeared.
+    /// The keys of the window need an element with the focus.
+    ///
+    /// The page does not get the focus. A second Return key would start an operation of
+    /// the page that the user did not select.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A dialog keeps the focus itself.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.focus.focus(window, cx);
+        // GPUI ignores a request to draw while it draws.
+        window.defer(cx, |window, _| window.refresh());
+    }
+
+    /// Returns from the window to the list of the page with an arrow key.
+    fn return_to_page(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        let is_arrow = matches!(key.key.as_str(), "up" | "down") && !key.modifiers.modified();
+        if is_arrow && self.focus.is_focused(window) {
+            cx.stop_propagation();
+            self.focus_page(window, cx);
         }
     }
 
@@ -710,6 +745,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The repeats of the undo keys change only the text of a field.
+        if held_keys::is_repeat(cx) {
+            return;
+        }
         let Some(model) = self.model().cloned() else {
             return;
         };
@@ -988,7 +1027,11 @@ impl Shell {
                     .size_range(px(SIDEBAR_WIDTHS.0)..px(SIDEBAR_WIDTHS.1))
                     .child(open.sidebar.clone()),
             )
-            .child(resizable_panel().child(page))
+            .child(
+                resizable_panel()
+                    .size_range(open.min_width(window, cx)..Pixels::MAX)
+                    .child(page),
+            )
             .into_any_element()
     }
 }
@@ -1002,6 +1045,13 @@ impl Open {
             Page::Stashes => self.stashes.clone().into(),
             Page::Undo => self.undo.clone().into(),
         }
+    }
+
+    /// Returns the smallest width for a page, so a wide sidebar does not push the buttons of the
+    /// page out of the window. The changes page needs the most space. The other pages use the same
+    /// width, so the sidebar does not change when the user opens another page.
+    fn min_width(&self, window: &Window, cx: &App) -> Pixels {
+        self.changes.read(cx).min_width(window)
     }
 
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -1029,6 +1079,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (background, foreground, accent) = (theme.background, theme.foreground, theme.primary);
+        let radius = theme.radius_lg;
         let has_git = matches!(self.git, GitState::Found(_));
         let has_repository = self.open.is_some();
         let content = v_flex()
@@ -1039,6 +1090,7 @@ impl Render for Shell {
             .size_full()
             .bg(background)
             .text_color(foreground)
+            .on_key_down(cx.listener(Self::return_to_page))
             .on_drop(cx.listener(Self::open_dropped));
         let content = Self::add_app_commands(content, cx);
         let content = if has_git {
@@ -1056,7 +1108,7 @@ impl Render for Shell {
             .cloned()
             .map(|model| self.render_status_bar(&model, cx));
         content
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -1069,7 +1121,7 @@ impl Render for Shell {
                     .absolute()
                     .inset_2()
                     .invisible()
-                    .rounded_lg()
+                    .rounded(radius)
                     .border_2()
                     .border_color(accent)
                     .bg(accent.opacity(0.12))
@@ -1125,6 +1177,34 @@ fn ask_with_dialogs(git: Git) -> Git {
         }
     }
 }
+
+#[cfg(test)]
+impl Shell {
+    pub(super) fn sidebar(&self) -> Entity<Sidebar> {
+        self.open.as_ref().unwrap().sidebar.clone()
+    }
+
+    pub(super) fn stashes(&self) -> Entity<StashesPage> {
+        self.open.as_ref().unwrap().stashes.clone()
+    }
+
+    pub(super) fn undo_history(&self) -> Entity<UndoPage> {
+        self.open.as_ref().unwrap().undo.clone()
+    }
+
+    pub(super) fn worktrees(&self) -> Entity<WorktreesPage> {
+        self.open.as_ref().unwrap().worktrees.clone()
+    }
+}
+
+#[cfg(test)]
+mod focus_tests;
+
+#[cfg(test)]
+mod small_tests;
+
+#[cfg(test)]
+mod voiceover_tests;
 
 #[cfg(test)]
 mod tests {

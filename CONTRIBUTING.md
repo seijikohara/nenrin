@@ -24,6 +24,7 @@ You need [rustup](https://rustup.rs) and the Xcode Command Line Tools, which con
 - **Missing tools:** If the build fails with `xcrun: error: invalid active developer path`, run `xcode-select --install`.
 - **Images:** The example `screenshots` renders the window with an invented repository, so the example does not record your screen.
 - **More images:** With the option `--all`, the example also renders the states that the documentation does not show. Use another folder for the additional images.
+- **Smallest window:** With the option `--smallest`, the example renders all states in the smallest window with the largest text. Use the images to find controls outside the window.
 
 ## Source code
 
@@ -113,6 +114,8 @@ flowchart TD
 | `nenrin/src/quit.rs` | The answer to macOS whether the app can quit |
 | `nenrin/src/ui/pages` | One module for each page |
 | `nenrin/src/ui/dialogs` | The dialogs with the options of an operation |
+| `nenrin/src/ui/held_keys.rs` | The keys that must not start an operation: the repeats of a held key, and the keys for the rows behind a menu |
+| `nenrin/src/ui/selection.rs` | The selected rows of a list, which stay selected after a change of the list |
 | `nenrin/src/ui/shell.rs` | The window, which connects the pages, the sidebar, and the dialogs |
 
 ### Files that build and publish the app
@@ -137,6 +140,7 @@ flowchart TD
 - **No password in the app:** Never store or log an answer that the user enters for Git or SSH.
 - **Only temporary repositories in tests:** Use `TestRepository` from `nenrin_git/src/testing.rs`. A test must not read the repositories or the Git configuration of the developer.
 - **Invented names in tests and images:** Never add real names, addresses, or repositories.
+- **The item that the user sees:** A click can arrive after a change of the list and before the next drawing. Use the ID of the drawn item, and never the number of the row.
 - **The same facts in the documentation:** If you change a label, a shortcut, or the undo of an operation, also change the [user guide](docs/guide.md).
 - **A reason for each `unsafe` block:** Describe in a `SAFETY` comment why the call is correct.
 

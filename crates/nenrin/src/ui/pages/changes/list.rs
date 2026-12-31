@@ -10,7 +10,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Input,
-        list::ListItem,
         menu::ContextMenuExt as _,
         scroll::Scrollbar,
         tooltip::Tooltip,
@@ -34,7 +33,7 @@ use crate::{
     assets::IconName,
     format,
     theme::{BODY, CAPTION, change_color},
-    ui::elements::{caption, icon_button, quiet_icon},
+    ui::elements::{caption, icon_button, item_row, list_item, quiet_icon},
 };
 
 const ROW_HEIGHT: f32 = 28.;
@@ -178,6 +177,8 @@ impl ChangesPage {
         } else {
             "shown"
         };
+        // The button changes the files that the user sees, also after an update of the list.
+        let rows = self.rows.clone();
         h_flex()
             .id(("section", index))
             .h(px(ROW_HEIGHT))
@@ -204,13 +205,14 @@ impl ChangesPage {
                 .h_6()
                 .label(format!("{} {scope}", command.label()))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    let files: Vec<FileRow> =
-                        this.rows.iter().filter_map(Row::file).cloned().collect();
+                    let files: Vec<FileRow> = rows.iter().filter_map(Row::file).cloned().collect();
                     this.run(command, &files, window, cx);
                 }))
             }))
     }
 
+    /// Shows a changed file. The list of GPUI Kit knows its selected row only by its position, so a
+    /// uniform list draws only the visible rows, and the page keeps the keys of the selected files.
     fn render_file_row(
         &self,
         index: usize,
@@ -227,20 +229,20 @@ impl ChangesPage {
                 .is_some_and(|other| self.selection.contains(&other.key))
         };
         let is_hovered = self.hovered == Some(index);
-        let item = ListItem::new(("file", index))
+        let label = format!("{}, {}", file.mark.name(), key.path.display());
+        let item = list_item(("file", index), label, is_selected)
             .size_full()
             .px_2()
             .py_0()
             .rounded(cx.theme().radius)
             .text_size(BODY)
             .overflow_hidden()
-            .selected(is_selected)
             .secondary_selected(is_cursor)
+            .when(is_cursor, |this| this.aria_active_descendant())
             .selected_neighbors(
                 is_neighbor_selected(index.checked_sub(1)),
                 is_neighbor_selected(index.checked_add(1)),
             )
-            .accessibility_label(format!("{}, {}", file.mark.name(), key.path.display()))
             .child(
                 h_flex()
                     .size_full()
@@ -256,13 +258,18 @@ impl ChangesPage {
                 let key = key.clone();
                 move |this, event: &ClickEvent, window, cx| {
                     this.focus.focus(window, cx);
+                    // The file can be gone since the latest drawing.
+                    if !this.order.contains(&key) {
+                        return;
+                    }
                     let modifiers = event.modifiers();
                     this.select(|rows, order| rows.click(key.clone(), modifiers, order), cx);
                 }
             }));
         let description = description(file);
         let this = cx.weak_entity();
-        div()
+        let item_key = format!("{} {}", key.section.label(), key.path.display());
+        let row = div()
             .id(("row", index))
             .h(px(ROW_HEIGHT))
             .w_full()
@@ -276,11 +283,11 @@ impl ChangesPage {
                     this.hovered = None;
                 }
                 cx.notify();
-            }))
-            .context_menu(move |menu, window, cx| match this.upgrade() {
-                Some(this) => this.update(cx, |this, cx| this.open_menu(&key, menu, window, cx)),
-                None => menu,
-            })
+            }));
+        item_row(index, item_key, row).context_menu(move |menu, window, cx| match this.upgrade() {
+            Some(this) => this.update(cx, |this, cx| this.open_menu(&key, menu, window, cx)),
+            None => menu,
+        })
     }
 
     /// Shows the commands for the row below the pointer. They ignore the other

@@ -6,24 +6,25 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    App, AppContext as _, Axis, Context, Entity, Focusable as _, Image, ImageFormat, IntoElement,
+    ParentElement as _, Rems, Render, SharedString, Styled as _, Subscription, Window,
     component::{
-        Disableable as _, IndexPath, Sizable as _, StyledExt as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
-        dialog::{DialogEntrance, DialogFooter},
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+        button::Button,
+        dialog::DialogEntrance,
         h_flex,
-        select::{Select, SelectEvent, SelectItem, SelectState},
-        switch::Switch,
-        tab::{Tab, TabBar},
+        radio::{Radio, RadioGroup},
+        setting::{
+            AnySettingField, SettingField, SettingGroup, SettingItem, SettingPage,
+            Settings as Pages, SettingsState,
+        },
         v_flex,
     },
-    div, img, px,
+    div, img, px, rems,
 };
 use nenrin_macos::{EDITORS, TERMINALS};
 
-use super::{WIDTH, close_button, hint};
+use super::hint;
 use crate::{
     actions::WEBSITE,
     assets::IconName,
@@ -45,260 +46,200 @@ const THIRD_PARTY_LICENSES: &str = "../Resources/ThirdPartyLicenses.txt";
 
 const ABOUT_WIDTH: f32 = 360.;
 const ICON_SIZE: f32 = 80.;
-/// The width of the lists of apps and modes.
-const SELECT_WIDTH: f32 = 184.;
+/// The width of the settings.
+const WIDTH: f32 = 760.;
+/// The height of the pages with the settings. The smallest window has room for
+/// the pages and for the largest title.
+const HEIGHT: f32 = 360.;
+/// The width of the list with the pages. The width follows the size of the text.
+const PAGE_LIST_WIDTH: Rems = rems(11.5);
+const DIFF_LAYOUTS: [(DiffLayout, &str); 2] = [
+    (DiffLayout::Unified, "Unified"),
+    (DiffLayout::Split, "Split"),
+];
 
 static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     let image = include_bytes!("../../../../../docs/images/icon.png");
     Arc::new(Image::from_bytes(ImageFormat::Png, image.to_vec()))
 });
 
-/// An item in a list of the settings.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Choice<T> {
-    label: &'static str,
-    value: T,
-}
-
-impl<T: Clone + PartialEq> SelectItem for Choice<T> {
-    type Value = T;
-
-    fn title(&self) -> SharedString {
-        self.label.into()
-    }
-
-    fn value(&self) -> &T {
-        &self.value
-    }
-
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div().text_size(BODY).child(self.label)
-    }
-}
-
-type Choices<T> = Entity<SelectState<Vec<Choice<T>>>>;
-
-/// The fields of the settings. Every change applies at once.
+/// The settings. Every change applies at once.
 struct SettingsView {
-    pull: Choices<Pull>,
-    /// The identifiers of the installed apps.
-    terminal: Choices<&'static str>,
-    editor: Choices<&'static str>,
-    has_editor: bool,
+    pages: Entity<SettingsState>,
+    /// The installed apps.
+    terminals: Vec<nenrin_macos::App>,
+    editors: Vec<nenrin_macos::App>,
     _changes: Subscription,
 }
 
 /// Shows the settings.
 pub fn open(window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| SettingsView::new(window, cx));
+    let pages = cx.new(|cx| SettingsState::new(window, cx));
+    let view = cx.new(|cx| SettingsView {
+        pages: pages.clone(),
+        terminals: nenrin_macos::installed(TERMINALS),
+        editors: nenrin_macos::installed(EDITORS),
+        _changes: cx.observe_global::<Settings>(|_, cx| cx.notify()),
+    });
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .title("Settings")
             .w(px(WIDTH))
             .entrance(DialogEntrance::FadeSlide)
+            // The Return key in the search must not close the dialog.
+            .on_ok(|_, _, _| false)
             .child(view.clone())
-            .footer(DialogFooter::new().child(close_button("done", "Done").primary()))
+    });
+    // The dialog takes the focus when it appears for the first time.
+    window.defer(cx, move |window, cx| {
+        pages.focus_handle(cx).focus(window, cx);
     });
 }
 
-/// Creates a list that writes its selection to the settings.
-fn choices<T: Clone + PartialEq + 'static>(
-    choices: Vec<Choice<T>>,
-    selected: Option<T>,
-    write: impl Fn(&mut Values, T) + 'static,
-    window: &mut Window,
-    cx: &mut Context<SettingsView>,
-) -> Choices<T> {
-    let position = choices
+/// Returns a page without the button that resets its settings.
+fn page(
+    title: &'static str,
+    icon: IconName,
+    items: impl IntoIterator<Item = SettingItem>,
+) -> SettingPage {
+    SettingPage::new(title)
+        .icon(Icon::new(icon))
+        .resettable(false)
+        .group(SettingGroup::new().items(items))
+}
+
+fn item<F: AnySettingField + 'static>(title: &'static str, field: F) -> SettingItem {
+    SettingItem::new(title, field).id(title)
+}
+
+/// Returns a setting that is on or off.
+fn switch(
+    title: &'static str,
+    read: fn(&Values) -> bool,
+    write: fn(&mut Values, bool),
+) -> SettingItem {
+    let field = SettingField::switch(
+        move |cx| read(Settings::get(cx)),
+        move |is_on, cx| Settings::update(cx, |values| write(values, is_on)),
+    );
+    item(title, field)
+}
+
+/// Returns a setting for an app that opens folders.
+fn app(
+    title: &'static str,
+    apps: &[nenrin_macos::App],
+    read: fn(&Values) -> Option<nenrin_macos::App>,
+    write: fn(&mut Values, String),
+) -> SettingItem {
+    if apps.is_empty() {
+        let text = format!("Nenrin found no {}", title.to_lowercase());
+        return item(
+            title,
+            SettingField::render(move |_, _, cx| caption(text.clone(), cx)),
+        );
+    }
+    let options = apps
         .iter()
-        .position(|choice| Some(&choice.value) == selected.as_ref());
-    let state = cx.new(|cx| SelectState::new(choices, position.map(IndexPath::new), window, cx));
-    cx.subscribe(
-        &state,
-        move |_, _, SelectEvent::Confirm(value): &SelectEvent<Vec<Choice<T>>>, cx| {
-            if let Some(value) = value.clone() {
-                Settings::update(cx, |values| write(values, value));
-            }
+        .map(|app| (app.identifier.into(), app.name.into()));
+    let field = SettingField::dropdown(
+        options.collect(),
+        move |cx| {
+            read(Settings::get(cx)).map_or_else(SharedString::default, |app| app.identifier.into())
         },
-    )
-    .detach();
-    state
+        move |app, cx| Settings::update(cx, |values| write(values, app.to_string())),
+    );
+    item(title, field)
 }
 
-/// Returns the apps on this Mac.
-fn installed(apps: &[nenrin_macos::App]) -> Vec<Choice<&'static str>> {
-    nenrin_macos::installed(apps)
-        .into_iter()
-        .map(|app| Choice {
-            label: app.name,
-            value: app.identifier,
-        })
-        .collect()
-}
-
-impl SettingsView {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let values = Settings::get(cx).clone();
-        let modes = Pull::ALL.map(|mode| Choice {
-            label: mode.label(),
-            value: mode,
+fn pull() -> SettingItem {
+    let field = SettingField::render(|_, _, cx| {
+        let current = Settings::get(cx).pull;
+        let modes = Pull::ALL.map(|mode| {
+            let effect = match mode {
+                Pull::FastForward => {
+                    "Offers a rebase or a merge if both branches have new commits."
+                }
+                Pull::Rebase => "Moves your commits after the new commits of the remote.",
+                Pull::Merge => "Creates a merge commit if both branches have new commits.",
+            };
+            Radio::from(mode.label()).child(hint(effect, cx))
         });
-        let editors = installed(EDITORS);
-        Self {
-            has_editor: !editors.is_empty(),
-            pull: choices(
-                modes.into(),
-                Some(values.pull),
-                |values, mode| values.pull = mode,
-                window,
-                cx,
-            ),
-            terminal: choices(
-                installed(TERMINALS),
-                values.terminal().map(|app| app.identifier),
-                |values, app| values.terminal = Some(app.to_owned()),
-                window,
-                cx,
-            ),
-            editor: choices(
-                editors,
-                values.editor().map(|app| app.identifier),
-                |values, app| values.editor = Some(app.to_owned()),
-                window,
-                cx,
-            ),
-            _changes: cx.observe_global::<Settings>(|_, cx| cx.notify()),
-        }
-    }
+        RadioGroup::vertical("pull")
+            .children(modes)
+            .selected_index(Pull::ALL.iter().position(|mode| *mode == current))
+            .on_change(|index, _, cx| {
+                Settings::update(cx, |values| values.pull = Pull::ALL[*index]);
+            })
+    });
+    item("Pull", field).layout(Axis::Vertical)
+}
 
-    fn render_general(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let pull = match Settings::get(cx).pull {
-            Pull::FastForward => "Offers a rebase or a merge if both branches have new commits.",
-            Pull::Rebase => "Moves your commits after the new commits of the remote.",
-            Pull::Merge => "Creates a merge commit if both branches have new commits.",
-        };
-        let editor = if self.has_editor {
-            select("editor", "Editor", &self.editor).into_any_element()
-        } else {
-            caption("Nenrin found no editor", cx).into_any_element()
-        };
-        section("General")
-            .child(row(
-                "Pull",
-                Some(pull),
-                select("pull", "Pull", &self.pull),
-                cx,
-            ))
-            .child(row(
-                "Terminal",
-                None,
-                select("terminal", "Terminal", &self.terminal),
-                cx,
-            ))
-            .child(row("Editor", None, editor, cx))
-    }
-
-    fn render_appearance(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let values = Settings::get(cx).clone();
-        section("Appearance")
-            .child(row("Text size", None, render_text_size(&values), cx))
-            .child(row(
-                "Differences",
-                None,
-                TabBar::new("diff-layout")
-                    .segmented()
-                    .small()
-                    .selected_index(match values.diff_layout {
-                        DiffLayout::Unified => 0,
-                        DiffLayout::Split => 1,
-                    })
-                    .child(Tab::new().label("Unified"))
-                    .child(Tab::new().label("Split"))
-                    .on_click(|index, _, cx| {
-                        let layout = if *index == 0 {
-                            DiffLayout::Unified
-                        } else {
-                            DiffLayout::Split
-                        };
-                        Settings::update(cx, |values| values.diff_layout = layout);
-                    }),
-                cx,
-            ))
-            .child(row(
-                "Wrap lines",
-                None,
-                Switch::new("wraps-lines")
-                    .accessibility_label("Wrap lines")
-                    .checked(values.wraps_lines)
-                    .on_change(|is_on, _, cx| {
-                        Settings::update(cx, |values| values.wraps_lines = *is_on);
-                    }),
-                cx,
-            ))
-            .child(row(
-                "Ignore changes of spaces",
-                None,
-                Switch::new("ignores-spaces")
-                    .accessibility_label("Ignore changes of spaces")
-                    .checked(values.ignores_spaces)
-                    .on_change(|is_on, _, cx| {
-                        Settings::update(cx, |values| values.ignores_spaces = *is_on);
-                    }),
-                cx,
-            ))
-    }
+fn diff_layout() -> SettingItem {
+    let field = SettingField::render(|_, _, cx| {
+        let current = Settings::get(cx).diff_layout;
+        RadioGroup::horizontal("diff-layout")
+            .children(DIFF_LAYOUTS.map(|(_, label)| label))
+            .selected_index(
+                DIFF_LAYOUTS
+                    .iter()
+                    .position(|(layout, _)| *layout == current),
+            )
+            .on_change(|index, _, cx| {
+                Settings::update(cx, |values| values.diff_layout = DIFF_LAYOUTS[*index].0);
+            })
+    });
+    item("Layout", field)
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_6()
-            .child(self.render_general(cx))
-            .child(Self::render_appearance(cx))
-    }
-}
-
-fn section(title: &'static str) -> Div {
-    v_flex().gap_1().child(
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let general = [
+            item(
+                "Text size",
+                SettingField::render(|_, _, cx| render_text_size(Settings::get(cx))),
+            ),
+            app(
+                "Terminal",
+                &self.terminals,
+                Values::terminal,
+                |values, app| {
+                    values.terminal = Some(app);
+                },
+            ),
+            app("Editor", &self.editors, Values::editor, |values, app| {
+                values.editor = Some(app);
+            }),
+        ];
+        let differences = [
+            diff_layout(),
+            switch(
+                "Wrap lines",
+                |values| values.wraps_lines,
+                |values, is_on| values.wraps_lines = is_on,
+            ),
+            switch(
+                "Ignore changes of spaces",
+                |values| values.ignores_spaces,
+                |values, is_on| values.ignores_spaces = is_on,
+            ),
+        ];
         div()
-            .id(title)
-            .role(Role::Heading)
-            .pb_1()
-            .text_size(BODY)
-            .font_semibold()
-            .child(title),
-    )
-}
-
-/// Shows a setting with its control on the right side.
-fn row(
-    label: &'static str,
-    explanation: Option<&'static str>,
-    control: impl IntoElement,
-    cx: &App,
-) -> Div {
-    h_flex()
-        .min_h_9()
-        .gap_4()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(div().text_size(BODY).child(label))
-                .children(explanation.map(|explanation| hint(explanation, cx))),
-        )
-        .child(div().flex_none().child(control))
-}
-
-fn select<T: Clone + PartialEq + 'static>(
-    id: &'static str,
-    label: &'static str,
-    state: &Choices<T>,
-) -> impl IntoElement + use<T> {
-    div()
-        .w(px(SELECT_WIDTH))
-        .child(Select::new(state).id(id).accessibility_label(label).small())
+            .h(px(HEIGHT))
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .overflow_hidden()
+            .child(
+                Pages::new("settings")
+                    .state(&self.pages)
+                    .sidebar_width(PAGE_LIST_WIDTH.to_pixels(window.rem_size()))
+                    .page(page("General", IconName::Settings, general))
+                    .page(page("Git", IconName::GitBranch, [pull()]))
+                    .page(page("Differences", IconName::FileDiff, differences)),
+            )
+    }
 }
 
 fn render_text_size(values: &Values) -> impl IntoElement + use<> {
@@ -395,11 +336,30 @@ mod tests {
     use super::*;
     use crate::ui::dialogs::testing::TestWindow;
 
+    /// The button in the title of the settings.
+    const CLOSE: &str = "Close";
+
+    #[gpui_kit::test]
+    fn the_settings_need_no_button_to_close(cx: &mut TestAppContext) {
+        let mut window = TestWindow::empty(cx);
+        for close in [
+            |window: &mut TestWindow| window.press("escape"),
+            |window: &mut TestWindow| window.click(CLOSE),
+        ] {
+            window.press("cmd-,");
+            assert!(window.has(CLOSE));
+            assert!(!window.has("Done"));
+            close(&mut window);
+            assert!(!window.has(CLOSE));
+        }
+    }
+
     #[gpui_kit::test]
     fn every_change_applies_at_once(cx: &mut TestAppContext) {
         let mut window = TestWindow::empty(cx);
         let values = |window: &mut TestWindow| window.update(|_, cx| Settings::get(cx).clone());
         window.press("cmd-,");
+        window.click("Differences");
         for label in ["Split", "Wrap lines", "Ignore changes of spaces"] {
             window.click(label);
         }
@@ -411,11 +371,45 @@ mod tests {
         }
         assert_eq!(values(&mut window), Values::default());
 
-        window.click("Pull");
-        window.click("Rebase");
-        assert_eq!(values(&mut window).pull, Pull::Rebase);
-        window.click("Done");
-        assert!(!window.has("Done"));
+        window.click("Git");
+        for mode in [Pull::Rebase, Pull::Merge, Pull::FastForward] {
+            window.click(mode.label());
+            assert_eq!(values(&mut window).pull, mode);
+        }
+        window.click(CLOSE);
+        assert!(!window.has(CLOSE));
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_reaches_every_page(cx: &mut TestAppContext) {
+        let mut window = TestWindow::empty(cx);
+        window.press("cmd-,");
+        // The dialog starts at the search. The list with the pages is the next stop.
+        window.press("tab");
+        for (key, control) in [("down", "Rebase"), ("down", "Split"), ("up", "Rebase")] {
+            window.press(key);
+            window.press("enter");
+            assert!(window.has(control), "{control}");
+        }
+        window.press("tab");
+        assert_eq!(window.is_focused(Pull::FastForward.label()), Some(true));
+    }
+
+    #[gpui_kit::test]
+    fn the_search_finds_a_setting(cx: &mut TestAppContext) {
+        let mut window = TestWindow::empty(cx);
+        window.press("cmd-,");
+        assert!(!window.has("Wrap lines"));
+        window.insert("wrap");
+        assert!(window.has("Wrap lines"));
+        assert!(!window.has("Git"));
+        window.press("enter");
+        assert!(window.has(CLOSE), "the Return key keeps the settings open");
+        // The Escape key clears the search first.
+        window.press("escape");
+        assert!(window.has("Git"));
+        window.press("escape");
+        assert!(!window.has(CLOSE));
     }
 
     #[gpui_kit::test]
@@ -438,13 +432,19 @@ mod tests {
     fn the_lists_contain_only_installed_apps(cx: &mut TestAppContext) {
         let mut window = TestWindow::empty(cx);
         window.press("cmd-,");
+        let current = window.update(|_, cx| Settings::get(cx).terminal().unwrap());
+        window.click(&format!("Terminal: {}", current.name));
+        let apps = nenrin_macos::installed(TERMINALS);
         // Every Mac has this terminal.
-        window.click("Terminal");
-        let items = installed(TERMINALS);
-        assert!(items.iter().any(|item| item.value == "com.apple.Terminal"));
-        for item in items {
-            assert!(window.has(item.label), "{}", item.label);
+        let terminal = "com.apple.Terminal";
+        assert!(apps.iter().any(|app| app.identifier == terminal));
+        for app in &apps {
+            assert!(window.has(app.name), "{}", app.name);
         }
+        let app = apps.iter().find(|app| app.identifier == terminal).unwrap();
+        window.click(app.name);
+        let saved = window.update(|_, cx| Settings::get(cx).terminal.clone());
+        assert_eq!(saved.as_deref(), Some(terminal));
     }
 
     #[gpui_kit::test]

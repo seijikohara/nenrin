@@ -4,14 +4,13 @@ use std::{path::Path, sync::Arc};
 
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Window,
     component::{
         checkbox::Checkbox,
         input::{Input, InputState},
         menu::{PopupMenu, PopupMenuItem},
-        v_flex,
     },
+    div,
 };
 use nenrin_git::{Operation, RemoteBranchName, WebPages, short_name};
 
@@ -19,8 +18,9 @@ pub use super::merges::{merge, rebase};
 use super::{
     Form, Style,
     branch_picker::{BranchPicker, remote_branches},
-    check_name, confirm, field, hint, merges, open_form,
+    check_name, confirm, field, fields, merges, open_form,
     remotes::{self, split_upstream},
+    unlabeled,
 };
 use crate::{
     assets::IconName,
@@ -417,11 +417,11 @@ impl Form for RenameBranch {
 }
 
 impl Render for RenameBranch {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_1p5()
-            .child(field("Name", Input::new(&self.to).aria_label("Name")))
-            .child(hint("The branch on the remote keeps its name.", cx))
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fields().child(
+            field("Name", Input::new(&self.to).aria_label("Name"))
+                .description("The branch on the remote keeps its name."),
+        )
     }
 }
 
@@ -465,25 +465,21 @@ impl Form for SetUpstream {
 
 impl Render for SetUpstream {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("upstream")
-            .track_focus(&self.focus)
-            .gap_4()
-            .child(
-                v_flex()
-                    .gap_1p5()
-                    .child(field("Remote branch", self.upstream.clone()))
-                    .child(hint("Pull and Push exchange commits with this branch.", cx)),
-            )
-            .children(self.current.is_some().then(|| {
-                Checkbox::new("removes")
-                    .label("Remove the upstream")
-                    .checked(self.removes)
-                    .on_change(cx.listener(|this, is_checked, _, cx| {
-                        this.removes = *is_checked;
-                        cx.notify();
-                    }))
-            }))
+        let removes = Checkbox::new("removes")
+            .label("Remove the upstream")
+            .checked(self.removes)
+            .on_change(cx.listener(|this, is_checked, _, cx| {
+                this.removes = *is_checked;
+                cx.notify();
+            }));
+        div().id("upstream").track_focus(&self.focus).child(
+            fields()
+                .child(
+                    field("Remote branch", self.upstream.clone())
+                        .description("Pull and Push exchange commits with this branch."),
+                )
+                .child(unlabeled(removes).visible(self.current.is_some())),
+        )
     }
 }
 
@@ -534,14 +530,13 @@ impl Form for CreateBranch {
 
 impl Render for CreateBranch {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_4()
+        fields()
             .child(field("Name", Input::new(&self.name).aria_label("Name")))
             .child(field(
                 "Start at",
                 Input::new(&self.start).aria_label("Start at"),
             ))
-            .child(
+            .child(unlabeled(
                 Checkbox::new("switches")
                     .label("Switch to the new branch")
                     .checked(self.switches)
@@ -549,7 +544,7 @@ impl Render for CreateBranch {
                         this.switches = *is_checked;
                         cx.notify();
                     })),
-            )
+            ))
     }
 }
 
@@ -756,10 +751,16 @@ mod tests {
         assert!(!window.is_enabled("Merge"), "no branch is selected");
         // The Return key opens the list.
         window.press("enter");
+        // The sidebar has a row with the same name.
+        let is_in_list = |window: &mut TestWindow| {
+            let branch = window.find("other").unwrap();
+            branch.role() != Some(gpui_kit::Role::TreeItem)
+        };
+        assert!(is_in_list(&mut window));
         window.update(|window, cx| {
             gpui_kit::test::TestWindowExt::input(window, "top", cx);
         });
-        assert!(!window.has("other"));
+        assert!(!is_in_list(&mut window));
         window.press("enter");
         window.click("Squash");
         window.click("Merge");

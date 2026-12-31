@@ -6,15 +6,15 @@ use std::{collections::HashMap, ops::Range};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Rems, Render, Role,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    UniformListScrollHandle, Window,
+    TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Sizable as _, StyledExt as _,
+        alert::AlertVariant,
         button::Button,
         h_flex,
         input::{Textarea, TextareaState},
-        list::ListItem,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         scroll::Scrollbar,
         v_flex,
@@ -34,8 +34,8 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::{Form, Style, hint, open_form},
-        elements::{code, quiet_icon},
-        held_keys, notices,
+        elements::{alert, code, list_item, one_line, quiet_icon},
+        notices,
     },
 };
 
@@ -43,9 +43,9 @@ const WIDTH: f32 = 720.;
 const ROW_HEIGHT: f32 = 34.;
 /// The number of rows that the list shows without scrolling.
 const VISIBLE_ROWS: usize = 9;
-/// The height below the list. It is constant, so the buttons do not move when
+/// The height below the list. It contains the field, so the buttons do not move when
 /// the selection changes.
-const EDITOR_HEIGHT: f32 = 116.;
+const EDITOR_HEIGHT: Rems = rems(7.25);
 const MESSAGE_ROWS: usize = 4;
 
 /// The commits that a rebase can change.
@@ -338,6 +338,10 @@ impl Rebase {
     }
 
     fn press(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A menu and a button in the list get their keys themselves.
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let choice = Choice::ALL.into_iter().find(|choice| choice.key() == key);
@@ -427,6 +431,8 @@ impl Rebase {
         })
     }
 
+    /// Shows a commit. The row has no space for the radio buttons of GPUI Kit, so a menu
+    /// selects what happens with the commit.
     fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let Step { commit, choice, .. } = &self.plan.steps()[index];
@@ -462,13 +468,9 @@ impl Rebase {
                             .child(quiet_icon(IconName::CornerDownRight, cx).flex_none())
                     })
                     .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .when(choice == Choice::Drop, |this| {
-                                this.line_through().text_color(theme.muted_foreground)
-                            })
-                            .child(subject.clone()),
+                        one_line("subject", subject.clone()).when(choice == Choice::Drop, |this| {
+                            this.line_through().text_color(theme.muted_foreground)
+                        }),
                     ),
             )
             .child(
@@ -477,10 +479,8 @@ impl Rebase {
                     .text_size(CAPTION)
                     .text_color(theme.muted_foreground),
             );
-        ListItem::new(("step", index))
-            .role(Role::ListItem)
-            .accessibility_label(format!("{}: {subject}", choice.label()))
-            .selected(self.selected == index)
+        let label = format!("{}: {subject}", choice.label());
+        list_item(("step", index), label, self.selected == index)
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()
@@ -562,17 +562,15 @@ impl Rebase {
         };
         let explanation = format!("{}: {}", step.choice.label(), step.choice.explanation());
         v_flex()
-            .h(px(EDITOR_HEIGHT))
+            .min_h(EDITOR_HEIGHT)
             .gap_2()
             .child(hint(explanation, cx))
-            .children(field.map(|field| {
-                held_keys::long_text(Textarea::new(field).aria_label("Message").text_size(BODY))
-            }))
+            .children(field.map(|field| Textarea::new(field).aria_label("Message").text_size(BODY)))
             .into_any_element()
     }
 
     /// Shows how many commits remain.
-    fn render_result(&self, cx: &App) -> AnyElement {
+    fn render_result(&self) -> AnyElement {
         let before = format::count(self.plan.steps().len(), "commit");
         let after = self.plan.result_count();
         let verb = if self.plan.steps().len() == 1 {
@@ -587,26 +585,20 @@ impl Rebase {
         };
         let merges = (self.merges > 0).then(|| {
             let merges = format::count(self.merges, "merge");
-            let color = cx.theme().yellow;
-            h_flex()
-                .gap_1p5()
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .xsmall()
-                        .text_color(color),
-                )
-                .child(format!(
-                    "The rebase removes {merges}. All commits are then in one line."
-                ))
+            let text = format!("The rebase removes {merges}. All commits are then in one line.");
+            alert("merges", AlertVariant::Warning, text.into())
         });
+        let result = SharedString::from(format!("{before} {verb} {after}.{stops}"));
         v_flex()
-            .gap_1()
-            .text_size(CAPTION)
+            .gap_2()
             .child(
                 div()
+                    .id("result")
+                    .test_support()
+                    .aria_label(result.clone())
                     .text_size(BODY)
                     .font_medium()
-                    .child(format!("{before} {verb} {after}.{stops}")),
+                    .child(result),
             )
             .children(merges)
             .into_any_element()
@@ -632,7 +624,7 @@ impl Render for Rebase {
             )
             .child(self.render_list(cx))
             .child(self.render_editor(cx))
-            .child(self.render_result(cx))
+            .child(self.render_result())
     }
 }
 

@@ -21,7 +21,7 @@ use crate::{
     format,
     model::{RepositoryEvent, RepositoryModel, Request},
     theme::{BODY, CAPTION},
-    ui::elements::{caption, code},
+    ui::elements::{caption, code, one_line},
 };
 
 /// The history has the other commits.
@@ -392,13 +392,7 @@ fn render_commits(commits: &[Commit], cx: &App) -> impl IntoElement + use<> {
                     .text_size(CAPTION)
                     .text_color(muted),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(commit.subject.clone()),
-            )
+            .child(one_line("subject", commit.subject.clone()).flex_1())
             .child(
                 caption(
                     format!(

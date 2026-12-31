@@ -3,8 +3,9 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window, base::Root, px, size,
-    test::TestWindowExt as _,
+    AnyWindowHandle, App, AppContext as _, ElementId, Entity, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, Role, TestAppContext, VisualTestContext, Window,
+    base::Root, px, size, test::TestWindowExt as _,
 };
 use nenrin_git::testing::{self, TestRepository};
 
@@ -27,6 +28,24 @@ pub struct TestWindow<'a> {
     cx: &'a mut TestAppContext,
     window: AnyWindowHandle,
     shell: Entity<Shell>,
+}
+
+/// Sends the events of a click without a drawing between them.
+pub fn click(position: Point<Pixels>, button: MouseButton, window: &mut Window, cx: &mut App) {
+    let down = MouseDownEvent {
+        button,
+        position,
+        click_count: 1,
+        ..MouseDownEvent::default()
+    };
+    let up = MouseUpEvent {
+        button,
+        position,
+        click_count: 1,
+        ..MouseUpEvent::default()
+    };
+    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+    window.dispatch_event(PlatformInput::MouseUp(up), cx);
 }
 
 impl<'a> TestWindow<'a> {
@@ -108,19 +127,75 @@ impl<'a> TestWindow<'a> {
             .unwrap()
     }
 
+    /// Clicks an element after `change` changed the page and before the next drawing. The
+    /// element is the one that the user sees.
+    pub fn click_before_drawing(
+        &mut self,
+        id: impl Into<ElementId>,
+        button: MouseButton,
+        change: impl FnOnce(&mut App, &Entity<Shell>),
+    ) {
+        let id = id.into();
+        let position = self.read(|window, _| window.find(id).bounds().center());
+        self.act(|window, cx, shell| {
+            change(cx, shell);
+            click(position, button, window, cx);
+        });
+    }
+
+    /// Reads the repository without a change of the window.
+    pub fn read_again(&mut self) -> Snapshot {
+        let model = self.model();
+        let repository = self.read(|_, cx| model.read(cx).repository().clone());
+        Snapshot::read(&repository).unwrap()
+    }
+
     /// Returns the texts that VoiceOver reads for the rows of a list.
     pub fn rows(&mut self, list: &'static str) -> Vec<String> {
         self.read(|window, _| {
             (0_usize..)
                 .map_while(|index| window.try_find((list, index)))
-                .map(|row| row.label().unwrap_or_default().to_owned())
+                .map(|row| {
+                    assert_eq!(row.role(), Some(Role::ListItem));
+                    assert!(row.selected().is_some(), "VoiceOver reads the selection");
+                    row.label().unwrap_or_default().to_owned()
+                })
                 .collect()
         })
+    }
+
+    /// Starts the accessibility tree, as VoiceOver does.
+    pub fn start_voiceover(&mut self) {
+        VisualTestContext::from_window(self.window, self.cx).simulate_accessibility_activation();
+        self.settle();
+    }
+
+    /// Returns the text of the element that VoiceOver follows.
+    pub fn spoken(&mut self) -> String {
+        let tree = self
+            .read(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let focus = ["active_descendant_focus", "gpui_focus"];
+        let id = focus.iter().find_map(|name| tree[name].as_str()).unwrap();
+        let label = &tree["nodes"][id]["aria"]["label"];
+        label.as_str().unwrap_or_default().to_owned()
     }
 
     /// Returns whether the window contains an element.
     pub fn has(&mut self, id: &'static str) -> bool {
         self.read(|window, _| window.try_find(id).is_some())
+    }
+
+    /// Returns whether an element is visible and has the keyboard focus.
+    pub fn is_focused(&mut self, id: impl Into<ElementId>) -> bool {
+        let id = id.into();
+        let control = self.read(|window, _| window.try_find(id));
+        control.and_then(|control| control.focused()) == Some(true)
+    }
+
+    pub fn shell(&self) -> &Entity<Shell> {
+        &self.shell
     }
 
     pub fn model(&mut self) -> Entity<RepositoryModel> {

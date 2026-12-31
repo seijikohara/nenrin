@@ -1,19 +1,25 @@
 //! Small elements that several parts of the window share.
 
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    App, AppContext as _, ClipboardItem, Div, ElementId, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledText, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+        alert::{Alert, AlertVariant},
         button::{Button, ButtonVariants as _},
+        empty::{
+            Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+            EmptyTitle,
+        },
         h_flex,
+        list::ListItem,
         notification::{Notification, NotificationType},
         spinner::Spinner,
-        v_flex,
+        tag::Tag,
+        tooltip::Tooltip,
     },
-    div,
-    prelude::FluentBuilder as _,
-    px, relative,
+    div, px, relative,
 };
 
 use crate::{
@@ -39,6 +45,45 @@ pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// Shows a text in one line. A text without sufficient space ends with an ellipsis, and only
+/// then the tooltip shows the whole text.
+pub fn one_line(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    let content = StyledText::new(text.clone());
+    let layout = content.layout().clone();
+    div()
+        .id(id)
+        .min_w_0()
+        .truncate()
+        .child(content)
+        .tooltip(move |window, cx| {
+            if layout.text() == *text {
+                cx.new(|_| gpui_kit::Empty).into()
+            } else {
+                let text = text.clone();
+                Tooltip::element(move |_, _| {
+                    div()
+                        .id("whole-text")
+                        .test_support()
+                        .aria_label(text.clone())
+                        .child(text.clone())
+                })
+                .build(window, cx)
+            }
+        })
+}
+
+/// Shows secondary information in one line. See [`one_line`].
+pub fn one_line_caption(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    one_line(id, text)
+        .text_size(CAPTION)
+        .text_color(cx.theme().muted_foreground)
+}
+
 /// Shows an icon in the color of secondary information.
 pub fn quiet_icon(icon: IconName, cx: &App) -> Icon {
     Icon::new(icon)
@@ -46,89 +91,64 @@ pub fn quiet_icon(icon: IconName, cx: &App) -> Icon {
         .text_color(cx.theme().muted_foreground)
 }
 
-/// Shows a short state, such as the name of a branch or "Merged".
-pub fn badge(text: impl Into<SharedString>, color: Hsla) -> Div {
-    div()
+/// Adds a short state, such as "Unfinished", to a tag. A long text ends with an
+/// ellipsis.
+pub fn state_tag(tag: Tag, text: impl Into<SharedString>) -> Tag {
+    tag.small()
         .flex_none()
         .max_w_64()
-        .truncate()
-        .px_1p5()
-        .rounded_sm()
-        .border_1()
-        .border_color(color.opacity(0.4))
-        .bg(color.opacity(0.08))
         .text_size(CAPTION)
-        .text_color(color)
-        .child(text.into())
+        .child(one_line("state", text))
 }
 
-/// Shows an explanation in the middle of a page without content.
-pub struct Placeholder {
+/// Shows in the middle of a page that it has no content. The caller adds the buttons
+/// with [`empty_actions`].
+pub fn empty(icon: IconName, title: impl Into<SharedString>) -> Empty {
+    Empty::new().size_full().header(empty_header(icon, title))
+}
+
+/// Explains in the middle of a page why it has no content, or what the user can do.
+pub fn explained(
     icon: IconName,
-    title: SharedString,
-    explanation: Option<SharedString>,
-    actions: Vec<AnyElement>,
+    title: impl Into<SharedString>,
+    explanation: impl Into<SharedString>,
+) -> Empty {
+    let explanation = EmptyDescription::new()
+        .text_size(BODY)
+        .child(explanation.into());
+    let header = empty_header(icon, title).description(explanation);
+    Empty::new().size_full().header(header)
 }
 
-impl Placeholder {
-    pub fn new(icon: IconName, title: impl Into<SharedString>) -> Self {
-        Self {
-            icon,
-            title: title.into(),
-            explanation: None,
-            actions: Vec::new(),
-        }
-    }
+fn empty_header(icon: IconName, title: impl Into<SharedString>) -> EmptyHeader {
+    let title = title.into();
+    // The component gives the title no role, so VoiceOver would not know the heading.
+    let heading = div()
+        .id("empty-title")
+        .test_support()
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .child(title);
+    EmptyHeader::new()
+        .max_w(px(EXPLANATION_WIDTH))
+        .media(
+            EmptyMedia::new()
+                .with_variant(EmptyMediaVariant::Icon)
+                .child(Icon::new(icon)),
+        )
+        .title(EmptyTitle::new().text_size(TITLE).child(heading))
+}
 
-    /// Explains why the page is empty, or what the user can do.
-    pub fn explanation(mut self, text: impl Into<SharedString>) -> Self {
-        self.explanation = Some(text.into());
-        self
-    }
-
-    /// Adds a button.
-    pub fn action(mut self, button: impl IntoElement) -> Self {
-        self.actions.push(button.into_any_element());
-        self
-    }
-
-    pub fn render(self, cx: &App) -> Div {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_6()
-            .child(
-                Icon::new(self.icon)
-                    .size_8()
-                    .text_color(cx.theme().muted_foreground.opacity(0.6)),
-            )
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(TITLE)
-                            .font_semibold()
-                            .text_center()
-                            .child(self.title),
-                    )
-                    .children(self.explanation.map(|text| {
-                        div()
-                            .max_w(px(EXPLANATION_WIDTH))
-                            .text_size(BODY)
-                            .line_height(relative(1.5))
-                            .text_center()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(text)
-                    })),
-            )
-            .when(!self.actions.is_empty(), |this| {
-                this.child(h_flex().gap_2().pt_1().children(self.actions))
-            })
-    }
+/// Returns the buttons below the explanation of a page without content.
+pub fn empty_actions(buttons: impl IntoIterator<Item = Button>) -> EmptyContent {
+    let buttons = h_flex()
+        .flex_wrap()
+        .justify_center()
+        .gap_2()
+        .children(buttons);
+    EmptyContent::new()
+        .max_w(px(EXPLANATION_WIDTH))
+        .child(buttons)
 }
 
 /// Shows that a page reads its content.
@@ -144,9 +164,41 @@ pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// Shows an important state above the content of a page.
-pub fn banner(icon: IconName, color: Hsla, content: impl IntoElement, cx: &App) -> Div {
+/// Shows an important message without buttons. The text must also name the state.
+pub fn alert(id: &'static str, variant: AlertVariant, text: SharedString) -> impl IntoElement {
+    let icon = match variant {
+        AlertVariant::Error => IconName::CircleAlert,
+        _ => IconName::TriangleAlert,
+    };
+    // The part has no role, so VoiceOver reads only the component inside. The label
+    // identifies the part in the tests.
+    div().id(id).test_support().aria_label(text.clone()).child(
+        Alert::new("alert", text)
+            .with_variant(variant)
+            .small()
+            .icon(Icon::new(icon))
+            .text_size(BODY)
+            .line_height(relative(1.5)),
+    )
+}
+
+/// Shows an important state with its buttons above the content of a page. VoiceOver
+/// reads `label`, because `content` has only plain texts.
+///
+/// The component `Alert` accepts only a text as its content, so a message with buttons
+/// cannot use the component.
+pub fn banner<C: IntoElement>(
+    icon: IconName,
+    color: Hsla,
+    label: SharedString,
+    content: C,
+    cx: &App,
+) -> impl IntoElement + use<C> {
     h_flex()
+        .id("banner")
+        .test_support()
+        .role(Role::Alert)
+        .aria_label(label)
         .flex_none()
         .min_h_10()
         .gap_2()
@@ -180,6 +232,33 @@ pub fn header(title: impl Into<SharedString>, cx: &App) -> Div {
         )
 }
 
+/// Returns a row of a list. The component of GPUI Kit shows the selection, but it does not
+/// report its role and the selection to VoiceOver.
+pub fn list_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    is_selected: bool,
+) -> ListItem {
+    ListItem::new(id)
+        .role(Role::ListItem)
+        .accessibility_label(label)
+        .selected(is_selected)
+        .aria_selected(is_selected)
+}
+
+/// Puts an item into a row of a list. A press belongs to the item, so its release cannot
+/// click another item that moved to the row. A menu belongs to the row, because the library
+/// shows an open menu only while its element is below the position of the click.
+pub fn item_row(
+    index: usize,
+    item: impl std::fmt::Display,
+    content: impl IntoElement,
+) -> Stateful<Div> {
+    let item = SharedString::from(format!("item {item}"));
+    let content = div().id(item).w_full().child(content);
+    div().id(("place", index)).w_full().child(content)
+}
+
 /// Returns a button with only an icon. The tooltip and VoiceOver use `label`.
 pub fn icon_button(
     id: impl Into<ElementId>,
@@ -206,4 +285,52 @@ pub fn copy(text: impl Into<String>, name: &str, window: &mut Window, cx: &mut A
             .message(format!("Copied {name}")),
         cx,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui_kit::{
+        Context, Render, TestAppContext, VisualTestContext, base::Root, size,
+        test::TestWindowExt as _,
+    };
+
+    use super::*;
+
+    /// More than the delay of a tooltip.
+    const DELAY: Duration = Duration::from_secs(1);
+    const TEXT: &str = "A text with several words";
+
+    struct Lines;
+
+    impl Render for Lines {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let line = |id, width: f32| {
+                let line = div().id(id).test_support().w(px(width));
+                line.child(one_line("text", TEXT))
+            };
+            div().child(line("narrow", 60.)).child(line("wide", 600.))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_tooltip_shows_only_a_text_that_does_not_fit(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(800.), px(400.)), |window, cx| {
+            let view = cx.new(|_| Lines);
+            Root::new(view, window, cx)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        for (line, is_cut) in [("narrow", true), ("wide", false)] {
+            cx.update(|window, cx| window.render_frame(cx));
+            cx.update(|window, cx| window.hover(line, cx));
+            cx.executor().advance_clock(DELAY);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.render_frame(cx));
+            let whole = cx.update(|window, _| window.try_find("whole-text"));
+            let label = whole.as_ref().and_then(|text| text.label());
+            assert_eq!(label, is_cut.then_some(TEXT), "{line}");
+        }
+    }
 }

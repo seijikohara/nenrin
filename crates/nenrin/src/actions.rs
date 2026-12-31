@@ -196,7 +196,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-cmd-s", SaveStash, window),
     ]);
 
-    let list = Some(LIST_CONTEXT);
+    // A menu is an element of its row. The letters and the Space key belong to the menu.
+    let list = format!("{LIST_CONTEXT} && !PopupMenu");
+    let list = Some(list.as_str());
     cx.bind_keys([
         KeyBinding::new("down", SelectNext, list),
         KeyBinding::new("up", SelectPrevious, list),

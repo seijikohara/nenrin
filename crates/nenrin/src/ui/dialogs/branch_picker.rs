@@ -9,11 +9,15 @@ use gpui_kit::{
         h_flex,
         select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectItem, SelectState},
     },
-    div,
 };
 use nenrin_git::{Commit, Error, Oid, Repository};
 
-use crate::{format, model::Snapshot, theme::BODY, ui::elements::caption};
+use crate::{
+    format,
+    model::Snapshot,
+    theme::BODY,
+    ui::elements::{caption, one_line},
+};
 
 type Choices = SearchableVec<SelectGroup<Choice>>;
 
@@ -65,7 +69,7 @@ impl SelectItem for Choice {
             .min_w_0()
             .gap_3()
             .text_size(BODY)
-            .child(div().flex_1().min_w_0().truncate().child(self.name.clone()))
+            .child(one_line("name", self.name.clone()).flex_1())
             .child(caption(format::age(self.committed_at, format::now()), cx).flex_none())
     }
 }

@@ -8,18 +8,21 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _,
-    Subscription, Window,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window,
     base::ElementExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         diff::{Diff, DiffConflictResolution, DiffEvent, DiffFile, DiffState},
-        h_flex, v_flex,
+        h_flex,
+        scroll::Scrollbar,
+        v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, rems,
 };
 use nenrin_git::{Change, Conflict, Error, LfsFile, Operation, Repository, Side, StepId, Version};
 
@@ -36,7 +39,7 @@ use crate::{
     theme::BODY,
     ui::{
         dialogs::{self, Style},
-        elements::{Placeholder, reading},
+        elements::{explained, one_line, reading},
         notices,
     },
 };
@@ -108,6 +111,8 @@ pub struct ConflictView {
     revision: u64,
     content: Content,
     state: Entity<DiffState>,
+    /// The horizontal position of the conflicts.
+    scroll: ScrollHandle,
     /// The editor for the result, which replaces the other parts of the view.
     editor: Option<(Entity<ResultEditor>, Subscription)>,
     /// A text from an earlier view. The next drawing opens the editor with it, because
@@ -211,6 +216,7 @@ impl ConflictView {
             revision: 0,
             content: Content::Reading,
             state,
+            scroll: ScrollHandle::new(),
             editor: None,
             restored: None,
             remains: None,
@@ -546,10 +552,8 @@ impl ConflictView {
 
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let notice = |title: &str, explanation: &SharedString| {
-            Placeholder::new(IconName::GitMergeConflict, title.to_owned())
-                .explanation(explanation.clone())
-                .render(cx)
-                .into_any_element()
+            let (title, explanation) = (title.to_owned(), explanation.clone());
+            explained(IconName::GitMergeConflict, title, explanation).into_any_element()
         };
         match &self.content {
             Content::Reading => reading("Reading the file…", cx).into_any_element(),
@@ -558,13 +562,33 @@ impl ConflictView {
                 notice("Select one of both versions", reason)
             }
             Content::Edited { reason, .. } => notice("The file has no open place", reason),
-            Content::Places { .. } => Diff::new(&self.state)
-                .size_full()
-                .header_visible(false)
-                // The buttons of a conflict are at the end of its row. The row would be as
-                // long as the longest line of the file.
-                .soft_wrap(true)
-                .into_any_element(),
+            Content::Places { .. } => {
+                let places = Diff::new(&self.state)
+                    .size_full()
+                    .header_visible(false)
+                    // The buttons of a conflict are at the end of its row. The row would be as
+                    // long as the longest line of the file.
+                    .soft_wrap(true);
+                // The buttons of a large text need more space than a small window has.
+                let places = div()
+                    .id("places")
+                    .test_support()
+                    .size_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        div()
+                            .h_full()
+                            .min_w(rems(CONFLICT_WIDTH / USUAL_REM))
+                            .child(places),
+                    );
+                div()
+                    .relative()
+                    .size_full()
+                    .child(places)
+                    .child(Scrollbar::horizontal(&self.scroll))
+                    .into_any_element()
+            }
         }
     }
 
@@ -584,7 +608,6 @@ impl ConflictView {
         };
         let has_button = !matches!(self.content, Content::Whole(_) | Content::Damaged { .. });
         let buttons = h_flex()
-            .flex_none()
             .gap_2()
             .child(
                 Button::new("open-in-editor")
@@ -750,14 +773,8 @@ pub(super) fn footer(state: String, buttons: Div, cx: &App) -> Div {
         .border_color(theme.border)
         .bg(theme.sidebar)
         .text_size(BODY)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(STATE_WIDTH))
-                .truncate()
-                .child(state),
-        )
-        .child(buttons.ml_auto())
+        .child(one_line("state", state).flex_1().min_w(px(STATE_WIDTH)))
+        .child(buttons.flex_wrap().justify_end().min_w_0().ml_auto())
 }
 
 /// Explains a conflict in which one side has no version of the file.

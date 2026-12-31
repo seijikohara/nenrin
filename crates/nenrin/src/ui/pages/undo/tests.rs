@@ -1,10 +1,13 @@
 use std::{fs, os::unix::fs::PermissionsExt as _, thread, time::Duration};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{MouseButton, TestAppContext, test::TestWindowExt as _};
 use nenrin_git::{Control, Operation, ResetMode, testing::TestRepository};
 
 use super::*;
-use crate::{model::Page, ui::pages::harness::TestWindow};
+use crate::{
+    model::Page,
+    ui::pages::harness::{TestWindow, click},
+};
 
 /// Creates a repository with three operations.
 fn operations() -> TestRepository {
@@ -254,6 +257,8 @@ fn an_interruption_blocks_all_rows(cx: &mut TestAppContext) {
         .unwrap();
     let mut window = TestWindow::open(&test, Page::Undo, cx);
     assert!(window.has("show-changes"));
+    let reason = window.read(|window, _| window.find("banner").label().map(str::to_owned));
+    assert!(reason.is_some_and(|reason| !reason.is_empty()));
     assert_eq!(window.rows("operation").len(), 4);
     window.press("enter");
     assert_eq!(branches(&mut window), ["first", "main", "second", "third"]);
@@ -273,6 +278,22 @@ fn a_new_repository_has_no_operations(cx: &mut TestAppContext) {
     assert!(!window.has("operations"));
     window.press("enter");
     assert!(window.snapshot().journal.is_empty());
+}
+
+#[gpui_kit::test]
+fn a_second_key_does_not_undo_a_new_operation(cx: &mut TestAppContext) {
+    let test = operations();
+    let mut window = TestWindow::open(&test, Page::Undo, cx);
+    // Another app deletes the history, and then a second window creates a branch.
+    fs::remove_file(test.repository().git_folder().join("nenrin/journal.json")).unwrap();
+    window.press("cmd-r");
+    assert!(window.snapshot().journal.is_empty());
+    create_branch(&test, "fourth");
+    window.press("cmd-r enter");
+    let all = ["first", "fourth", "main", "second", "third"];
+    assert_eq!(branches(&mut window), all);
+    window.press("down enter");
+    assert_eq!(branches(&mut window), ["first", "main", "second", "third"]);
 }
 
 #[gpui_kit::test]
@@ -313,4 +334,27 @@ fn a_stopped_operation_offers_an_undo(cx: &mut TestAppContext) {
     window.click("undo-operation");
     assert_eq!(test.read("a.txt").as_deref(), Some("one\n"));
     assert_eq!(window.rows("operation"), ["Switch to feature, now, undone"]);
+}
+
+#[gpui_kit::test]
+fn a_click_performs_only_what_the_button_says(cx: &mut TestAppContext) {
+    let test = operations();
+    let mut window = TestWindow::open(&test, Page::Undo, cx);
+    let step = window.read(|window, _| window.within(("operation", 0_usize)).find("step").bounds());
+    // Another window adds an operation, but this window does not show it yet.
+    create_branch(&test, "fourth");
+    let snapshot = window.read_again();
+    let shell = window.shell().clone();
+    window.update(|window, cx| {
+        let (page, model) = (shell.read(cx).undo_history(), shell.read(cx).model());
+        let model = model.unwrap().clone();
+        model.update(cx, |model, _| model.set_snapshot(snapshot));
+        page.update(cx, |page, cx| page.update_entries(cx));
+        click(step.center(), MouseButton::Left, window, cx);
+    });
+    // The button "Undo" would reverse two operations now.
+    assert_eq!(
+        branches(&mut window),
+        ["first", "fourth", "main", "second", "third"]
+    );
 }

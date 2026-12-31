@@ -1,21 +1,22 @@
 //! The title bar with the repository, the branch, and the main commands.
 
 use gpui_kit::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
+    SharedString, Styled as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, TitleBar,
         button::{Button, ButtonVariants as _},
         h_flex,
         separator::Separator,
+        tag::Tag,
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    rems,
 };
 use nenrin_git::{Head, Operation};
 
-use super::Shell;
+use super::{Shell, elements::state_tag};
 use crate::{
     actions::{
         Fetch, Pull, Push, RedoOperation, ShowCommands, SwitchBranch, SwitchRepository,
@@ -28,9 +29,22 @@ use crate::{
     theme::{CAPTION, TITLE_BAR_HEIGHT},
 };
 
+/// The width of the window from which the search for commands has a label. A smaller window
+/// needs the space for the branch.
+const WIDTH_FOR_LABELS: Rems = rems(50.);
+/// The largest widths for the name of the repository in a small and in a usual window.
+const NAME_WIDTHS: (Rems, Rems) = (rems(7.), rems(16.));
+const GONE: &str = "The remote branch is gone";
+
 impl Shell {
-    pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_title_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        let is_narrow =
+            window.viewport_size().width < WIDTH_FOR_LABELS.to_pixels(window.rem_size());
         let bar = TitleBar::new()
             .h(TITLE_BAR_HEIGHT)
             .bg(theme.sidebar)
@@ -47,24 +61,25 @@ impl Shell {
                 .gap_1()
                 .pr_3()
                 .child(sidebar_button(cx))
-                .child(repository_button(model))
+                .child(repository_button(model, is_narrow))
                 .child(
                     Icon::new(IconName::ChevronRight)
                         .xsmall()
                         .text_color(theme.muted_foreground),
                 )
-                .child(branch_button(model, cx))
+                .child(branch_button(model, is_narrow, cx))
                 .child(div().flex_1())
                 .child(history_buttons(model))
                 .child(Separator::vertical().h_4().mx_1())
-                .children(transfer_buttons(model, cx))
+                .children(transfer_buttons(model))
                 .child(Separator::vertical().h_4().mx_1())
                 .child(
                     Button::new("commands")
                         .ghost()
                         .small()
                         .icon(IconName::Search)
-                        .label("Commands")
+                        .accessibility_label("Commands")
+                        .when(!is_narrow, |this| this.label("Commands"))
                         .tooltip_with_action("All commands", &ShowCommands, Some(WINDOW_CONTEXT))
                         .on_click(dispatch(ShowCommands)),
                 ),
@@ -88,22 +103,34 @@ fn sidebar_button(cx: &App) -> impl IntoElement {
         .on_click(dispatch(ToggleSidebar))
 }
 
-fn repository_button(model: &RepositoryModel) -> impl IntoElement + use<> {
+fn repository_button(model: &RepositoryModel, is_narrow: bool) -> impl IntoElement + use<> {
+    let name = SharedString::from(model.repository().name());
     Button::new("repository")
         .ghost()
         .small()
         .icon(IconName::FolderGit2)
-        .label(model.repository().name())
+        .child(
+            div()
+                .min_w_0()
+                .max_w(if is_narrow {
+                    NAME_WIDTHS.0
+                } else {
+                    NAME_WIDTHS.1
+                })
+                .truncate()
+                .child(name.clone()),
+        )
+        .accessibility_label(name.clone())
         .dropdown_caret(true)
         .tooltip_with_action(
-            "Switch to another repository",
+            format!("Switch from {name} to another repository"),
             &SwitchRepository,
             Some(WINDOW_CONTEXT),
         )
         .on_click(dispatch(SwitchRepository))
 }
 
-fn branch_button(model: &RepositoryModel, cx: &App) -> AnyElement {
+fn branch_button(model: &RepositoryModel, is_narrow: bool, cx: &App) -> AnyElement {
     let Some(snapshot) = model.snapshot() else {
         return div().into_any_element();
     };
@@ -112,37 +139,42 @@ fn branch_button(model: &RepositoryModel, cx: &App) -> AnyElement {
         Head::Branch { name, .. } => name.clone(),
         Head::Detached(id) => format!("Detached at {}", id.short()),
     };
+    let label = SharedString::from(label);
     // The buttons Pull and Push show the distance to the upstream.
     let is_gone = status
         .upstream
         .as_ref()
         .is_some_and(|upstream| upstream.is_gone);
+    let mut tooltip = format!("Switch from {label} to another branch");
+    if is_gone {
+        tooltip = format!("{GONE}. {tooltip}");
+    }
     Button::new("branch")
         .ghost()
         .small()
         .icon(IconName::GitBranch)
+        // A long name must not move the other buttons out of the window.
+        .min_w_0()
+        .flex_shrink_1()
+        .accessibility_label(label.clone())
         .child(
             h_flex()
                 .gap_1p5()
                 .min_w_0()
                 .max_w_96()
-                .child(div().min_w_0().truncate().child(SharedString::from(label)))
-                .when(is_gone, |this| {
+                .child(div().min_w_0().truncate().child(label))
+                .when(is_gone && !is_narrow, |this| {
                     this.child(
                         div()
                             .flex_none()
                             .text_size(CAPTION)
                             .text_color(cx.theme().muted_foreground)
-                            .child("The remote branch is gone"),
+                            .child(GONE),
                     )
                 }),
         )
         .dropdown_caret(true)
-        .tooltip_with_action(
-            "Switch to another branch",
-            &SwitchBranch,
-            Some(WINDOW_CONTEXT),
-        )
+        .tooltip_with_action(tooltip, &SwitchBranch, Some(WINDOW_CONTEXT))
         .on_click(dispatch(SwitchBranch))
         .into_any_element()
 }
@@ -182,7 +214,7 @@ fn history_buttons(model: &RepositoryModel) -> impl IntoElement + use<> {
 }
 
 /// Returns the buttons that exchange commits with a remote.
-fn transfer_buttons(model: &RepositoryModel, cx: &App) -> [AnyElement; 3] {
+fn transfer_buttons(model: &RepositoryModel) -> [AnyElement; 3] {
     let is_running = |matches: fn(&Operation) -> bool| {
         model.is_performing(
             |request| matches!(request, Request::Perform(operation) if matches(operation)),
@@ -196,19 +228,8 @@ fn transfer_buttons(model: &RepositoryModel, cx: &App) -> [AnyElement; 3] {
         .filter(|upstream| !upstream.is_gone);
     let ahead = upstream.map_or(0, |upstream| upstream.ahead);
     let behind = upstream.map_or(0, |upstream| upstream.behind);
-    let count = |count: usize| {
-        (count > 0).then(|| {
-            div()
-                .px_1()
-                .min_w(px(16.))
-                .rounded_sm()
-                .bg(cx.theme().primary)
-                .text_color(cx.theme().primary_foreground)
-                .text_size(CAPTION)
-                .text_center()
-                .child(format::digits(count))
-        })
-    };
+    let count =
+        |count: usize| (count > 0).then(|| state_tag(Tag::primary(), format::digits(count)));
     let button = |id: &'static str, icon: IconName| Button::new(id).ghost().small().icon(icon);
     [
         button("fetch", IconName::RefreshCw)

@@ -13,7 +13,7 @@ use crate::{
     model::{Report, Request, Snapshot},
     ui::{
         dialogs::{self, Style},
-        elements::{banner, caption, copy},
+        elements::{banner, caption, copy, one_line},
     },
 };
 use gpui_kit::{
@@ -118,6 +118,7 @@ impl ChangesPage {
                 format::count(more, "more text")
             ),
         };
+        let label = format!("{title} {explanation}");
         let (text, target) = (kept.text.clone(), kept.clone());
         let buttons = h_flex()
             .flex_none()
@@ -146,12 +147,18 @@ impl ChangesPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().child(title))
-                    .child(caption(explanation, cx).truncate()),
+                    .child(one_line("title", title))
+                    .child(caption(explanation, cx)),
             )
             .child(buttons);
         let color = cx.theme().yellow;
-        Some(banner(IconName::CircleAlert, color, content, cx))
+        Some(banner(
+            IconName::CircleAlert,
+            color,
+            label.into(),
+            content,
+            cx,
+        ))
     }
 }
 
