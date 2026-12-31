@@ -535,7 +535,7 @@ The page **Worktrees** (<kbd>⌘3</kbd>) shows the state of each worktree:
 | `↑2`, `↓3` | The branch and its remote branch have different commits. |
 | **The remote branch is gone** | Somebody deleted the remote branch, for example after a merge. |
 | **All changes are in origin/main** | The default branch contains the work of the worktree. |
-| **No commits of its own** | The branch is new, or a fast-forward merged it. |
+| **No commits of its own** | The branch is new. |
 | **Locked** | Git protects the worktree against removal. |
 | **The folder is missing** | Another app deleted or moved the folder. |
 
@@ -567,6 +567,7 @@ Connect the disk, and open the worktree again.
 
 To remove several worktrees, click **Remove 2 finished worktrees…**. The button appears if at least two worktrees are finished.
 A worktree is finished if it has no changes and the default branch contains its own commits.
+After a fast-forward, Nenrin finds the commits in the reflog of the branch. Without a reflog, the branch counts as new.
 
 Nenrin does not remove these worktrees:
 

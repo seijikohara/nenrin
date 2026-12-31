@@ -73,6 +73,29 @@ fn the_rows_show_the_state(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_fast_forward_finishes_a_worktree(cx: &mut TestAppContext) {
+    let test = worktrees();
+    let fast = folder(&test, "new");
+    test.git_in(
+        &fast,
+        &["commit", "--quiet", "--allow-empty", "--message=Fast"],
+    );
+    test.git(&["merge", "--quiet", "--ff-only", "new"]);
+    test.git(&["push", "--quiet", "origin", "main"]);
+    let mut window = TestWindow::open(&test, Page::Worktrees, cx);
+    let index = row(&mut window, "new");
+    assert_eq!(
+        window.rows("worktree")[index],
+        "project-new, new, No changes, All changes are in origin/main"
+    );
+    window.click("remove-finished");
+    window.click("perform");
+    assert!(!fast.exists());
+    assert!(!folder(&test, "done").exists());
+    assert!(folder(&test, "idea").exists());
+}
+
+#[gpui_kit::test]
 fn the_list_has_two_orders(cx: &mut TestAppContext) {
     let test = worktrees();
     let mut window = TestWindow::open(&test, Page::Worktrees, cx);

@@ -1,7 +1,7 @@
 //! The working trees of a repository.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::ControlFlow,
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
@@ -12,6 +12,13 @@ use crate::{
     Commit, Error, Head, InProgress, Oid, Repository, Upstream, git::path_from_bytes,
     refs::DefaultBranch,
 };
+
+/// The first words of reflog entries for a new commit on the branch.
+const COMMIT_ACTIONS: [&str; 4] = ["am", "cherry-pick", "commit", "revert"];
+/// The part of reflog entries for a merge that is not a fast-forward.
+const MERGE_COMMIT: &str = ": Merge made by ";
+/// The part of reflog entries for a completed rebase, also of a pull.
+const REBASE_END: &str = " (finish): ";
 
 /// A working tree of a repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,8 +59,10 @@ pub struct WorktreeOverview {
     pub upstream: Option<Upstream>,
     /// Whether the default branch contains the work of this branch.
     pub merged: Merged,
-    /// Whether the branch has commits apart from the direct line of the default
-    /// branch. A new branch has none, but its state is also [`Merged::Commits`].
+    /// Whether the branch has commits that nobody made on the default branch. A new
+    /// branch has none, but its state is also [`Merged::Commits`]. After a
+    /// fast-forward, only the reflog of the branch contains the answer. Without a
+    /// reflog, the value is `false`.
     pub has_own_commits: bool,
     /// The first line of the message of the latest commit.
     pub subject: String,
@@ -234,6 +243,10 @@ impl Repository {
             has_own_commits: match (merged, worktree.tip(), default) {
                 (Merged::Commits, Some(tip), Some(default)) => {
                     !self.is_on_direct_line(tip, default.tip)?
+                        || match worktree.head.branch() {
+                            Some(branch) => self.has_commits_in_reflog(branch, tip)?,
+                            None => false,
+                        }
                 }
                 (Merged::No | Merged::Changes, ..) => true,
                 _ => false,
@@ -279,6 +292,38 @@ impl Repository {
         let tree = self.resolve(&format!("{target}^{{tree}}"))?;
         let is_same = merge.text_if_found()? == Some(tree.to_string());
         Ok(if is_same { Merged::Changes } else { Merged::No })
+    }
+
+    /// Returns whether somebody made a commit on the branch that `tip` still contains.
+    ///
+    /// Other movements are no work: a new branch can also follow the default branch. The
+    /// answer is `false` without a reflog.
+    fn has_commits_in_reflog(&self, branch: &str, tip: Oid) -> Result<bool, Error> {
+        let log = self
+            .call(["log", "--walk-reflogs", "--format=%H %gs"])
+            .args([&format!("refs/heads/{branch}"), "--"])
+            .text()?;
+        let mut commits = Vec::new();
+        // The newest entry is the first.
+        for entry in log.lines().rev() {
+            let (id, text) = entry.split_once(' ').unwrap_or((entry, ""));
+            let action = text.split([' ', ':']).next().unwrap_or_default();
+            let creates = COMMIT_ACTIONS.contains(&action) || text.contains(MERGE_COMMIT);
+            // A rebase copies the earlier commits.
+            if creates || (!commits.is_empty() && text.contains(REBASE_END)) {
+                commits.push(id);
+            }
+        }
+        if commits.is_empty() {
+            return Ok(false);
+        }
+        let ids: String = commits.iter().map(|id| format!("{id}\n")).collect();
+        let lost = self
+            .call(["rev-list", "--stdin"])
+            .input(format!("{ids}^{tip}\n"))
+            .text()?;
+        let lost: HashSet<&str> = lost.lines().collect();
+        Ok(commits.iter().any(|id| !lost.contains(id)))
     }
 
     /// Returns whether the first parents of `tip` lead to its ancestor `id`.
@@ -505,6 +550,69 @@ mod tests {
                 (Merged::No, true),
             ]
         );
+    }
+
+    /// Reads whether the branches of the added working trees have their own commits.
+    fn own_commits(test: &TestRepository) -> Vec<bool> {
+        let overviews = test.repository().worktree_overview().unwrap();
+        let added = overviews.iter().skip(1);
+        added
+            .map(|overview| {
+                assert_eq!(overview.merged, Merged::Commits);
+                overview.has_own_commits
+            })
+            .collect()
+    }
+
+    /// Adds a working tree with a new branch that lacks the latest commit of `main`.
+    fn add_behind(test: &TestRepository, name: &str) -> PathBuf {
+        let path = test.beside(name);
+        let text = path.to_string_lossy();
+        test.git(&["worktree", "add", "-b", name, &text, "main~1"]);
+        path
+    }
+
+    #[test]
+    fn the_reflog_shows_the_work_that_a_fast_forward_merged() {
+        let test = TestRepository::new();
+        test.commit("Start");
+        let merged = add(&test, "1 merged", &["-b", "merged"]);
+        commit_in(&test, &merged, "a", "Work");
+        test.git(&["merge", "--ff-only", "merged"]);
+        assert_eq!(own_commits(&test), [true]);
+        test.commit("Later work");
+        assert_eq!(own_commits(&test), [true]);
+
+        // Neither a new branch nor its update contains work.
+        let updated = add_behind(&test, "updated");
+        test.git_in(&updated, &["merge", "--ff-only", "main"]);
+        let moved = add_behind(&test, "moved");
+        test.git_in(&moved, &["rebase", "main"]);
+        test.git_in(&moved, &["reset", "--hard", "main~1"]);
+        // The branch lost its commit again.
+        let reverted = add(&test, "reverted", &["-b", "reverted"]);
+        commit_in(&test, &reverted, "b", "Mistake");
+        test.git_in(&reverted, &["reset", "--hard", "main"]);
+        assert_eq!(own_commits(&test), [true, false, false, false]);
+
+        // A rebase replaces the commits before the fast-forward.
+        let rebased = add_behind(&test, "rebased");
+        commit_in(&test, &rebased, "c", "Other work");
+        test.git_in(&rebased, &["rebase", "main"]);
+        test.git(&["merge", "--ff-only", "rebased"]);
+        // Git sorts the working trees: merged, moved, rebased, reverted, updated.
+        assert_eq!(own_commits(&test), [true, false, true, false, false]);
+    }
+
+    #[test]
+    fn without_a_reflog_the_work_is_unknown() {
+        let test = TestRepository::new();
+        test.commit("Start");
+        test.git(&["config", "core.logAllRefUpdates", "false"]);
+        let merged = add(&test, "1 merged", &["-b", "merged"]);
+        commit_in(&test, &merged, "a", "Work");
+        test.git(&["merge", "--ff-only", "merged"]);
+        assert_eq!(own_commits(&test), [false]);
     }
 
     #[test]
