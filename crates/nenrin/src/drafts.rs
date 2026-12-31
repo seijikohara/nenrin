@@ -5,7 +5,8 @@
 
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    io::{self, BufWriter, Write},
     os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
 };
@@ -171,10 +172,19 @@ impl Drafts {
             .create(folder)?;
         // Only the user can read the new file. The rename keeps this permission.
         let new = NamedTempFile::new_in(folder)?;
-        serde_json::to_writer(&new, &self.drafts)?;
+        write_to(&new, &self.drafts)?;
         new.persist(file)?;
         Ok(())
     }
+}
+
+/// Writes the drafts with few calls. The library writes each part of a text on its own,
+/// and the window waits for the end.
+fn write_to(output: impl Write, drafts: &BTreeMap<PathBuf, Draft>) -> io::Result<()> {
+    let mut output = BufWriter::new(output);
+    serde_json::to_writer(&mut output, drafts)?;
+    // Without this call, a failure would stay unknown.
+    output.flush()
 }
 
 fn read(file: &Path) -> io::Result<BTreeMap<PathBuf, Draft>> {
@@ -253,6 +263,56 @@ mod tests {
         assert_eq!(mode(file.parent().unwrap()), FOLDER_MODE);
         // No temporary file stays.
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    /// Counts the calls that a file would receive.
+    #[derive(Default)]
+    struct Output {
+        calls: usize,
+        bytes: usize,
+        /// The size of the disk.
+        limit: Option<usize>,
+    }
+
+    impl Write for &mut Output {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self
+                .limit
+                .is_some_and(|limit| self.bytes + bytes.len() > limit)
+            {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.calls += 1;
+            self.bytes += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_long_text_needs_few_calls() {
+        // JSON writes each end of a line in two characters.
+        let text = "a line with \"quotes\"\n".repeat(10_000);
+        let drafts = BTreeMap::from([(PathBuf::from("/work"), draft(&text))]);
+        let mut output = Output::default();
+        write_to(&mut output, &drafts).unwrap();
+        assert!(output.bytes > text.len());
+        assert!(output.calls < 100, "{} calls", output.calls);
+    }
+
+    #[test]
+    fn a_full_disk_is_an_error() {
+        let drafts = BTreeMap::from([(PathBuf::from("/work"), draft("Add a file"))]);
+        let mut output = Output {
+            limit: Some(1),
+            ..Output::default()
+        };
+        // The text is shorter than a buffer, so only the last call can fail.
+        let error = write_to(&mut output, &drafts).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     }
 
     #[test]
