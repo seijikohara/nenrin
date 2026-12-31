@@ -113,6 +113,20 @@ fn a_commit_with_other_content_has_no_way_back() {
     }
 }
 
+/// Nothing shows whether the hook or the user made the difference.
+#[test]
+fn a_commit_that_a_hook_changes_has_no_way_back() {
+    let test = staged_changes();
+    let repository = test.repository();
+    let hook = repository.git_folder().join("hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\ngit add kept.txt\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    test.perform_unrecorded(&commit(repository, "Mine"));
+    assert_eq!(test.git(&["show", "HEAD:kept.txt"]).trim(), "later");
+    check_refusal(repository);
+}
+
 #[test]
 fn the_result_of_an_operation_has_a_way_back() {
     for create in OPERATIONS {
