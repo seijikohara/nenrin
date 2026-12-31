@@ -27,7 +27,7 @@ use crate::{
     model::{Destination, RepositoryEvent, RepositoryModel},
     theme::{BODY, CAPTION},
     ui::{
-        elements::{Placeholder, caption, copy, icon_button, reading},
+        elements::{caption, copy, empty, explained, icon_button, reading},
         notices,
     },
 };
@@ -507,15 +507,11 @@ impl Blame {
             Ok(lines) if !lines.lines.is_empty() => lines,
             Ok(_) if self.is_reading => return reading("Reading the file…", cx).into_any_element(),
             Ok(_) => {
-                return Placeholder::new(IconName::File, "The file is empty")
-                    .render(cx)
-                    .into_any_element();
+                return empty(IconName::File, "The file is empty").into_any_element();
             }
             Err(error) => {
-                return Placeholder::new(IconName::CircleAlert, "Git cannot show the lines")
-                    .explanation(error.clone())
-                    .render(cx)
-                    .into_any_element();
+                let title = "Git cannot show the lines";
+                return explained(IconName::CircleAlert, title, error.clone()).into_any_element();
             }
         };
         div()

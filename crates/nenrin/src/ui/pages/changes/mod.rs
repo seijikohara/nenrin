@@ -52,7 +52,7 @@ use crate::{
     settings::Settings,
     ui::{
         diff_view::{DiffView, DiffViewEvent},
-        elements::{Placeholder, reading},
+        elements::{explained, reading},
         selection::Selection,
     },
 };
@@ -623,11 +623,10 @@ impl Render for ChangesPage {
             // The keys of the window need an element with the focus.
             return page.track_focus(&self.focus).child(match error {
                 Some(error) => {
-                    Placeholder::new(IconName::CircleAlert, "Nenrin cannot read the repository")
-                        .explanation(error)
-                        .render(cx)
+                    let title = "Nenrin cannot read the repository";
+                    explained(IconName::CircleAlert, title, error).into_any_element()
                 }
-                None => reading("Reading the repository…", cx),
+                None => reading("Reading the repository…", cx).into_any_element(),
             });
         };
         page.on_key_down(cx.listener(Self::leave_with_escape))

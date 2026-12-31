@@ -31,7 +31,7 @@ use crate::{
     model::Snapshot,
     settings::{DiffLayout, Settings},
     theme::{BODY, CAPTION},
-    ui::elements::{Placeholder, icon_button, reading},
+    ui::elements::{empty, empty_actions, explained, icon_button, reading},
 };
 
 /// What the user can do with the branch if no file has changes.
@@ -221,34 +221,31 @@ impl ChangesPage {
     /// Shows the commands for all selected files.
     fn render_several(files: &[FileRow], cx: &mut Context<Self>) -> AnyElement {
         let title = format!("{} selected", format::count(files.len(), "file"));
-        let placeholder = Placeholder::new(IconName::FileDiff, title);
         let commands = FileCommand::ALL.into_iter().filter_map(|command| {
             let count = command.count(files);
             (count > 0).then_some((command, count))
         });
-        commands
-            .fold(placeholder, |placeholder, (command, count)| {
-                let files = files.to_vec();
-                placeholder.action(
-                    Button::new(match command {
-                        FileCommand::Stage => "stage-selected",
-                        FileCommand::Unstage => "unstage-selected",
-                        FileCommand::Discard => "discard-selected",
-                    })
-                    .outline()
-                    .small()
-                    .icon(Icon::new(command.icon()))
-                    .label(format!(
-                        "{} {}",
-                        command.label(),
-                        format::count(count, "file")
-                    ))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.run(command, &files, window, cx);
-                    })),
-                )
+        let buttons = commands.map(|(command, count)| {
+            let files = files.to_vec();
+            Button::new(match command {
+                FileCommand::Stage => "stage-selected",
+                FileCommand::Unstage => "unstage-selected",
+                FileCommand::Discard => "discard-selected",
             })
-            .render(cx)
+            .outline()
+            .small()
+            .icon(Icon::new(command.icon()))
+            .label(format!(
+                "{} {}",
+                command.label(),
+                format::count(count, "file")
+            ))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run(command, &files, window, cx);
+            }))
+        });
+        empty(IconName::FileDiff, title)
+            .content(empty_actions(buttons))
             .into_any_element()
     }
 
@@ -276,24 +273,20 @@ impl ChangesPage {
                 .on_click(dispatch(Fetch)),
         });
         let has_commits = snapshot.status.head.commit().is_some();
-        let placeholder = Placeholder::new(IconName::CircleCheck, "There are no changes")
-            .explanation(step.explanation);
-        let placeholder = transfer
-            .into_iter()
-            .fold(placeholder, |this, button| this.action(button.small()));
-        let placeholder = if has_commits {
-            placeholder.action(
-                Button::new("history")
-                    .outline()
-                    .small()
-                    .label("Show the history")
-                    .icon(Icon::new(IconName::GitGraph))
-                    .on_click(dispatch(ShowHistory)),
-            )
-        } else {
-            placeholder
-        };
-        placeholder.render(cx).into_any_element()
+        let history = has_commits.then(|| {
+            Button::new("history")
+                .outline()
+                .label("Show the history")
+                .icon(Icon::new(IconName::GitGraph))
+                .on_click(dispatch(ShowHistory))
+        });
+        let buttons: Vec<Button> = transfer.into_iter().chain(history).collect();
+        let title = "There are no changes";
+        explained(IconName::CircleCheck, title, step.explanation)
+            .when(!buttons.is_empty(), |this| {
+                this.content(empty_actions(buttons.into_iter().map(Button::small)))
+            })
+            .into_any_element()
     }
 }
 

@@ -12,6 +12,7 @@ use gpui_kit::{
             Diff, DiffAnnotation, DiffEvent, DiffFile, DiffHunkSeparator, DiffLinePosition,
             DiffLineRange, DiffMode, DiffSide, DiffState,
         },
+        empty::Empty,
         h_flex, v_flex,
     },
     div,
@@ -22,7 +23,7 @@ use nenrin_git::{
     PatchTarget,
 };
 
-use super::elements::{Placeholder, code, reading};
+use super::elements::{code, empty, explained, reading};
 use crate::{
     assets::IconName,
     format,
@@ -247,7 +248,7 @@ impl DiffView {
     fn render_file(&self, file: &Rc<FileDiff>, cx: &mut Context<Self>) -> AnyElement {
         let hunks = hunks(file);
         if hunks.is_empty() {
-            return notice(file).render(cx).into_any_element();
+            return notice(file).into_any_element();
         }
         let settings = Settings::get(cx);
         let annotations = annotations(hunks, &self.name);
@@ -304,15 +305,11 @@ impl DiffView {
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match &self.content {
-            Content::Nothing(text) => Placeholder::new(IconName::FileDiff, text.clone())
-                .render(cx)
-                .into_any_element(),
+            Content::Nothing(text) => empty(IconName::FileDiff, text.clone()).into_any_element(),
             Content::Reading => reading("Reading the changes…", cx).into_any_element(),
             Content::Failed(error) => {
-                Placeholder::new(IconName::CircleAlert, "Git cannot show the changes")
-                    .explanation(error.clone())
-                    .render(cx)
-                    .into_any_element()
+                let title = "Git cannot show the changes";
+                explained(IconName::CircleAlert, title, error.clone()).into_any_element()
             }
             Content::File(file) => self.render_file(&file.clone(), cx),
         };
@@ -357,7 +354,7 @@ fn hunks(file: &FileDiff) -> &[Hunk] {
 }
 
 /// Explains why a file has no lines to show.
-fn notice(file: &FileDiff) -> Placeholder {
+fn notice(file: &FileDiff) -> Empty {
     let (icon, title, explanation) = match &file.content {
         DiffContent::Text(_) => match (file.kind, &file.old_path) {
             (ChangeKind::Renamed | ChangeKind::Copied, Some(old_path)) => (
@@ -406,7 +403,7 @@ fn notice(file: &FileDiff) -> Placeholder {
             lfs_explanation(file.kind, from.as_ref(), to.as_ref()),
         ),
     };
-    Placeholder::new(icon, title).explanation(explanation)
+    explained(icon, title, explanation)
 }
 
 /// Describes the sizes of both versions of a file in Git LFS.

@@ -35,7 +35,7 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::commits::commit_menu,
-        elements::{Placeholder, caption, code, copy, reading},
+        elements::{caption, code, copy, empty_actions, explained, reading},
         selection::Selection,
     },
 };
@@ -679,40 +679,48 @@ impl CommitList {
             };
             return reading(text, cx).into_any_element();
         }
-        let placeholder = match (&self.end, &self.query.filter) {
+        let content = match (&self.end, &self.query.filter) {
             (End::Failed(error), _) => {
-                Placeholder::new(IconName::CircleAlert, "Git cannot show the commits")
-                    .explanation(error.clone())
+                let title = "Git cannot show the commits";
+                explained(IconName::CircleAlert, title, error.clone())
             }
-            (End::Stopped, _) => Placeholder::new(IconName::Search, "You stopped the search")
-                .explanation("Nenrin found no commit until then."),
+            (End::Stopped, _) => explained(
+                IconName::Search,
+                "You stopped the search",
+                "Nenrin found no commit until then.",
+            ),
             (End::Complete, Filter::None) => {
-                Placeholder::new(IconName::GitGraph, "There are no commits")
-                    .explanation("The first commit of your changes starts the history.")
-                    .action(
-                        Button::new("show-changes")
-                            .label("Show the changes")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let page = Destination::Page(Page::Changes);
-                                this.model.update(cx, |model, cx| model.show(page, cx));
-                            })),
-                    )
-            }
-            (End::Complete, Filter::Text(_)) => {
-                Placeholder::new(IconName::Search, "No commit matches").explanation(
-                    "The search compares the message, the author, and the start of the ID.",
+                let show = Button::new("show-changes")
+                    .outline()
+                    .label("Show the changes")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let page = Destination::Page(Page::Changes);
+                        this.model.update(cx, |model, cx| model.show(page, cx));
+                    }));
+                explained(
+                    IconName::GitGraph,
+                    "There are no commits",
+                    "The first commit of your changes starts the history.",
                 )
+                .content(empty_actions([show]))
             }
-            (End::Complete, Filter::Path(_)) => {
-                Placeholder::new(IconName::Search, "No commit changes this file")
-                    .explanation("Write the complete path from the folder of the repository.")
-            }
-            (End::Complete, Filter::Content(_)) => {
-                Placeholder::new(IconName::Search, "No commit adds or removes this text")
-                    .explanation("The search distinguishes upper case and lower case.")
-            }
+            (End::Complete, Filter::Text(_)) => explained(
+                IconName::Search,
+                "No commit matches",
+                "The search compares the message, the author, and the start of the ID.",
+            ),
+            (End::Complete, Filter::Path(_)) => explained(
+                IconName::Search,
+                "No commit changes this file",
+                "Write the complete path from the folder of the repository.",
+            ),
+            (End::Complete, Filter::Content(_)) => explained(
+                IconName::Search,
+                "No commit adds or removes this text",
+                "The search distinguishes upper case and lower case.",
+            ),
         };
-        placeholder.render(cx).into_any_element()
+        content.into_any_element()
     }
 }
 

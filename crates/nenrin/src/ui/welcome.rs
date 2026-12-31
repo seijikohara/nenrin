@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use super::{
     Shell,
-    elements::{Placeholder, caption, icon_button, quiet_icon, reading},
+    elements::{caption, empty_actions, explained, icon_button, quiet_icon, reading},
     shell::GitState,
 };
 use crate::{
@@ -48,26 +48,22 @@ impl Shell {
 
     fn render_missing_git(&self, error: &SharedString, cx: &mut Context<Self>) -> AnyElement {
         const COMMAND: &str = "xcode-select --install";
-        Placeholder::new(IconName::CircleAlert, "Nenrin needs Git")
-            .explanation(format!(
-                "{error}. Install the command line tools of Xcode with “{COMMAND}”, or install \
-                 Git with Homebrew."
-            ))
-            .action(
-                Button::new("copy-command")
-                    .outline()
-                    .label("Copy the command")
-                    .on_click(|_, window, cx| {
-                        super::elements::copy(COMMAND, "the command", window, cx);
-                    }),
-            )
-            .action(
-                Button::new("search")
-                    .primary()
-                    .label("Search again")
-                    .on_click(cx.listener(|this, _, window, cx| this.find_git(window, cx))),
-            )
-            .render(cx)
+        let copy = Button::new("copy-command")
+            .outline()
+            .label("Copy the command")
+            .on_click(|_, window, cx| {
+                super::elements::copy(COMMAND, "the command", window, cx);
+            });
+        let search = Button::new("search")
+            .primary()
+            .label("Search again")
+            .on_click(cx.listener(|this, _, window, cx| this.find_git(window, cx)));
+        let explanation = format!(
+            "{error}. Install the command line tools of Xcode with “{COMMAND}”, or install \
+             Git with Homebrew."
+        );
+        explained(IconName::CircleAlert, "Nenrin needs Git", explanation)
+            .content(empty_actions([copy, search]))
             .into_any_element()
     }
 

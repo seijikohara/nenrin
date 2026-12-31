@@ -34,7 +34,7 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs,
-        elements::{Placeholder, badge, banner, caption, code, copy, header, icon_button, reading},
+        elements::{badge, banner, caption, code, copy, explained, header, icon_button, reading},
         notices,
         selection::Selection,
     },
@@ -626,13 +626,13 @@ impl Render for UndoPage {
         } else if self.model.read(cx).snapshot().is_none() {
             reading("Reading the operations…", cx).into_any_element()
         } else {
-            Placeholder::new(IconName::RotateCcwClock, "There are no operations")
-                .explanation(
-                    "Each change that you make with Nenrin appears here, and you can undo it. \
-                     A push is not in the list, because it changes the server.",
-                )
-                .render(cx)
-                .into_any_element()
+            explained(
+                IconName::RotateCcwClock,
+                "There are no operations",
+                "Each change that you make with Nenrin appears here, and you can undo it. \
+                 A push is not in the list, because it changes the server.",
+            )
+            .into_any_element()
         };
         v_flex()
             .size_full()

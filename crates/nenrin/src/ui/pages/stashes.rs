@@ -35,7 +35,7 @@ use crate::{
     theme::{BODY, CAPTION, change_color},
     ui::{
         diff_view::DiffView,
-        elements::{Placeholder, caption, code, copy, header, reading},
+        elements::{caption, code, copy, empty_actions, explained, header, reading},
         selection::Selection,
     },
 };
@@ -585,10 +585,8 @@ impl StashesPage {
         let files = match self.selected_files() {
             Some(Ok(files)) => files.clone(),
             Some(Err(error)) => {
-                return Placeholder::new(IconName::CircleAlert, "Git cannot read the stash")
-                    .explanation(error.clone())
-                    .render(cx)
-                    .into_any_element();
+                let title = "Git cannot read the stash";
+                return explained(IconName::CircleAlert, title, error.clone()).into_any_element();
             }
             None => return reading("Reading the files…", cx).into_any_element(),
         };
@@ -639,15 +637,12 @@ impl StashesPage {
         let Some(stash) = self.selected() else {
             let explanation = "A stash keeps changes for later, and gives you a clean working tree. \
                                You can apply it on every branch.";
-            return Placeholder::new(IconName::Archive, "There are no stashes")
-                .explanation(explanation)
-                .action(
-                    Button::new("save-first")
-                        .primary()
-                        .label("Stash the changes…")
-                        .on_click(dispatch(SaveStash)),
-                )
-                .render(cx)
+            let save = Button::new("save-first")
+                .primary()
+                .label("Stash the changes…")
+                .on_click(dispatch(SaveStash));
+            return explained(IconName::Archive, "There are no stashes", explanation)
+                .content(empty_actions([save]))
                 .into_any_element();
         };
         let summary = self.render_summary(stash, cx).into_any_element();

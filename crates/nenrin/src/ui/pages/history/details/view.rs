@@ -32,7 +32,7 @@ use crate::{
     model::{Destination, RepositoryModel},
     theme::{BODY, CAPTION, TITLE},
     ui::{
-        elements::{Placeholder, caption, code, copy, icon_button, reading},
+        elements::{caption, code, copy, empty, explained, icon_button, reading},
         pages::history::{files, labels::label, message::message},
     },
 };
@@ -346,23 +346,24 @@ impl Details {
             .child(div().flex_1().min_h_0().child(self.diff.clone()))
     }
 
-    fn render_placeholder(&self, cx: &App) -> Div {
+    fn render_empty(&self, cx: &App) -> AnyElement {
         if let Some(error) = &self.error {
-            return Placeholder::new(IconName::CircleAlert, "Git cannot show the commit")
-                .explanation(error.clone())
-                .render(cx);
+            let title = "Git cannot show the commit";
+            return explained(IconName::CircleAlert, title, error.clone()).into_any_element();
         }
         match self.subject {
             Subject::Nothing => {
-                Placeholder::new(IconName::GitCommitHorizontal, "No commit is selected").render(cx)
+                empty(IconName::GitCommitHorizontal, "No commit is selected").into_any_element()
             }
-            Subject::Many(count) => Placeholder::new(
+            Subject::Many(count) => explained(
                 IconName::GitCommitHorizontal,
                 format!("{} are selected", format::count(count, "commit")),
+                "Select one commit to see its changes, or two commits to compare them.",
             )
-            .explanation("Select one commit to see its changes, or two commits to compare them.")
-            .render(cx),
-            Subject::Commit(_) | Subject::Range { .. } => reading("Reading the commit…", cx),
+            .into_any_element(),
+            Subject::Commit(_) | Subject::Range { .. } => {
+                reading("Reading the commit…", cx).into_any_element()
+            }
         }
     }
 }
@@ -433,11 +434,11 @@ impl Render for Details {
             Some(Content::Commit(details)) => self.render_commit(details, cx),
             Some(Content::Range { from, to }) => self.render_range(from, to, cx),
             None => {
-                let placeholder = self.render_placeholder(cx);
+                let content = self.render_empty(cx);
                 return self
                     .focusable(cx)
                     .size_full()
-                    .child(placeholder)
+                    .child(content)
                     .into_any_element();
             }
         };

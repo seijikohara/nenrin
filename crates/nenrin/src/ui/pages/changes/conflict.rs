@@ -36,7 +36,7 @@ use crate::{
     theme::BODY,
     ui::{
         dialogs::{self, Style},
-        elements::{Placeholder, reading},
+        elements::{explained, reading},
         notices,
     },
 };
@@ -546,10 +546,8 @@ impl ConflictView {
 
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let notice = |title: &str, explanation: &SharedString| {
-            Placeholder::new(IconName::GitMergeConflict, title.to_owned())
-                .explanation(explanation.clone())
-                .render(cx)
-                .into_any_element()
+            let (title, explanation) = (title.to_owned(), explanation.clone());
+            explained(IconName::GitMergeConflict, title, explanation).into_any_element()
         };
         match &self.content {
             Content::Reading => reading("Reading the file…", cx).into_any_element(),

@@ -38,7 +38,10 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::worktrees as commands,
-        elements::{Placeholder, badge, caption, copy, header, icon_button, quiet_icon, reading},
+        elements::{
+            badge, caption, copy, empty_actions, explained, header, icon_button, quiet_icon,
+            reading,
+        },
         notices,
         selection::Selection,
         sidebar::{distance, worktree_name},
@@ -802,25 +805,22 @@ impl Render for WorktreesPage {
         let content = match &self.content {
             Content::Reading => reading("Reading the worktrees…", cx).into_any_element(),
             Content::Failed(error) => {
-                Placeholder::new(IconName::CircleAlert, "Git cannot read the worktrees")
-                    .explanation(error.clone())
-                    .render(cx)
-                    .into_any_element()
+                let title = "Git cannot read the worktrees";
+                explained(IconName::CircleAlert, title, error.clone()).into_any_element()
             }
             Content::Worktrees(worktrees) if worktrees.len() < 2 => {
-                Placeholder::new(IconName::FolderGit2, "There is one worktree")
-                    .explanation(
-                        "A worktree is another folder with its own branch. You can work on \
-                         several branches at the same time, and this page shows the state of all.",
-                    )
-                    .action(
-                        Button::new("add-first")
-                            .primary()
-                            .label("New worktree…")
-                            .on_click(dispatch(AddWorktree)),
-                    )
-                    .render(cx)
-                    .into_any_element()
+                let add = Button::new("add-first")
+                    .primary()
+                    .label("New worktree…")
+                    .on_click(dispatch(AddWorktree));
+                explained(
+                    IconName::FolderGit2,
+                    "There is one worktree",
+                    "A worktree is another folder with its own branch. You can work on several \
+                     branches at the same time, and this page shows the state of all.",
+                )
+                .content(empty_actions([add]))
+                .into_any_element()
             }
             Content::Worktrees(_) => self.render_list(cx),
         };

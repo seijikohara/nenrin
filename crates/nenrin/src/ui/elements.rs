@@ -1,19 +1,21 @@
 //! Small elements that several parts of the window share.
 
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    App, ClipboardItem, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
+        empty::{
+            Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+            EmptyTitle,
+        },
         h_flex,
         notification::{Notification, NotificationType},
         spinner::Spinner,
-        v_flex,
     },
-    div,
-    prelude::FluentBuilder as _,
-    px, relative,
+    div, px,
 };
 
 use crate::{
@@ -62,73 +64,54 @@ pub fn badge(text: impl Into<SharedString>, color: Hsla) -> Div {
         .child(text.into())
 }
 
-/// Shows an explanation in the middle of a page without content.
-pub struct Placeholder {
-    icon: IconName,
-    title: SharedString,
-    explanation: Option<SharedString>,
-    actions: Vec<AnyElement>,
+/// Shows in the middle of a page that it has no content. The caller adds the buttons
+/// with [`empty_actions`].
+pub fn empty(icon: IconName, title: impl Into<SharedString>) -> Empty {
+    Empty::new().size_full().header(empty_header(icon, title))
 }
 
-impl Placeholder {
-    pub fn new(icon: IconName, title: impl Into<SharedString>) -> Self {
-        Self {
-            icon,
-            title: title.into(),
-            explanation: None,
-            actions: Vec::new(),
-        }
-    }
+/// Explains in the middle of a page why it has no content, or what the user can do.
+pub fn explained(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    explanation: impl Into<SharedString>,
+) -> Empty {
+    let explanation = EmptyDescription::new()
+        .text_size(BODY)
+        .child(explanation.into());
+    let header = empty_header(icon, title).description(explanation);
+    Empty::new().size_full().header(header)
+}
 
-    /// Explains why the page is empty, or what the user can do.
-    pub fn explanation(mut self, text: impl Into<SharedString>) -> Self {
-        self.explanation = Some(text.into());
-        self
-    }
+fn empty_header(icon: IconName, title: impl Into<SharedString>) -> EmptyHeader {
+    let title = title.into();
+    // The component gives the title no role, so VoiceOver would not know the heading.
+    let heading = div()
+        .id("empty-title")
+        .test_support()
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .child(title);
+    EmptyHeader::new()
+        .max_w(px(EXPLANATION_WIDTH))
+        .media(
+            EmptyMedia::new()
+                .with_variant(EmptyMediaVariant::Icon)
+                .child(Icon::new(icon)),
+        )
+        .title(EmptyTitle::new().text_size(TITLE).child(heading))
+}
 
-    /// Adds a button.
-    pub fn action(mut self, button: impl IntoElement) -> Self {
-        self.actions.push(button.into_any_element());
-        self
-    }
-
-    pub fn render(self, cx: &App) -> Div {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_6()
-            .child(
-                Icon::new(self.icon)
-                    .size_8()
-                    .text_color(cx.theme().muted_foreground.opacity(0.6)),
-            )
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(TITLE)
-                            .font_semibold()
-                            .text_center()
-                            .child(self.title),
-                    )
-                    .children(self.explanation.map(|text| {
-                        div()
-                            .max_w(px(EXPLANATION_WIDTH))
-                            .text_size(BODY)
-                            .line_height(relative(1.5))
-                            .text_center()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(text)
-                    })),
-            )
-            .when(!self.actions.is_empty(), |this| {
-                this.child(h_flex().gap_2().pt_1().children(self.actions))
-            })
-    }
+/// Returns the buttons below the explanation of a page without content.
+pub fn empty_actions(buttons: impl IntoIterator<Item = Button>) -> EmptyContent {
+    let buttons = h_flex()
+        .flex_wrap()
+        .justify_center()
+        .gap_2()
+        .children(buttons);
+    EmptyContent::new()
+        .max_w(px(EXPLANATION_WIDTH))
+        .child(buttons)
 }
 
 /// Shows that a page reads its content.
