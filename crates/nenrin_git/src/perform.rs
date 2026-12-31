@@ -172,8 +172,8 @@ impl Repository {
         // The app can end before the operation does. The file then contains everything that
         // the way back needs.
         let process_file = self.process_file();
-        if let Some(attempt) = attempt.clone().filter(|_| !plan.invocations.is_empty()) {
-            let planned = plan.invocations.iter().map(Invocation::display);
+        let planned = plan.commands();
+        if let Some(attempt) = attempt.clone().filter(|_| !planned.is_empty()) {
             let commands = [&attempt.commands, &commands]
                 .into_iter()
                 .flatten()
@@ -185,12 +185,20 @@ impl Repository {
             let autostash = start.autostash.filter(|_| is_step);
             self.announce(&mut journal, operation, &plan, attempt, autostash)?;
         }
-        let result = plan.invocations.iter().try_for_each(|invocation| {
+        let mut run = |invocation: &Invocation, control: &Control| {
             commands.push(invocation.display());
             let call = invocation.call(self).process_file(process_file.clone());
-            messages.push(call.run(control)?);
+            call.run(control)
+        };
+        let mut invocations = plan.invocations.iter();
+        let mut result = invocations.try_for_each(|invocation| {
+            messages.push(run(invocation, control)?);
             Ok(())
         });
+        if let (Ok(()), Some((id, _))) = (&result, &plan.deleted_stash) {
+            let deletion = self.drop_stash(*id, control, &mut run);
+            result = deletion.map(|message| messages.push(message));
+        }
 
         let mut end = self.interruption()?;
         // Another app can start an operation in the meantime. That one belongs neither

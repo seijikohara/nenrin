@@ -22,6 +22,7 @@ mod identity;
 mod large_files;
 mod patches;
 mod recovery;
+mod stashes;
 mod submodules;
 
 /// Describes everything that an undo must restore: the position, the branches, the

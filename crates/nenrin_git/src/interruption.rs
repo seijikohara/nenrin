@@ -273,11 +273,12 @@ impl Repository {
         if own.is_disjoint(&different) {
             return Ok(());
         }
-        self.store_stash(&StashRecord {
+        let stash = StashRecord {
             id,
             message: AUTOSTASH_MESSAGE.to_owned(),
             stored_at: now(),
-        })
+        };
+        self.store_stash(&stash, &mut |run, control| run.run(self, control))
     }
 
     /// Returns whether an abort returns to the commit before the operation. Git

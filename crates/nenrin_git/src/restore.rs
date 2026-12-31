@@ -13,18 +13,18 @@ use crate::{
     Control, Error, Oid, Repository,
     change::{Change, Rename, Transition},
     disk::{file_id, files_in_place_of, has_file, remove_file, repository_around},
+    invocation::Invocation,
     journal::object_list,
     snapshot::{
         Entry, IndexState, Position, StashRecord, TemporaryIndex, branch_ref, index_info,
         parse_changes,
     },
-    stash::stash_name,
 };
 
 /// The number of names in an error message.
 const MAX_LISTED_NAMES: usize = 3;
 /// The full name of the newest stash.
-const STASH_REF: &str = "refs/stash";
+pub(crate) const STASH_REF: &str = "refs/stash";
 /// The file with the settings that convert other files during a checkout.
 pub(crate) const ATTRIBUTES_FILE: &str = ".gitattributes";
 
@@ -437,11 +437,9 @@ impl Repository {
     fn write_stashes(&self, stashes: &Transition<Vec<StashRecord>>) -> Result<(), Error> {
         let Transition { before, after } = stashes;
         let contains = |records: &[StashRecord], id| records.iter().any(|record| record.id == id);
+        let mut run = |invocation: &Invocation, control: &Control| invocation.run(self, control);
         for record in before.iter().filter(|record| !contains(after, record.id)) {
-            let current = self.stash_records()?;
-            if let Some(index) = current.iter().position(|other| other.id == record.id) {
-                self.drop_stash(index)?;
-            }
+            self.drop_stash(record.id, &Control::default(), &mut run)?;
         }
         for (position, record) in after.iter().enumerate().rev() {
             let current = self.stash_records()?;
@@ -454,38 +452,9 @@ impl Repository {
                 .iter()
                 .find_map(|older| find(older.id))
                 .unwrap_or(current.len());
-            // Git adds entries only at the top. The entries above the position are
-            // added again before their old copies disappear, so no failure loses
-            // them.
-            self.store_stash(record)?;
-            for newer in current[..index].iter().rev() {
-                self.store_stash(newer)?;
-            }
-            for _ in 0..index {
-                self.drop_stash(index + 1)?;
-            }
+            self.insert_stash(record, &current[..index], &mut run)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn store_stash(&self, record: &StashRecord) -> Result<(), Error> {
-        // A run that ends early can remove the last entry of the list, but not the
-        // name of the stash. Git does not add an entry for an unchanged name.
-        if self.exists(STASH_REF)? && self.stash_records()?.is_empty() {
-            self.call(["update-ref", "-d", STASH_REF])
-                .run(&Control::default())?;
-        }
-        self.call(["stash", "store", "--message", &record.message])
-            .args([record.id.to_string()])
-            .env("GIT_COMMITTER_DATE", format!("@{} +0000", record.stored_at))
-            .run(&Control::default())
-            .map(drop)
-    }
-
-    fn drop_stash(&self, index: usize) -> Result<(), Error> {
-        self.call(["stash", "drop", &stash_name(index)])
-            .run(&Control::default())
-            .map(drop)
     }
 
     /// Moves the branches, the tags, and the position.

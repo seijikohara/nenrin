@@ -189,10 +189,20 @@ impl Repository {
             })
             .collect();
         let stashes = match footprint.stashes {
-            StashFootprint::Any => after.stashes,
+            StashFootprint::None => before.stashes.clone(),
             StashFootprint::OnlyAutostash => {
                 stashes_after(&before.stashes, after.stashes, autostash)
             }
+            StashFootprint::New { includes_untracked } => {
+                let new = self.new_stash(&before, &after, includes_untracked)?;
+                stashes_after(&before.stashes, after.stashes, new)
+            }
+            StashFootprint::Deleted(id) => {
+                let stays = after.stashes.iter().any(|stash| stash.id == id);
+                let stashes = before.stashes.iter().cloned();
+                stashes.filter(|stash| stays || stash.id != id).collect()
+            }
+            StashFootprint::Any => after.stashes,
         };
         Ok(Change {
             head: footprint.files.has_index().then_some(Transition {
@@ -224,12 +234,32 @@ impl Repository {
         for stash in &after.stashes {
             if stash.message == AUTOSTASH_MESSAGE
                 && !before.stashes.contains(stash)
-                && self.contains_changes(stash.id, before)?
+                && self.contains_changes(stash.id, before, false)?
             {
                 return Ok(Some(stash.id));
             }
         }
         Ok(None)
+    }
+
+    /// Finds the stash that an operation added for the uncommitted changes. The result is
+    /// `None` if nothing shows which stash it is. An undo then deletes no stash.
+    fn new_stash(
+        &self,
+        before: &Snapshot,
+        after: &Snapshot,
+        includes_untracked: bool,
+    ) -> Result<Option<Oid>, Error> {
+        let mut new = None;
+        for stash in &after.stashes {
+            if !before.stashes.iter().any(|other| other.id == stash.id)
+                && self.contains_changes(stash.id, before, includes_untracked)?
+                && new.replace(stash.id).is_some()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(new)
     }
 
     /// Returns the branches in the middle of a rebase to their values from before, unless
@@ -332,15 +362,15 @@ impl Repository {
     }
 }
 
-/// Returns the stashes after an operation without the changes of other programs.
-/// All working trees of a repository share the list.
+/// Returns the stashes after an operation without the changes of other programs. `new` is the
+/// stash that the operation added.
 fn stashes_after(
     before: &[StashRecord],
     after: Vec<StashRecord>,
-    autostash: Option<Oid>,
+    new: Option<Oid>,
 ) -> Vec<StashRecord> {
     let is_known = |id: Oid| before.iter().any(|record| record.id == id);
-    let new = autostash.filter(|id| !is_known(*id));
+    let new = new.filter(|id| !is_known(*id));
     after
         .into_iter()
         .filter(|record| Some(record.id) == new)

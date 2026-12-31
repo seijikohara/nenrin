@@ -54,11 +54,21 @@ pub(crate) struct Footprint {
     pub files: FileFootprint,
 }
 
-/// The stashes that an operation can change.
+/// The stashes that an operation can change. All working trees share the list, so another
+/// app can change it at the same time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum StashFootprint {
+    None,
     /// Git can add the changes that it put aside if they conflict afterwards.
     OnlyAutostash,
+    /// The operation adds one stash with the uncommitted changes.
+    New {
+        includes_untracked: bool,
+    },
+    /// The operation deletes this stash.
+    Deleted(Oid),
+    /// Nothing shows which stashes the operation changed. Earlier versions of the app used
+    /// the value for all operations with stashes.
     Any,
 }
 
@@ -407,35 +417,54 @@ impl Repository {
         index.write_tree()
     }
 
-    /// Returns whether a stash contains the uncommitted changes of a snapshot. An untracked
-    /// file is not one of them, because Git does not put it aside for an operation.
-    pub(crate) fn contains_changes(&self, stash: Oid, before: &Snapshot) -> Result<bool, Error> {
+    /// Returns whether a stash contains the uncommitted changes of a snapshot.
+    ///
+    /// With `includes_untracked`, the stash must also contain all untracked files of the
+    /// snapshot. Otherwise it must contain none, because Git does not put them aside for an
+    /// operation.
+    pub(crate) fn contains_changes(
+        &self,
+        stash: Oid,
+        before: &Snapshot,
+        includes_untracked: bool,
+    ) -> Result<bool, Error> {
         let (Some(index), Some(files)) = (&before.index, before.files) else {
             return Ok(false);
         };
         if !self.missing_objects(&BTreeSet::from([stash]))?.is_empty() {
             return Ok(false);
         }
-        // The parents contain the commit and the index at the time of the stash.
-        let staged = match self.parents(stash)?[..] {
-            [commit, index] if Some(commit) == before.head.commit => index,
+        // The parents contain the commit and the index at the time of the stash. The third
+        // parent contains the untracked files. It is optional.
+        let (staged, stored) = match self.parents(stash)?[..] {
+            [commit, index] if Some(commit) == before.head.commit => (index, None),
+            [commit, index, files] if Some(commit) == before.head.commit => (index, Some(files)),
             _ => return Ok(false),
         };
         if self.resolve(&format!("{staged}^{{tree}}"))? != index.tree {
             return Ok(false);
         }
+        let unstaged = self.changes_between(index.tree, files)?;
+        let is_untracked = |path: &PathBuf| matches!(unstaged.get(path), Some((None, _)));
         let mut different = self.changes_between(stash, files)?;
         if !different.is_empty() {
             let tags = self.tracked_files()?;
-            let unstaged = self.changes_between(index.tree, files)?;
             different.retain(|path, (stashed, _)| {
-                let is_untracked =
-                    stashed.is_none() && matches!(unstaged.get(path), Some((None, _)));
+                let is_untracked = stashed.is_none() && is_untracked(path);
                 // Git does not notice changes of hidden files, but a snapshot contains them.
                 !is_untracked && !tags.get(path).is_some_and(|tag| is_hidden(*tag))
             });
         }
-        Ok(different.is_empty())
+        if !different.is_empty() {
+            return Ok(false);
+        }
+        let Some(stored) = stored else {
+            return Ok(!includes_untracked || !unstaged.keys().any(is_untracked));
+        };
+        // All files in the tree have their content from the snapshot, and no file is missing.
+        let others = self.changes_between(stored, files)?;
+        let mut others = others.iter();
+        Ok(includes_untracked && others.all(|(path, (it, _))| it.is_none() && !is_untracked(path)))
     }
 
     /// Lists the parents of a commit.
