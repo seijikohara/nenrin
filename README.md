@@ -22,7 +22,7 @@
 Nenrin is a Git client for Macs with Apple silicon.
 
 - **Undo:** <kbd>⌘Z</kbd> reverses a commit, a merge, a rebase, a reset, a deleted branch, or discarded changes. A page lists the last 100 operations, and the guide shows [what Nenrin can undo](docs/guide.md#what-nenrin-can-undo).
-- **Restore after a forced quit:** If the app stops during an operation, Nenrin can restore the state before the operation when you open the repository again. A dialog first lists the branches, files, and stashes that change.
+- **Restore after a forced quit:** If the app stops during an operation, Nenrin can restore the state before the operation when you open the repository again. A dialog first lists the branches, the deleted files, the changed files, and the stashes.
 - **Visible commands:** The bottom of the window shows the Git commands of the latest operation. You can copy each command and run the command in a terminal.
 - **All worktrees in one window:** One page shows the changes, the conflicts, and the unpushed commits of each worktree. The page also marks the worktrees whose work is complete.
 - **Commits of single lines:** Stage, unstage, or discard files, hunks, or single lines. To find the other changes, hide the changes of spaces.
@@ -166,7 +166,8 @@ The [user guide](docs/guide.md) explains all pages, the settings, and all keyboa
 - **Content without undo:** An undo does not restore the content of submodules, the reflog, or the extended attributes of files.
 - **Interrupted operations:** An undo cannot restore what you discard or reset during an interrupted merge or rebase. Nenrin asks first.
 - **Operations of other apps:** You cannot undo a merge or a rebase that another app started.
-- **Forced quit:** Nenrin cannot distinguish an operation that the app did not finish from the work that you did before you opened the repository again. The restore removes both from the same branches and files. The dialog lists all changes, and a redo returns them.
+- **Forced quit:** Nenrin cannot distinguish an operation that the app did not finish from the work that you did before you opened the repository again. The restore removes both from the same branches and files. The dialog lists all changes, and a redo returns them until the next operation.
+- **Forced quit during a commit or a reset:** Nenrin records no files for a commit and for a reset without **Hard**. The restore works only if you did not check out or create another commit.
 - **Ignored files:** Git can move an added file into a folder that the other branch renamed. If the folder contains an ignored file with the same name, Git replaces the ignored file, and an undo does not restore the ignored file.
 
 ### Files
