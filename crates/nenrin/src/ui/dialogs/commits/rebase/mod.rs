@@ -15,7 +15,6 @@ use gpui_kit::{
         button::Button,
         h_flex,
         input::{Textarea, TextareaState},
-        list::ListItem,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         scroll::Scrollbar,
         v_flex,
@@ -35,7 +34,7 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::{Form, Style, hint, open_form},
-        elements::{alert, code, quiet_icon},
+        elements::{alert, code, list_item, quiet_icon},
         held_keys, notices,
     },
 };
@@ -480,10 +479,8 @@ impl Rebase {
                     .text_size(CAPTION)
                     .text_color(theme.muted_foreground),
             );
-        ListItem::new(("step", index))
-            .role(Role::ListItem)
-            .accessibility_label(format!("{}: {subject}", choice.label()))
-            .selected(self.selected == index)
+        let label = format!("{}: {subject}", choice.label());
+        list_item(("step", index), label, self.selected == index)
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()

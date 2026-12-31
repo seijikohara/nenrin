@@ -9,8 +9,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
     bounds,
     component::{
-        ActiveTheme as _, button::Button, h_flex, list::ListItem, menu::ContextMenuExt as _,
-        scroll::Scrollbar, tooltip::Tooltip,
+        ActiveTheme as _, button::Button, h_flex, menu::ContextMenuExt as _, scroll::Scrollbar,
+        tooltip::Tooltip,
     },
     div, point,
     prelude::FluentBuilder as _,
@@ -35,7 +35,7 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::commits::commit_menu,
-        elements::{caption, code, copy, empty_actions, explained, reading},
+        elements::{caption, code, copy, empty_actions, explained, list_item, reading},
         selection::Selection,
     },
 };
@@ -483,9 +483,7 @@ impl CommitList {
     fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let connection = self.connects_changes().then_some(Half::Lower);
         let files = format::count(self.changes, "file");
-        ListItem::new("changes")
-            .role(Role::ListItem)
-            .accessibility_label(format!("Uncommitted changes in {files}"))
+        list_item("changes", format!("Uncommitted changes in {files}"), false)
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()
@@ -523,6 +521,8 @@ impl CommitList {
             .into_any_element()
     }
 
+    /// Shows a commit. No component of GPUI Kit draws a graph beside its rows, and a uniform list
+    /// draws only the visible rows of a long history.
     fn render_commit(
         &self,
         index: usize,
@@ -599,10 +599,8 @@ impl CommitList {
                 )
             });
         let this = cx.weak_entity();
-        ListItem::new(("commit", index))
-            .role(Role::ListItem)
-            .accessibility_label(format!("{}, {author}, {age}", commit.subject))
-            .selected(self.selection.contains(&id))
+        let label = format!("{}, {author}, {age}", commit.subject);
+        list_item(("commit", index), label, self.selection.contains(&id))
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()

@@ -11,7 +11,6 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::Button,
         h_flex,
-        list::ListItem,
         menu::{ContextMenuExt as _, PopupMenuItem},
         scroll::Scrollbar,
         tag::Tag,
@@ -36,7 +35,8 @@ use crate::{
     ui::{
         dialogs,
         elements::{
-            banner, caption, code, copy, explained, header, icon_button, reading, state_tag,
+            banner, caption, code, copy, explained, header, icon_button, list_item, reading,
+            state_tag,
         },
         notices,
         selection::Selection,
@@ -458,15 +458,13 @@ impl UndoPage {
                     .children(more.map(|more| div().flex_none().child(more))),
                 None => this.child("Nenrin changed the repository without a command"),
             });
-        ListItem::new(("operation", index))
+        list_item(("operation", index), label.join(", "), is_selected)
             .group(ROW_GROUP)
             .w_full()
             .h(ROW_HEIGHT)
             .px_4()
             .py_0()
             .text_size(BODY)
-            .selected(is_selected)
-            .accessibility_label(label.join(", "))
             .child(
                 h_flex()
                     // The rings of all rows touch each other.

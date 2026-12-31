@@ -11,7 +11,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         description_list::DescriptionList,
         h_flex,
-        list::ListItem,
         menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
         resizable::{resizable_panel, v_resizable},
         scroll::{ScrollableElement as _, Scrollbar},
@@ -33,7 +32,7 @@ use crate::{
     model::{Destination, RepositoryModel},
     theme::{BODY, CAPTION, TITLE},
     ui::{
-        elements::{caption, code, copy, empty, explained, icon_button, reading},
+        elements::{caption, code, copy, empty, explained, icon_button, list_item, reading},
         pages::history::{files, labels::label, message::message},
     },
 };
@@ -217,25 +216,26 @@ impl Details {
             .map(|index| {
                 let file = &self.files[index];
                 let menu = self.file_menu(file);
-                ListItem::new(("file", index))
-                    .role(Role::ListItem)
-                    .accessibility_label(files::description(file))
-                    .selected(self.selected == Some(index))
-                    // The element with the menu does not stretch the row.
-                    .w_full()
-                    .h(px(FILE_HEIGHT))
-                    .py_0()
-                    .px_4()
-                    .child(div().h(px(FILE_HEIGHT)).child(files::row(file, cx)))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.select(index, cx);
-                        if event.click_count() > 1 {
-                            this.set_expanded(true, window, cx);
-                        }
-                    }))
-                    .context_menu(move |popup, _, _| menu(popup))
-                    .into_any_element()
+                list_item(
+                    ("file", index),
+                    files::description(file),
+                    self.selected == Some(index),
+                )
+                // The element with the menu does not stretch the row.
+                .w_full()
+                .h(px(FILE_HEIGHT))
+                .py_0()
+                .px_4()
+                .child(div().h(px(FILE_HEIGHT)).child(files::row(file, cx)))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.select(index, cx);
+                    if event.click_count() > 1 {
+                        this.set_expanded(true, window, cx);
+                    }
+                }))
+                .context_menu(move |popup, _, _| menu(popup))
+                .into_any_element()
             })
             .collect()
     }

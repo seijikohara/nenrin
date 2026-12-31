@@ -35,7 +35,7 @@ use crate::{
     theme::{BODY, CAPTION, change_color},
     ui::{
         diff_view::DiffView,
-        elements::{caption, code, copy, empty_actions, explained, header, reading},
+        elements::{caption, code, copy, empty_actions, explained, header, list_item, reading},
         selection::Selection,
     },
 };
@@ -386,64 +386,66 @@ impl StashesPage {
             .chain(files)
             .collect();
         let label = [&[title.to_string(), age.clone()], facts.as_slice()].concat();
-        ListItem::new(("stash", index))
-            .w_full()
-            .h(STASH_HEIGHT)
-            .px_4()
-            .text_size(BODY)
-            .selected(self.selection.contains(&id))
-            .accessibility_label(label.join(", "))
-            .child(
-                v_flex()
-                    .size_full()
-                    .min_w_0()
-                    .justify_center()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_3()
-                            .child(div().flex_1().min_w_0().truncate().child(title))
-                            .child(caption(age, cx).flex_none()),
-                    )
-                    .child(
-                        h_flex().min_w_0().gap_3().children(
-                            facts
-                                .into_iter()
-                                .map(|fact| caption(fact, cx).min_w_0().truncate()),
-                        ),
+        list_item(
+            ("stash", index),
+            label.join(", "),
+            self.selection.contains(&id),
+        )
+        .w_full()
+        .h(STASH_HEIGHT)
+        .px_4()
+        .text_size(BODY)
+        .child(
+            v_flex()
+                .size_full()
+                .min_w_0()
+                .justify_center()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().truncate().child(title))
+                        .child(caption(age, cx).flex_none()),
+                )
+                .child(
+                    h_flex().min_w_0().gap_3().children(
+                        facts
+                            .into_iter()
+                            .map(|fact| caption(fact, cx).min_w_0().truncate()),
                     ),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                ),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.focus.focus(window, cx);
+            this.select(id, cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.select(id, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window, cx);
-                    this.select(id, cx);
-                }),
-            )
-            .context_menu({
-                let page = cx.weak_entity();
-                move |menu, _, _| {
-                    let item = |label: &'static str, icon, build: fn(Oid) -> Operation| {
-                        let page = page.clone();
-                        PopupMenuItem::new(label)
-                            .icon(icon)
-                            .on_click(move |_, _, cx| {
-                                // The window can show another repository.
-                                let _ = page.update(cx, |page, cx| page.perform(build, cx));
-                            })
-                    };
-                    menu.item(item("Apply", IconName::ArchiveRestore, apply))
-                        .item(item("Apply and drop", IconName::ArchiveRestore, pop))
-                        .separator()
-                        .item(item("Drop", IconName::Trash, delete).danger())
-                }
-            })
-            .into_any_element()
+            }),
+        )
+        .context_menu({
+            let page = cx.weak_entity();
+            move |menu, _, _| {
+                let item = |label: &'static str, icon, build: fn(Oid) -> Operation| {
+                    let page = page.clone();
+                    PopupMenuItem::new(label)
+                        .icon(icon)
+                        .on_click(move |_, _, cx| {
+                            // The window can show another repository.
+                            let _ = page.update(cx, |page, cx| page.perform(build, cx));
+                        })
+                };
+                menu.item(item("Apply", IconName::ArchiveRestore, apply))
+                    .item(item("Apply and drop", IconName::ArchiveRestore, pop))
+                    .separator()
+                    .item(item("Drop", IconName::Trash, delete).danger())
+            }
+        })
+        .into_any_element()
     }
 
     fn render_stashes(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -544,13 +546,11 @@ impl StashesPage {
         };
         let label = format!("{folder}{name}, {kind}, {lines}");
         let theme = cx.theme();
-        ListItem::new(("file", index))
+        list_item(("file", index), label, is_selected)
             .w_full()
             .h(FILE_HEIGHT)
             .px_4()
             .text_size(BODY)
-            .selected(is_selected)
-            .accessibility_label(label)
             .child(
                 h_flex()
                     .size_full()

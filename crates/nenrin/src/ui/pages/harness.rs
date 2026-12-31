@@ -3,8 +3,8 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window, base::Root, px, size,
-    test::TestWindowExt as _,
+    AnyWindowHandle, App, AppContext as _, Entity, Role, TestAppContext, Window, base::Root, px,
+    size, test::TestWindowExt as _,
 };
 use nenrin_git::testing::{self, TestRepository};
 
@@ -113,7 +113,11 @@ impl<'a> TestWindow<'a> {
         self.read(|window, _| {
             (0_usize..)
                 .map_while(|index| window.try_find((list, index)))
-                .map(|row| row.label().unwrap_or_default().to_owned())
+                .map(|row| {
+                    assert_eq!(row.role(), Some(Role::ListItem));
+                    assert!(row.selected().is_some(), "VoiceOver reads the selection");
+                    row.label().unwrap_or_default().to_owned()
+                })
                 .collect()
         })
     }

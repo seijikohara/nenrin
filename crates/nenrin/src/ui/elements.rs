@@ -13,6 +13,7 @@ use gpui_kit::{
             EmptyTitle,
         },
         h_flex,
+        list::ListItem,
         notification::{Notification, NotificationType},
         spinner::Spinner,
         tag::Tag,
@@ -189,6 +190,20 @@ pub fn header(title: impl Into<SharedString>, cx: &App) -> Div {
                 .font_semibold()
                 .child(title),
         )
+}
+
+/// Returns a row of a list. The component of GPUI Kit shows the selection, but it does not
+/// report its role and the selection to VoiceOver.
+pub fn list_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    is_selected: bool,
+) -> ListItem {
+    ListItem::new(id)
+        .role(Role::ListItem)
+        .accessibility_label(label)
+        .selected(is_selected)
+        .aria_selected(is_selected)
 }
 
 /// Returns a button with only an icon. The tooltip and VoiceOver use `label`.

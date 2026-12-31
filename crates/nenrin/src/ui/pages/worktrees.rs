@@ -11,7 +11,6 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        list::ListItem,
         menu::ContextMenuExt as _,
         radio::{Radio, RadioGroup},
         scroll::Scrollbar,
@@ -40,8 +39,8 @@ use crate::{
     ui::{
         dialogs::worktrees as commands,
         elements::{
-            caption, copy, empty_actions, explained, header, icon_button, quiet_icon, reading,
-            state_tag,
+            caption, copy, empty_actions, explained, header, icon_button, list_item, quiet_icon,
+            reading, state_tag,
         },
         notices,
         selection::Selection,
@@ -585,15 +584,13 @@ impl WorktreesPage {
                     })
             }));
 
-        ListItem::new(("worktree", index))
+        list_item(("worktree", index), label.join(", "), is_selected)
             .group(ROW_GROUP)
             .w_full()
             .h(ROW_HEIGHT)
             .px_4()
             .py_0()
             .text_size(BODY)
-            .selected(is_selected)
-            .accessibility_label(label.join(", "))
             .child(
                 h_flex()
                     .h(ROW_HEIGHT)

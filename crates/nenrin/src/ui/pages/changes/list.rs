@@ -10,7 +10,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Input,
-        list::ListItem,
         menu::ContextMenuExt as _,
         scroll::Scrollbar,
         tooltip::Tooltip,
@@ -34,7 +33,7 @@ use crate::{
     assets::IconName,
     format,
     theme::{BODY, CAPTION, change_color},
-    ui::elements::{caption, icon_button, quiet_icon},
+    ui::elements::{caption, icon_button, list_item, quiet_icon},
 };
 
 const ROW_HEIGHT: f32 = 28.;
@@ -227,20 +226,19 @@ impl ChangesPage {
                 .is_some_and(|other| self.selection.contains(&other.key))
         };
         let is_hovered = self.hovered == Some(index);
-        let item = ListItem::new(("file", index))
+        let label = format!("{}, {}", file.mark.name(), key.path.display());
+        let item = list_item(("file", index), label, is_selected)
             .size_full()
             .px_2()
             .py_0()
             .rounded(cx.theme().radius)
             .text_size(BODY)
             .overflow_hidden()
-            .selected(is_selected)
             .secondary_selected(is_cursor)
             .selected_neighbors(
                 is_neighbor_selected(index.checked_sub(1)),
                 is_neighbor_selected(index.checked_add(1)),
             )
-            .accessibility_label(format!("{}, {}", file.mark.name(), key.path.display()))
             .child(
                 h_flex()
                     .size_full()
