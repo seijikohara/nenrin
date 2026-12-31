@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    AppContext as _, ElementId, Entity, KeyDownEvent, Keystroke, Modifiers, Pixels,
+    AppContext as _, Bounds, ElementId, Entity, KeyDownEvent, Keystroke, Modifiers, Pixels,
     PlatformInput, Role, TestAppContext, VisualTestContext, Window,
     base::{
         Root,
@@ -221,6 +221,14 @@ impl TestWindow {
             let labels: Vec<_> = controls.iter().filter_map(ElementSnapshot::label).collect();
             panic!("{label:?} is not visible: {labels:?}")
         })
+    }
+
+    /// Returns the place of a control, also if the user must scroll to it.
+    pub fn place(&mut self, label: &str) -> Bounds<Pixels> {
+        let controls = self.update(|window, _| snapshots(window));
+        let mut controls = controls.into_iter();
+        let control = controls.find(|control| control.label() == Some(label));
+        control.unwrap().bounds()
     }
 
     /// Clicks the control with an accessible name.

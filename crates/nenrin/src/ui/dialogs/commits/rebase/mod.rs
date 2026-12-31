@@ -6,9 +6,9 @@ use std::{collections::HashMap, ops::Range};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Rems, Render, Role,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    UniformListScrollHandle, Window,
+    TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         alert::AlertVariant,
@@ -34,7 +34,7 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::{Form, Style, hint, open_form},
-        elements::{alert, code, list_item, quiet_icon},
+        elements::{alert, code, list_item, one_line, quiet_icon},
         notices,
     },
 };
@@ -43,9 +43,9 @@ const WIDTH: f32 = 720.;
 const ROW_HEIGHT: f32 = 34.;
 /// The number of rows that the list shows without scrolling.
 const VISIBLE_ROWS: usize = 9;
-/// The height below the list. It is constant, so the buttons do not move when
+/// The height below the list. It contains the field, so the buttons do not move when
 /// the selection changes.
-const EDITOR_HEIGHT: f32 = 116.;
+const EDITOR_HEIGHT: Rems = rems(7.25);
 const MESSAGE_ROWS: usize = 4;
 
 /// The commits that a rebase can change.
@@ -468,13 +468,9 @@ impl Rebase {
                             .child(quiet_icon(IconName::CornerDownRight, cx).flex_none())
                     })
                     .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .when(choice == Choice::Drop, |this| {
-                                this.line_through().text_color(theme.muted_foreground)
-                            })
-                            .child(subject.clone()),
+                        one_line("subject", subject.clone()).when(choice == Choice::Drop, |this| {
+                            this.line_through().text_color(theme.muted_foreground)
+                        }),
                     ),
             )
             .child(
@@ -566,7 +562,7 @@ impl Rebase {
         };
         let explanation = format!("{}: {}", step.choice.label(), step.choice.explanation());
         v_flex()
-            .h(px(EDITOR_HEIGHT))
+            .min_h(EDITOR_HEIGHT)
             .gap_2()
             .child(hint(explanation, cx))
             .children(field.map(|field| Textarea::new(field).aria_label("Message").text_size(BODY)))
@@ -592,13 +588,17 @@ impl Rebase {
             let text = format!("The rebase removes {merges}. All commits are then in one line.");
             alert("merges", AlertVariant::Warning, text.into())
         });
+        let result = SharedString::from(format!("{before} {verb} {after}.{stops}"));
         v_flex()
             .gap_2()
             .child(
                 div()
+                    .id("result")
+                    .test_support()
+                    .aria_label(result.clone())
                     .text_size(BODY)
                     .font_medium()
-                    .child(format!("{before} {verb} {after}.{stops}")),
+                    .child(result),
             )
             .children(merges)
             .into_any_element()
