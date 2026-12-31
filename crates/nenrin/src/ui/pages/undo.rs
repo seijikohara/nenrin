@@ -389,13 +389,20 @@ impl UndoPage {
             .then(|| obstacle.clone().into())
     }
 
-    fn render_row(&self, index: usize, is_interrupted: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(
+        &self,
+        index: usize,
+        is_interrupted: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(entry) = self.entries.get(index) else {
             return div().into_any_element();
         };
         let id = entry.id;
         let step = step(&self.entries, index);
         let is_selected = self.selection.contains(&id);
+        let is_current = self.focus.is_focused(window) && is_selected;
         // The banner explains the obstacle of all rows.
         let obstacle = entry.obstacle.clone().filter(|_| !is_interrupted);
         let command = entry.commands.first().map(|command| {
@@ -459,6 +466,7 @@ impl UndoPage {
                 None => this.child("Nenrin changed the repository without a command"),
             });
         let row = list_item(("operation", index), label.join(", "), is_selected)
+            .when(is_current, |this| this.aria_active_descendant())
             .group(ROW_GROUP)
             .w_full()
             .h(ROW_HEIGHT)
@@ -620,9 +628,9 @@ impl UndoPage {
                 uniform_list(
                     "rows",
                     self.entries.len(),
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                    cx.processor(move |this, range: Range<usize>, window, cx| {
                         range
-                            .map(|index| this.render_row(index, is_interrupted, cx))
+                            .map(|index| this.render_row(index, is_interrupted, window, cx))
                             .collect::<Vec<_>>()
                     }),
                 )

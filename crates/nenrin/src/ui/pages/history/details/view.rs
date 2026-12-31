@@ -209,33 +209,32 @@ impl Details {
     fn render_file_rows(
         &mut self,
         range: Range<usize>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         range
             .map(|index| {
                 let file = &self.files[index];
                 let menu = self.file_menu(file);
-                list_item(
-                    ("file", index),
-                    files::description(file),
-                    self.selected == Some(index),
-                )
-                // The element with the menu does not stretch the row.
-                .w_full()
-                .h(px(FILE_HEIGHT))
-                .py_0()
-                .px_4()
-                .child(div().h(px(FILE_HEIGHT)).child(files::row(file, cx)))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    this.focus.focus(window, cx);
-                    this.select(index, cx);
-                    if event.click_count() > 1 {
-                        this.set_expanded(true, window, cx);
-                    }
-                }))
-                .context_menu(move |popup, _, _| menu(popup))
-                .into_any_element()
+                let is_selected = self.selected == Some(index);
+                let is_current = self.focus.is_focused(window) && is_selected;
+                list_item(("file", index), files::description(file), is_selected)
+                    .when(is_current, |this| this.aria_active_descendant())
+                    // The element with the menu does not stretch the row.
+                    .w_full()
+                    .h(px(FILE_HEIGHT))
+                    .py_0()
+                    .px_4()
+                    .child(div().h(px(FILE_HEIGHT)).child(files::row(file, cx)))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.select(index, cx);
+                        if event.click_count() > 1 {
+                            this.set_expanded(true, window, cx);
+                        }
+                    }))
+                    .context_menu(move |popup, _, _| menu(popup))
+                    .into_any_element()
             })
             .collect()
     }

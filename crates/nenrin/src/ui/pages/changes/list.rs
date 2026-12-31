@@ -236,6 +236,7 @@ impl ChangesPage {
             .text_size(BODY)
             .overflow_hidden()
             .secondary_selected(is_cursor)
+            .when(is_cursor, |this| this.aria_active_descendant())
             .selected_neighbors(
                 is_neighbor_selected(index.checked_sub(1)),
                 is_neighbor_selected(index.checked_add(1)),

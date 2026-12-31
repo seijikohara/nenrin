@@ -1193,6 +1193,9 @@ mod focus_tests;
 mod small_tests;
 
 #[cfg(test)]
+mod voiceover_tests;
+
+#[cfg(test)]
 mod tests {
     use std::{fs, os::unix::fs::PermissionsExt as _};
 

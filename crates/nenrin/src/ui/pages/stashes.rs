@@ -379,7 +379,7 @@ const fn delete(id: Oid) -> Operation {
 }
 
 impl StashesPage {
-    fn render_stash(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_stash(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(stash) = self.stashes.get(index) else {
             return div().into_any_element();
         };
@@ -396,48 +396,47 @@ impl StashesPage {
             .chain(files)
             .collect();
         let label = [&[title.to_string(), age.clone()], facts.as_slice()].concat();
-        let row = list_item(
-            ("stash", index),
-            label.join(", "),
-            self.selection.contains(&id),
-        )
-        .w_full()
-        .h(STASH_HEIGHT)
-        .px_4()
-        .text_size(BODY)
-        .child(
-            v_flex()
-                .size_full()
-                .min_w_0()
-                .justify_center()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_3()
-                        .child(one_line("title", title).flex_1())
-                        .child(caption(age, cx).flex_none()),
-                )
-                .child(
-                    h_flex().min_w_0().gap_3().children(
-                        facts
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, fact)| one_line_caption(("fact", index), fact, cx)),
+        let is_selected = self.selection.contains(&id);
+        let is_current = self.focus.is_focused(window) && is_selected;
+        let row = list_item(("stash", index), label.join(", "), is_selected)
+            .when(is_current, |this| this.aria_active_descendant())
+            .w_full()
+            .h(STASH_HEIGHT)
+            .px_4()
+            .text_size(BODY)
+            .child(
+                v_flex()
+                    .size_full()
+                    .min_w_0()
+                    .justify_center()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_3()
+                            .child(one_line("title", title).flex_1())
+                            .child(caption(age, cx).flex_none()),
+                    )
+                    .child(
+                        h_flex().min_w_0().gap_3().children(
+                            facts
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, fact)| one_line_caption(("fact", index), fact, cx)),
+                        ),
                     ),
-                ),
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.focus.focus(window, cx);
-            this.select(id, cx);
-        }))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, _, window, cx| {
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.focus.focus(window, cx);
                 this.select(id, cx);
-            }),
-        );
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.select(id, cx);
+                }),
+            );
         item_row(index, id, row)
             .context_menu({
                 let page = cx.weak_entity();
@@ -488,9 +487,9 @@ impl StashesPage {
                 uniform_list(
                     "stash-rows",
                     self.stashes.len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
+                    cx.processor(|this, range: Range<usize>, window, cx| {
                         range
-                            .map(|index| this.render_stash(index, cx))
+                            .map(|index| this.render_stash(index, window, cx))
                             .collect::<Vec<_>>()
                     }),
                 )
@@ -628,17 +627,20 @@ impl StashesPage {
                 uniform_list(
                     "file-rows",
                     files.len(),
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                    cx.processor(move |this, range: Range<usize>, window, cx| {
                         range
                             .map(|index| {
                                 let path = files[index].summary.path.clone();
                                 let is_selected = this.file_selection.contains(&path);
-                                Self::render_file(&files[index], index, is_selected, cx).on_click(
-                                    cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        this.files_focus.focus(window, cx);
-                                        this.select_file(path.clone(), cx);
-                                    }),
-                                )
+                                let is_current = this.files_focus.is_focused(window) && is_selected;
+                                Self::render_file(&files[index], index, is_selected, cx)
+                                    .when(is_current, |this| this.aria_active_descendant())
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.files_focus.focus(window, cx);
+                                            this.select_file(path.clone(), cx);
+                                        },
+                                    ))
                             })
                             .collect::<Vec<_>>()
                     }),

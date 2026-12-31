@@ -531,6 +531,7 @@ impl CommitList {
         index: usize,
         columns: Columns,
         now: i64,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let commit = &self.rows.commits[index];
@@ -596,7 +597,10 @@ impl CommitList {
             });
         let this = cx.weak_entity();
         let label = format!("{}, {author}, {age}", commit.subject);
+        // VoiceOver follows only one of the selected rows.
+        let is_current = self.focus.is_focused(window) && self.selection.cursor() == Some(&id);
         let row = list_item(("commit", index), label, self.selection.contains(&id))
+            .when(is_current, |this| this.aria_active_descendant())
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()
@@ -659,7 +663,7 @@ impl CommitList {
         let now = format::now();
         range
             .map(|row| match row.checked_sub(offset) {
-                Some(index) => self.render_commit(index, columns, now, cx),
+                Some(index) => self.render_commit(index, columns, now, window, cx),
                 None => self.render_changes(cx),
             })
             .collect()

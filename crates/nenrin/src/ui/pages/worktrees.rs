@@ -513,7 +513,7 @@ impl WorktreesPage {
             )
     }
 
-    fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(overview) = self.worktrees().get(index) else {
             return div().into_any_element();
         };
@@ -536,6 +536,7 @@ impl WorktreesPage {
             .chain(texts)
             .collect();
         let is_selected = self.selection.contains(&worktree.path);
+        let is_current = self.focus.is_focused(window) && is_selected;
         let (_, location) = format::name_and_location(&worktree.path);
 
         let icon = if is_open {
@@ -593,6 +594,7 @@ impl WorktreesPage {
             }));
 
         let row = list_item(("worktree", index), label.join(", "), is_selected)
+            .when(is_current, |this| this.aria_active_descendant())
             .group(ROW_GROUP)
             .w_full()
             .h(ROW_HEIGHT)
@@ -799,9 +801,9 @@ impl WorktreesPage {
                 uniform_list(
                     "rows",
                     self.worktrees().len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
+                    cx.processor(|this, range: Range<usize>, window, cx| {
                         range
-                            .map(|index| this.render_row(index, cx))
+                            .map(|index| this.render_row(index, window, cx))
                             .collect::<Vec<_>>()
                     }),
                 )

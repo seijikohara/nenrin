@@ -4,8 +4,8 @@ use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ElementId, Entity, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, Role, TestAppContext, Window, base::Root, px, size,
-    test::TestWindowExt as _,
+    MouseUpEvent, Pixels, PlatformInput, Point, Role, TestAppContext, VisualTestContext, Window,
+    base::Root, px, size, test::TestWindowExt as _,
 };
 use nenrin_git::testing::{self, TestRepository};
 
@@ -162,6 +162,24 @@ impl<'a> TestWindow<'a> {
                 })
                 .collect()
         })
+    }
+
+    /// Starts the accessibility tree, as VoiceOver does.
+    pub fn start_voiceover(&mut self) {
+        VisualTestContext::from_window(self.window, self.cx).simulate_accessibility_activation();
+        self.settle();
+    }
+
+    /// Returns the text of the element that VoiceOver follows.
+    pub fn spoken(&mut self) -> String {
+        let tree = self
+            .read(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let focus = ["active_descendant_focus", "gpui_focus"];
+        let id = focus.iter().find_map(|name| tree[name].as_str()).unwrap();
+        let label = &tree["nodes"][id]["aria"]["label"];
+        label.as_str().unwrap_or_default().to_owned()
     }
 
     /// Returns whether the window contains an element.
