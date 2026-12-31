@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use crate::{
     Control, Error, JournalEntry, Oid, Operation, Repository, ResetMode,
-    change::{Change, Rename},
+    change::{Change, NewFiles, Rename},
     interruption::{Interruption, InterruptionKind},
     invocation::Invocation,
     journal::{Attempt, Journal, Pending, Record, now},
@@ -138,6 +138,8 @@ impl Repository {
             }
             Some(footprint) => {
                 let before = self.capture(&footprint.files, &plan.untracked, None)?;
+                let has_other_files = footprint.files.has_other_files();
+                let names = has_other_files.then(|| self.untracked_names());
                 Some(Attempt {
                     id: journal.new_id(),
                     title: title(operation, before.head.branch.as_deref()),
@@ -145,6 +147,7 @@ impl Repository {
                     started_at: now(),
                     footprint,
                     created: self.paths_without_file(&plan.written, &before)?,
+                    untracked_names: names.transpose()?,
                     before,
                 })
             }
@@ -494,8 +497,10 @@ impl Repository {
                 mut footprint,
                 before,
                 created,
+                untracked_names,
                 ..
             } = attempt;
+            let new_files = NewFiles::new(&created, untracked_names.as_deref());
             let mut untracked = end.untracked.to_vec();
             if is_partial {
                 untracked.extend(created);
@@ -520,7 +525,7 @@ impl Repository {
             };
             let change = Change {
                 renamed_branch,
-                ..self.change(before, after, &footprint, autostash)?
+                ..self.change(before, after, &footprint, autostash, &new_files)?
             };
             if !change.is_empty() {
                 recorded.remains = is_partial.then_some(changes);
@@ -535,6 +540,7 @@ impl Repository {
                     performed_at: now(),
                     is_undone: false,
                     is_unfinished: false,
+                    leaves_out_older_files: true,
                     change,
                 };
                 recorded.entry = Some(JournalEntry::new(&record, None));

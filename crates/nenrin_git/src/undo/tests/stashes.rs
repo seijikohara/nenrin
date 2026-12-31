@@ -54,7 +54,7 @@ impl SharedList {
         }
     }
 
-    /// Lets another app add this number of stashes, one before each command.
+    /// Lets another app add stashes, one before each of the next commands.
     fn queue(&self, number: usize) -> Vec<Oid> {
         let test = &self.test;
         let commit = |parents: &[&str], message: &str| {

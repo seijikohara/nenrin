@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Error, JournalEntry, Oid, Operation, Repository,
-    change::{Change, Rename},
+    change::{Change, NewFiles, Rename},
     interruption::{Interruption, read_if_exists},
     journal::{Attempt, Journal, Pending, Record},
     plan::Plan,
@@ -242,9 +242,11 @@ impl Repository {
             started_at,
             mut footprint,
             created,
+            untracked_names,
             mut before,
             ..
         } = attempt;
+        let new_files = NewFiles::new(&created, untracked_names.as_deref());
         footprint.files = footprint.files.after_early_end();
         let untracked = [untracked, created].concat();
         let after = self.capture(&footprint.files, &untracked, Some(&before))?;
@@ -255,7 +257,7 @@ impl Repository {
         before.stashes = with_missing(&before.stashes, &after.stashes);
         let change = Change {
             renamed_branch,
-            ..self.change(before, after, &footprint, None)?
+            ..self.change(before, after, &footprint, None, &new_files)?
         };
         if change.is_empty() {
             return Ok(());
@@ -272,6 +274,7 @@ impl Repository {
             performed_at: started_at,
             is_undone: false,
             is_unfinished: true,
+            leaves_out_older_files: true,
             change,
         });
         Ok(())

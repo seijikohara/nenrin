@@ -58,6 +58,10 @@ pub(crate) struct Record {
     /// then the one that the next reading found.
     #[serde(default)]
     pub is_unfinished: bool,
+    /// Whether the files in the change leave out the new ones that can be older than the
+    /// operation. Earlier versions of the app included them.
+    #[serde(default)]
+    pub leaves_out_older_files: bool,
     pub change: Change,
 }
 
@@ -74,6 +78,11 @@ pub(crate) struct Attempt {
     /// ends early can leave files that the index does not contain.
     #[serde(default)]
     pub created: Vec<PathBuf>,
+    /// The files that Git did not track before the operation. A folder without a tracked
+    /// file is one entry. `None` means that the names are unknown. Earlier versions of the
+    /// app did not write them.
+    #[serde(default)]
+    pub untracked_names: Option<Vec<PathBuf>>,
     pub before: Snapshot,
 }
 

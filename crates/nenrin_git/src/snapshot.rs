@@ -16,7 +16,7 @@ use tempfile::TempDir;
 
 use crate::{
     Control, Error, Head, Oid, Repository,
-    disk::{file_id, has_file, is_trackable},
+    disk::{file_id, has_file, is_trackable, lowercase},
     git::{Call, path_from_bytes},
     invocation::nul_separated,
 };
@@ -65,7 +65,7 @@ pub(crate) enum StashFootprint {
     New {
         includes_untracked: bool,
     },
-    /// The operation deletes this stash.
+    /// The operation deletes the stash with the commit.
     Deleted(Oid),
     /// Nothing shows which stashes the operation changed. Earlier versions of the app used
     /// the value for all operations with stashes.
@@ -91,6 +91,11 @@ impl FileFootprint {
     /// Returns whether the operation can change the index.
     pub fn has_index(&self) -> bool {
         matches!(self, Self::Index | Self::Checkout | Self::All)
+    }
+
+    /// Returns whether the operation can change files that its arguments do not contain.
+    pub fn has_other_files(&self) -> bool {
+        matches!(self, Self::Checkout | Self::All)
     }
 
     /// Returns the files that a run can have changed if it ended early. Git writes the
@@ -390,7 +395,6 @@ impl Repository {
             self.existing_files(untracked.filter(|path| !tracked.contains_key(path)))?;
         if !untracked.is_empty() {
             // A tracked file can have the same name in another case.
-            let lowercase = |path: &Path| path.to_string_lossy().to_lowercase();
             let names: BTreeMap<_, _> =
                 tracked.keys().map(|path| (lowercase(path), path)).collect();
             let id = |path: &Path| file_id(self.root(), path);
@@ -472,6 +476,13 @@ impl Repository {
                 _ => None,
             })
             .collect())
+    }
+
+    /// Lists the files that Git does not track, also the ones that it ignores. A folder
+    /// without a tracked file is one entry, so its size does not matter.
+    pub(crate) fn untracked_names(&self) -> Result<Vec<PathBuf>, Error> {
+        let names = self.paths(["ls-files", "--others", "--directory", "-z"])?;
+        Ok(names.into_iter().collect())
     }
 
     /// Returns the paths with a file.

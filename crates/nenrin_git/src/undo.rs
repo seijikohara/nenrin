@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     Error, Head, Oid, Repository, UndoPreview,
+    change::Change,
     interruption::InterruptionKind,
     journal::{Attempt, Journal, Pending, Record, now},
     restore::OBJECTS_ARE_MISSING,
@@ -166,7 +167,17 @@ impl Repository {
         let mut journal = self.read_journal()?;
         self.settle(&mut journal)?;
         let record = self.find_step(&mut journal, Direction::Undo, id)?;
-        self.preview(&record.change.clone().reversed())
+        self.preview(&self.way_back(record)?)
+    }
+
+    /// Returns the change that an undo of an operation makes.
+    fn way_back(&self, record: &Record) -> Result<Change, Error> {
+        let change = record.change.clone();
+        Ok(if record.leaves_out_older_files {
+            change.reversed()
+        } else {
+            self.without_new_files(change)?.reversed()
+        })
     }
 
     fn step(&self, direction: Direction, id: u64, head: &Head) -> Result<JournalStep, Error> {
@@ -175,7 +186,7 @@ impl Repository {
         self.settle(&mut journal)?;
         let record = self.find_step(&mut journal, direction, id)?;
         let (change, reason) = match direction {
-            Direction::Undo => (record.change.clone().reversed(), "undo"),
+            Direction::Undo => (self.way_back(record)?, "undo"),
             Direction::Redo => (record.change.clone(), "redo"),
         };
         self.check_position(head, change.head.as_ref().map(|head| &head.before))?;
