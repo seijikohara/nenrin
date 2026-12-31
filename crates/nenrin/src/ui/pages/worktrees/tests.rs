@@ -108,12 +108,15 @@ fn the_list_has_two_orders(cx: &mut TestAppContext) {
         names(&mut window),
         ["project", "project-new", "project-idea", "project-done"]
     );
-    // The second tab.
-    window.update(|window, cx| window.click(1_usize, cx));
+    window.click("By name");
     assert_eq!(
         names(&mut window),
         ["project", "project-done", "project-idea", "project-new"]
     );
+    let is_selected =
+        |window: &mut TestWindow<'_>, id| window.read(|window, _| window.find(id).checked());
+    assert_eq!(is_selected(&mut window, "By name"), Some(true));
+    assert_eq!(is_selected(&mut window, "Newest first"), Some(false));
 }
 
 #[gpui_kit::test]

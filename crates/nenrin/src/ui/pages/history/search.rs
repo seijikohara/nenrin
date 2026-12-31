@@ -278,6 +278,8 @@ impl SearchBar {
         })
     }
 
+    /// Selects the commits of the list. A menu replaces the radio buttons of GPUI Kit
+    /// because the number of branches has no limit.
     fn render_scope(&self, cx: &mut Context<Self>) -> AnyElement {
         let label: SharedString = match &self.scope {
             Scope::All => "All branches".into(),
@@ -297,6 +299,8 @@ impl SearchBar {
             .into_any_element()
     }
 
+    /// Shows the search. The field has no space for the radio buttons of GPUI Kit, so a menu
+    /// selects what the search compares.
     fn render_field(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
         let target = Button::new("target")

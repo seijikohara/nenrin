@@ -428,6 +428,8 @@ impl Rebase {
         })
     }
 
+    /// Shows a commit. The row has no space for the radio buttons of GPUI Kit, so a menu
+    /// selects what happens with the commit.
     fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let Step { commit, choice, .. } = &self.plan.steps()[index];

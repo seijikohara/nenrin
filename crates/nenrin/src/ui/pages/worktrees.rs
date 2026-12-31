@@ -13,9 +13,9 @@ use gpui_kit::{
         h_flex,
         list::ListItem,
         menu::ContextMenuExt as _,
+        radio::{Radio, RadioGroup},
         scroll::Scrollbar,
         spinner::Spinner,
-        tab::{Tab, TabBar},
         tag::Tag,
         tooltip::Tooltip,
         v_flex,
@@ -467,12 +467,17 @@ impl WorktreesPage {
             .child(div().flex_1())
             .when(finished > 1 || is_removing, |this| {
                 let count = format::count(finished, "finished worktree");
+                let label = SharedString::from(format!("Remove {count}…"));
                 this.child(
                     Button::new("remove-finished")
                         .ghost()
                         .small()
                         .icon(IconName::Trash)
-                        .label(format!("Remove {count}…"))
+                        // A narrow window cuts the text and keeps the other controls.
+                        .min_w_0()
+                        .flex_shrink(1.)
+                        .accessibility_label(label.clone())
+                        .child(div().min_w_0().truncate().child(label))
                         .loading(is_removing)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.remove_finished(window, cx);
@@ -481,12 +486,12 @@ impl WorktreesPage {
             })
             .when(self.worktrees().len() > 1, |this| {
                 this.child(
-                    TabBar::new("order")
-                        .segmented()
-                        .xsmall()
-                        .selected_index(selected.unwrap_or_default())
-                        .children(Order::ALL.map(|order| Tab::new().label(order.label())))
-                        .on_click(cx.listener(|this, index: &usize, _, cx| {
+                    RadioGroup::horizontal("order")
+                        .flex_none()
+                        .px_1()
+                        .selected_index(selected)
+                        .children(Order::ALL.map(|order| Radio::from(order.label()).xsmall()))
+                        .on_change(cx.listener(|this, index: &usize, _, cx| {
                             this.set_order(Order::ALL[*index], cx);
                         })),
                 )
