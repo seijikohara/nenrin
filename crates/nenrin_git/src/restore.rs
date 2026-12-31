@@ -204,8 +204,8 @@ impl Repository {
     ///
     /// Returns [`Error::NotPossible`] if another working tree uses a branch. `used` contains
     /// the branches in the other working trees. The result is the same if the change deletes
-    /// the branch that is checked out afterwards, or if it moves the current branch without
-    /// the files.
+    /// the branch that is checked out afterwards. A change without the files also cannot move
+    /// the current branch.
     fn check_refs(
         &self,
         change: &Change,

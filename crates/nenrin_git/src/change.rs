@@ -25,8 +25,8 @@ const MOVED_BY_REBASE: &str = "rewritten during rebase";
 
 /// What the journal knows about the files that exist only after an operation.
 pub(crate) struct NewFiles {
-    /// The paths without a file directly before the operation. The operation can create files
-    /// there.
+    /// The paths without a file directly before the operation. The operation can create a file
+    /// at each path.
     created: BTreeSet<PathBuf>,
     /// The names of the untracked files and folders before the operation in lowercase.
     untracked: Option<BTreeSet<String>>,

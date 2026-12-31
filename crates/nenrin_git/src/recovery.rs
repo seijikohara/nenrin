@@ -299,8 +299,8 @@ impl Repository {
 
     /// Returns the commit that an operation without a record of the files leads to.
     ///
-    /// A commit in the middle of a rebase never replaces the empty first commit here. Such a
-    /// commit is a step of the rebase, and the journal contains the files.
+    /// The function never receives a commit in the middle of a rebase. A commit that replaces
+    /// the empty first commit is a step of the rebase, and the journal contains the files.
     pub(crate) fn expected_commit(
         &self,
         operation: &Operation,
