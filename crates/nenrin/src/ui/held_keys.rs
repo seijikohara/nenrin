@@ -1,11 +1,13 @@
-//! The repeats of a key that the user holds. They must not reach the element with the
-//! keyboard focus if they would start an operation.
+//! The keys that must not reach the element with the keyboard focus: the repeats of a key
+//! that the user holds, and the commands for the rows behind an open menu.
 
 use gpui_kit::{
     App, Global, Keystroke, KeystrokeEvent, Modifiers, WeakFocusHandle, Window,
     component::{WindowExt as _, input::AnyInputState},
 };
 
+/// The key context of a menu in the library.
+const MENU_CONTEXT: &str = "PopupMenu";
 /// The keys that move the selection, the focus, or the visible part of a list.
 const MOVEMENT_KEYS: [&str; 10] = [
     "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "j", "k",
@@ -35,7 +37,8 @@ struct Press(Option<(Keystroke, Option<WeakFocusHandle>)>);
 
 impl Global for Press {}
 
-/// Ends the repeats of a key that would start a second operation.
+/// Ends the repeats of a key that would start a second operation, and the keys that do not
+/// belong to an open menu.
 ///
 /// A key can also open a field or a question. The repeats of the key would then change a
 /// text, or answer the question before the user reads it.
@@ -51,6 +54,11 @@ pub fn is_repeat(cx: &mut App) -> bool {
 fn on_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let key = &event.keystroke;
     let focus = window.focused(cx).map(|focus| focus.downgrade());
+    let has_menu = (event.context_stack.iter()).any(|context| context.contains(MENU_CONTEXT));
+    if has_menu && !is_for_menu(key) {
+        cx.stop_propagation();
+        return;
+    }
     if !is_repeat(cx) {
         cx.set_global(Press(Some((key.clone(), focus))));
         return;
@@ -68,6 +76,18 @@ fn on_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     if !can_repeat {
         cx.stop_propagation();
     }
+}
+
+/// Returns whether an open menu can use a key. A menu is an element of its row, so the other
+/// keys would change the selected rows. The menus of macOS ignore the same keys.
+fn is_for_menu(key: &Keystroke) -> bool {
+    let has_command = key.modifiers.platform || key.modifiers.control || key.modifiers.alt;
+    let is_shifted = key.modifiers.shift && key.key.chars().count() > 1;
+    let is_for_rows = matches!(
+        key.key.as_str(),
+        "backspace" | "delete" | "pageup" | "pagedown"
+    );
+    !(has_command || is_shifted || is_for_rows)
 }
 
 /// Where the user pressed the key that repeats.
@@ -117,5 +137,7 @@ fn can_repeat_in_text(key: &Keystroke, start: Start, input: &AnyInputState) -> b
     }
 }
 
+#[cfg(test)]
+mod menu_tests;
 #[cfg(test)]
 mod tests;

@@ -73,7 +73,7 @@ fn repository() -> TestRepository {
 fn stashes(count: usize) -> TestRepository {
     let test = repository();
     for number in 0..count {
-        test.write("notes.txt", &format!("change {number}\n"));
+        test.write("notes.txt", format!("change {number}\n"));
         test.git(&["stash", "push", "--quiet", "-m", &format!("Text {number}")]);
     }
     test

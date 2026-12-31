@@ -338,6 +338,10 @@ impl Rebase {
     }
 
     fn press(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A menu and a button in the list get their keys themselves.
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let choice = Choice::ALL.into_iter().find(|choice| choice.key() == key);
