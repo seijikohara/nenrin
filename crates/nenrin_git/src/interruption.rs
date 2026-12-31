@@ -258,6 +258,11 @@ impl Repository {
     /// Adds changes that Git put aside to the stashes, unless the working tree
     /// contains them. An abort that ends early can forget the changes.
     pub(crate) fn keep_autostash(&self, id: Oid) -> Result<(), Error> {
+        if !self.missing_objects(&[id].into())?.is_empty() {
+            // The next operations must not wait for changes that do not exist any more.
+            log::warn!("Git has deleted the commit {id} with the changes that it put aside");
+            return Ok(());
+        }
         if self.stash_records()?.iter().any(|record| record.id == id) {
             return Ok(());
         }

@@ -945,3 +945,29 @@ fn a_lost_state_does_not_block_new_operations() {
         assert_eq!(test.read("shared.txt"), content);
     }
 }
+
+/// Only the list of operations refers to the changes that Git put aside.
+#[test]
+fn a_lost_autostash_does_not_block_new_operations() {
+    let test = two_branches();
+    let repository = test.repository();
+    test.commit_file("shared.txt", "main\n", "Change the file on main");
+    test.write("kept.txt", "work\n");
+    let (before, stashes) = (state_without_stashes(repository), stash_ids(repository));
+    let rebase = rebase_onto(repository, "feature");
+    let result = repository.perform(&rebase, &Control::default()).result;
+    assert!(matches!(result, Ok(Outcome::Interrupted(_))), "{result:?}");
+    let id = repository.autostash().unwrap().unwrap();
+    test.perform_unrecorded(&abort(repository));
+    assert_eq!(test.read("kept.txt").as_deref(), Some("work\n"));
+    test.git(&["commit", "--all", "--message=Work"]);
+    test.git(&["reflog", "expire", "--expire=now", "--all"]);
+    test.git(&["gc", "--quiet", "--prune=now"]);
+    assert!(!repository.missing_objects(&[id].into()).unwrap().is_empty());
+
+    let entry = newest(repository);
+    assert!(entry.is_unfinished, "{entry:?}");
+    assert_eq!(entry.obstacle, None, "the commit contains the changes");
+    round_trip(repository, &create_branch("other"));
+    check_restore(repository, &before, &stashes);
+}
