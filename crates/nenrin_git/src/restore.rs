@@ -31,17 +31,10 @@ pub(crate) const ATTRIBUTES_FILE: &str = ".gitattributes";
 /// The changes of files that remain to be done.
 #[derive(Default)]
 pub(crate) struct FilePlan {
-    removals: Vec<PathBuf>,
+    pub removals: Vec<PathBuf>,
     /// The files to write, and the tree with their content.
-    writes: Vec<PathBuf>,
+    pub writes: Vec<PathBuf>,
     tree: Option<Oid>,
-}
-
-impl FilePlan {
-    /// Lists the files that change.
-    pub fn paths(&self) -> Vec<PathBuf> {
-        self.removals.iter().chain(&self.writes).cloned().collect()
-    }
 }
 
 /// The parts of a change that remain to be done.

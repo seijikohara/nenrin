@@ -16,7 +16,7 @@ use crate::{
     change::Change,
     flush::flush,
     interruption::{Interruption, InterruptionKind, Mark, read_if_exists},
-    recovery::Running,
+    recovery::{ExpectedCommit, Running},
     snapshot::{Footprint, Snapshot},
 };
 
@@ -62,6 +62,9 @@ pub(crate) struct Record {
     /// operation. Earlier versions of the app included them.
     #[serde(default)]
     pub leaves_out_older_files: bool,
+    /// Why the operation has no way back. `None` means that the change is known.
+    #[serde(default)]
+    pub obstacle: Option<String>,
     pub change: Change,
 }
 
@@ -83,6 +86,10 @@ pub(crate) struct Attempt {
     /// app did not write them.
     #[serde(default)]
     pub untracked_names: Option<Vec<PathBuf>>,
+    /// The commit that the operation leads to. `None` means that it is unknown, or that the
+    /// journal contains the files.
+    #[serde(default)]
+    pub result: Option<ExpectedCommit>,
     pub before: Snapshot,
 }
 

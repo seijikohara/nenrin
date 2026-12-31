@@ -170,9 +170,7 @@ fn a_preview_shows_later_work_that_an_undo_removes() {
     );
     // The merge and the commit on the feature leave the branch, too.
     expected.removed_commits = 7;
-    let paths = [
-        "gone.txt",
-        "kept.txt",
+    let deleted = [
         "later 1.txt",
         "later 2.txt",
         "later 3.txt",
@@ -180,12 +178,13 @@ fn a_preview_shows_later_work_that_an_undo_removes() {
         "later 5.txt",
         "link",
         "run.sh",
-        "shared.txt",
         "フォルダー/新しい ファイル.txt",
     ];
+    let changed = ["gone.txt", "kept.txt", "shared.txt"];
     let expected = UndoPreview {
         references: vec![expected],
-        files: paths.map(PathBuf::from).to_vec(),
+        deleted_files: deleted.map(PathBuf::from).to_vec(),
+        changed_files: changed.map(PathBuf::from).to_vec(),
         ..UndoPreview::default()
     };
     assert_eq!(preview(repository), expected);
@@ -219,7 +218,7 @@ fn a_preview_shows_another_position() {
     assert_eq!(shown.position, labels(["topic", "main"]));
     // The branch keeps its commits.
     assert_eq!(shown.references, []);
-    assert!(shown.files.contains(&PathBuf::from("later.txt")));
+    assert!(shown.deleted_files.contains(&PathBuf::from("later.txt")));
     undo(repository).unwrap();
     assert_eq!(test.tip("topic"), topic);
     test.git(&["branch", "--delete", "--force", "topic"]);

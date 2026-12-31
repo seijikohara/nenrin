@@ -459,7 +459,7 @@ impl Repository {
     }
 
     /// Lists the parents of a commit.
-    fn parents(&self, id: Oid) -> Result<Vec<Oid>, Error> {
+    pub(crate) fn parents(&self, id: Oid) -> Result<Vec<Oid>, Error> {
         let call = self.call(["rev-parse", &format!("{id}^@")]);
         let command = call.display();
         let ids = call.text()?.lines().map(|id| id.parse().ok()).collect();

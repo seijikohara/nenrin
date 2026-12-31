@@ -479,7 +479,17 @@ impl UndoPage {
                             .child(title)
                             .child(details),
                     )
-                    .children(obstacle.map(|text| caption(text, cx).max_w_1_3().truncate()))
+                    .children(obstacle.map(|text| {
+                        // The row has no space for a long reason.
+                        let whole = text.clone();
+                        caption(text, cx)
+                            .id("obstacle")
+                            .max_w_1_3()
+                            .truncate()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(whole.clone()).build(window, cx)
+                            })
+                    }))
                     .child(self.render_commands(index, step, is_selected, cx)),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

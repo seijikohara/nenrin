@@ -1,6 +1,6 @@
 //! The changes that an undo makes, for the question before it.
 
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use crate::{Error, Oid, Repository, change::Change, restore::Remaining, snapshot::Position};
 
@@ -17,8 +17,12 @@ pub struct UndoPreview {
     pub renamed_branch: Option<(String, String)>,
     /// The branches and the tags that move, appear, or disappear.
     pub references: Vec<MovedReference>,
-    /// The files whose content or whose staged version changes.
-    pub files: Vec<PathBuf>,
+    /// The files that disappear from the disk.
+    pub deleted_files: Vec<PathBuf>,
+    /// The files that get another content, and the files that return.
+    pub changed_files: Vec<PathBuf>,
+    /// The files that stay as they are, but whose staged version changes.
+    pub staged_files: Vec<PathBuf>,
     /// The number of stashes that return to the list.
     pub stashes: usize,
 }
@@ -74,10 +78,10 @@ impl Repository {
             }
             None => 0,
         };
-        let mut files = remaining.files.paths();
-        files.extend(remaining.index.keys().cloned());
-        files.sort();
-        files.dedup();
+        let files = &remaining.files;
+        let on_disk: BTreeSet<_> = files.removals.iter().chain(&files.writes).collect();
+        let staged = remaining.index.keys();
+        let staged = staged.filter(|path| !on_disk.contains(path));
         Ok(UndoPreview {
             position: labels.filter(|(current, target)| current != target),
             renamed_branch: remaining.renamed_branch.map(|rename| {
@@ -85,7 +89,9 @@ impl Repository {
                 (names.before.clone(), names.after.clone())
             }),
             references: self.moved_references(&remaining, target)?,
-            files,
+            deleted_files: files.removals.clone(),
+            changed_files: files.writes.clone(),
+            staged_files: staged.cloned().collect(),
             stashes,
         })
     }

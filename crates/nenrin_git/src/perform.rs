@@ -140,6 +140,8 @@ impl Repository {
                 let before = self.capture(&footprint.files, &plan.untracked, None)?;
                 let has_other_files = footprint.files.has_other_files();
                 let names = has_other_files.then(|| self.untracked_names());
+                let is_index_only = footprint.files == FileFootprint::Index;
+                let result = is_index_only.then(|| self.expected_commit(operation, &before));
                 Some(Attempt {
                     id: journal.new_id(),
                     title: title(operation, before.head.branch.as_deref()),
@@ -148,6 +150,7 @@ impl Repository {
                     footprint,
                     created: self.paths_without_file(&plan.written, &before)?,
                     untracked_names: names.transpose()?,
+                    result: result.transpose()?.flatten(),
                     before,
                 })
             }
@@ -541,6 +544,7 @@ impl Repository {
                     is_undone: false,
                     is_unfinished: false,
                     leaves_out_older_files: true,
+                    obstacle: None,
                     change,
                 };
                 recorded.entry = Some(JournalEntry::new(&record, None));

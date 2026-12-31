@@ -23,6 +23,7 @@ mod large_files;
 mod patches;
 mod positions;
 mod recovery;
+mod results;
 mod stashes;
 mod submodules;
 mod untracked;

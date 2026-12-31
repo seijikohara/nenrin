@@ -115,6 +115,7 @@ impl Repository {
             let objects = record.change.objects();
             let obstacle = waits
                 .clone()
+                .or_else(|| record.obstacle.clone())
                 .or_else(|| obstacle(record.performed_at, &objects, &missing));
             JournalEntry::new(record, obstacle)
         });
@@ -228,6 +229,9 @@ impl Repository {
                 Direction::Redo => "the next operation to repeat",
             };
             return Err(other_operation(&record.title, role));
+        }
+        if let Some(obstacle) = &record.obstacle {
+            return Err(Error::NotPossible(obstacle.clone()));
         }
         let objects = record.change.objects();
         let missing = self.missing_objects(&objects)?;

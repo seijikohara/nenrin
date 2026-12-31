@@ -3,7 +3,7 @@
 //! Nothing shows which changes come from the operation, and which ones the user made
 //! later. The dialog therefore shows everything that the undo changes.
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -29,7 +29,7 @@ const EXPLANATION: &str = "Nenrin stopped before it recorded the result of the o
                            The restore changes everything in the list. The list also contains \
                            the work that you did there after the operation. \
                            ⇧⌘Z returns to the current state.";
-/// The number of files that the dialog lists.
+/// The number of files that each part of the list contains.
 const FILE_LIMIT: usize = 10;
 
 /// The changes that the undo makes.
@@ -157,7 +157,9 @@ fn sections(preview: &UndoPreview, cx: &App) -> Vec<AnyElement> {
         position,
         renamed_branch,
         references,
-        files,
+        deleted_files,
+        changed_files,
+        staged_files,
         stashes,
     } = preview;
     let mut sections = Vec::new();
@@ -173,14 +175,18 @@ fn sections(preview: &UndoPreview, cx: &App) -> Vec<AnyElement> {
         let rows = references.iter().map(|it| reference_row(it, cx));
         sections.push(section("Branches and tags", rows, cx));
     }
-    if !files.is_empty() {
-        let others = files.len().saturating_sub(FILE_LIMIT);
-        let rows = files.iter().take(FILE_LIMIT);
-        let rows = rows.map(|file| row(file.display().to_string(), None, cx));
-        let others = (others > 0).then(|| other_rows(others, "file", cx));
-        let title = sentence_about(files.len(), "file", ["changes", "change"]);
-        sections.push(section(title, rows.chain(others), cx));
-    }
+    // The deleted files are the most important ones for the user.
+    let deleted = sentence_about(deleted_files.len(), "file", ["is deleted", "are deleted"]);
+    let changed = sentence_about(changed_files.len(), "file", ["changes", "change"]);
+    let staged = format::count(staged_files.len(), "file");
+    let staged = format!("The staged version of {staged} changes");
+    let files = [
+        (deleted, deleted_files),
+        (changed, changed_files),
+        (staged, staged_files),
+    ];
+    let files = files.into_iter().filter(|(_, files)| !files.is_empty());
+    sections.extend(files.map(|(title, files)| file_section(title, files, cx)));
     if *stashes > 0 {
         let title = sentence_about(*stashes, "stash", ["returns", "return"]);
         sections.push(section(title, [], cx));
@@ -190,6 +196,15 @@ fn sections(preview: &UndoPreview, cx: &App) -> Vec<AnyElement> {
         sections.push(section(title, [], cx));
     }
     sections
+}
+
+/// Lists the first files.
+fn file_section(title: String, files: &[PathBuf], cx: &App) -> AnyElement {
+    let others = files.len().saturating_sub(FILE_LIMIT);
+    let rows = files.iter().take(FILE_LIMIT);
+    let rows = rows.map(|file| row(file.display().to_string(), None, cx));
+    let others = (others > 0).then(|| other_rows(others, "file", cx));
+    section(title, rows.chain(others), cx)
 }
 
 fn section(
@@ -406,7 +421,7 @@ mod tests {
         let main = test.tip("main").short();
         let mut window = TestWindow::new(test.repository(), cx);
         window.press("cmd-z");
-        assert!(window.has("11 files change"));
+        assert!(window.has("11 files are deleted"));
         assert!(window.has("Branches and tags"));
         // The merge added one more commit.
         let label = format!(
@@ -420,6 +435,42 @@ mod tests {
         window.press("shift-cmd-z");
         assert_eq!(test.tip("main").short(), main);
         assert!(test.read("new 1.txt").is_some());
+    }
+
+    #[gpui_kit::test]
+    fn the_dialog_separates_the_kinds_of_files(cx: &mut TestAppContext) {
+        let test = TestRepository::new();
+        for number in 1..=12 {
+            test.write(&format!("old {number}.txt"), "one\n");
+        }
+        test.git(&["add", "--all"]);
+        test.commit("Start");
+        test.git(&["switch", "--create", "feature"]);
+        test.commit_file("b.txt", "two\n", "Add a file");
+        test.git(&["switch", "main"]);
+        test.write("notes.txt", "notes\n");
+        test.perform_unrecorded(&merge(&test));
+        for number in 1..=12 {
+            test.write(&format!("old {number}.txt"), "later\n");
+        }
+        test.git(&["add", "--all"]);
+        let mut window = TestWindow::new(test.repository(), cx);
+        window.press("cmd-z");
+        let titles = [
+            "1 file is deleted",
+            "12 files change",
+            "The staged version of 1 file changes",
+        ];
+        let tops = titles.map(|title| window.find(title).unwrap().bounds().top());
+        assert!(tops.is_sorted(), "{tops:?}");
+        for name in ["b.txt", "old 1.txt", "notes.txt"] {
+            assert!(window.has(name), "{name}");
+        }
+        // The list contains the first ten names.
+        assert!(!window.has("old 9.txt"));
+        window.click("Restore");
+        assert_eq!(test.read("b.txt"), None);
+        assert_eq!(test.read("notes.txt").as_deref(), Some("notes\n"));
     }
 
     #[gpui_kit::test]
@@ -463,6 +514,28 @@ mod tests {
         let mut window = TestWindow::new(test.repository(), cx);
         window.press("cmd-z");
         assert!(!window.is_enabled("Restore"));
+    }
+
+    #[gpui_kit::test]
+    fn no_restore_replaces_a_commit_that_nenrin_did_not_make(cx: &mut TestAppContext) {
+        let test = TestRepository::new();
+        test.commit_file("a.txt", "one\n", "Start");
+        test.git(&["branch", "other"]);
+        test.write("a.txt", "two\n");
+        test.git(&["add", "a.txt"]);
+        test.perform_unrecorded(&Operation::Commit {
+            message: "Mine".to_owned(),
+            amends: false,
+            head: test.repository().head().unwrap(),
+        });
+        test.git(&["switch", "other"]);
+        let mut window = TestWindow::new(test.repository(), cx);
+        assert!(!window.has("Restore…"), "Nenrin offers no restore");
+        window.press("cmd-z");
+        assert!(!window.is_enabled("Restore"));
+        window.press("enter");
+        assert_eq!(test.git(&["branch", "--show-current"]).trim(), "other");
+        assert_eq!(test.read("a.txt").as_deref(), Some("one\n"));
     }
 
     #[gpui_kit::test]

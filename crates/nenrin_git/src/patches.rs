@@ -64,6 +64,7 @@ impl Repository {
                 files,
             },
             created: self.paths_without_file(&paths, &before)?,
+            result: None,
             untracked_names: Some(self.untracked_before_patches(
                 &before,
                 index.as_ref(),
