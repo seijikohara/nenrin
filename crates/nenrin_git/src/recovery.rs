@@ -565,19 +565,44 @@ impl Repository {
             return Ok(());
         }
         self.check_end(journal)?;
-        if let Err(error) = self.settle(journal) {
+        let Err(error) = self.settle_or_complete(journal) else {
+            return Ok(());
+        };
+        let Some(running) = &journal.running else {
+            return Err(error);
+        };
+        let title = &running.attempt.title;
+        if self.has_lost_state(running)? {
             // An old operation must not block all others.
-            log::error!("Cannot find the result of the last operation: {error}");
+            log::error!("Cannot find the result of “{title}”: {error}");
             journal.running = None;
+            return Ok(());
         }
+        Err(Error::NotPossible(format!(
+            "Nenrin cannot read the result of “{title}”, so no other operation can start. {error}"
+        )))
+    }
+
+    /// Finds the state that an operation left, and records the operation if Git does not
+    /// wait for it.
+    fn settle_or_complete(&self, journal: &mut Journal) -> Result<(), Error> {
+        self.settle(journal)?;
         let interruption = self.interruption()?;
         let waits = |running: &Running| interruption.as_ref().is_some_and(|end| running.owns(end));
-        if !journal.running.as_ref().is_some_and(waits)
-            && let Err(error) = self.complete_unfinished(journal)
-        {
-            log::error!("Cannot record the last operation: {error}");
-            journal.running = None;
+        if journal.running.as_ref().is_some_and(waits) {
+            return Ok(());
         }
-        Ok(())
+        self.complete_unfinished(journal)
+    }
+
+    /// Returns whether Git deleted a part of the states that an undo needs.
+    fn has_lost_state(&self, running: &Running) -> Result<bool, Error> {
+        let states = [Some(&running.attempt.before), running.left.as_ref()];
+        let mut objects = BTreeSet::new();
+        for state in states.into_iter().flatten() {
+            objects.extend(state.index.iter().map(|index| index.tree));
+            objects.extend(state.files);
+        }
+        Ok(!self.missing_objects(&objects)?.is_empty())
     }
 }

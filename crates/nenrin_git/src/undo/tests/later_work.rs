@@ -593,3 +593,30 @@ fn a_hook_can_change_the_message_or_the_content_of_a_commit() {
         }
     }
 }
+
+#[test]
+fn an_unreadable_result_blocks_new_operations() {
+    let test = two_branches();
+    let repository = test.repository();
+    let before = state(repository);
+    test.perform_unrecorded(&merge(repository, "feature", MergeMode::Automatic));
+    let file = repository.root().join("shared.txt");
+    let set_mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o000);
+    let result = repository.perform(&create_branch("other"), &Control::default());
+    let Err(Error::NotPossible(text)) = result.result else {
+        panic!("{result:?}");
+    };
+    assert!(
+        text.starts_with(
+            "Nenrin cannot read the result of “Merge feature into main”, so no other operation \
+             can start"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("shared.txt"), "{text}");
+    assert!(!test.git(&["branch"]).contains("other"));
+    set_mode(0o644);
+    assert!(newest(repository).is_unfinished);
+    check_steps(repository, &before);
+}
