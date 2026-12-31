@@ -1,0 +1,209 @@
+//! The file with the operations that the user can undo.
+
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io::{self, Write as _},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+
+use crate::{
+    Error, Oid, Repository,
+    change::Change,
+    interruption::{Interruption, InterruptionKind, read_if_exists},
+    snapshot::{Footprint, Snapshot},
+};
+
+/// The format of the file. A file with another format counts as damaged.
+const VERSION: u32 = 1;
+/// The number of operations in the file. Older operations disappear.
+const MAX_ENTRIES: usize = 100;
+
+/// The operations in a working tree.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Journal {
+    version: u32,
+    next_id: u64,
+    /// The complete operations. The newest is the last. The operations that are
+    /// undone follow the other operations.
+    pub entries: Vec<Record>,
+    /// The operation that Git interrupted.
+    pub pending: Option<Pending>,
+}
+
+/// A complete operation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Record {
+    pub id: u64,
+    pub title: String,
+    pub commands: Vec<String>,
+    /// The time in seconds since 1970.
+    pub performed_at: i64,
+    pub is_undone: bool,
+    pub change: Change,
+}
+
+/// An operation that started, and whose result is not known yet.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Attempt {
+    pub id: u64,
+    pub title: String,
+    pub commands: Vec<String>,
+    /// The time in seconds since 1970.
+    pub started_at: i64,
+    pub footprint: Footprint,
+    /// The paths without a file at which the operation can create files. A run that
+    /// ends early can leave files that the index does not contain.
+    #[serde(default)]
+    pub created: Vec<PathBuf>,
+    pub before: Snapshot,
+}
+
+/// An operation that waits for the user.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Pending {
+    pub kind: InterruptionKind,
+    pub identity: String,
+    pub attempt: Attempt,
+}
+
+impl Pending {
+    /// Returns whether Git still waits for the same operation. The user can end an
+    /// operation in a terminal, and start another one.
+    pub fn matches(&self, interruption: &Interruption) -> bool {
+        self.kind == interruption.kind && self.identity == interruption.identity
+    }
+}
+
+impl Default for Journal {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            next_id: 1,
+            entries: Vec::new(),
+            pending: None,
+        }
+    }
+}
+
+impl Journal {
+    /// Returns the number for a new operation.
+    pub fn new_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Adds an operation. The operations that are undone cannot be repeated
+    /// afterwards.
+    pub fn push(&mut self, record: Record) {
+        self.entries.retain(|entry| !entry.is_undone);
+        self.entries.push(record);
+        let excess = self.entries.len().saturating_sub(MAX_ENTRIES);
+        self.entries.drain(..excess);
+    }
+}
+
+/// Returns the time in seconds since 1970.
+pub(crate) fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs() as i64)
+}
+
+impl Repository {
+    /// Returns the folder for the files of this crate.
+    pub(crate) fn data_folder(&self) -> io::Result<PathBuf> {
+        let folder = self.git_folder().join("nenrin");
+        fs::create_dir_all(&folder)?;
+        Ok(folder)
+    }
+
+    /// Waits until no other thread changes this working tree. The lock ends
+    /// together with the returned file.
+    pub(crate) fn lock_journal(&self) -> Result<File, Error> {
+        let file = File::create(self.data_folder()?.join("lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    /// Reads the operations. A damaged file counts as empty, because it must not
+    /// block new operations.
+    pub(crate) fn read_journal(&self) -> Result<Journal, Error> {
+        let path = self.git_folder().join("nenrin/journal.json");
+        let Some(content) = read_if_exists(&path)? else {
+            return Ok(Journal::default());
+        };
+        match serde_json::from_slice::<Journal>(&content) {
+            Ok(journal) if journal.version == VERSION => return Ok(journal),
+            Ok(journal) => log::warn!(
+                "Ignored {}: the version {} is unknown",
+                path.display(),
+                journal.version
+            ),
+            Err(error) => log::warn!("Ignored {}: {error}", path.display()),
+        }
+        Ok(Journal::default())
+    }
+
+    /// Replaces the file in one step, so a crash leaves a complete file.
+    pub(crate) fn write_journal(&self, journal: &Journal) -> Result<(), Error> {
+        let folder = self.data_folder()?;
+        let mut file = NamedTempFile::new_in(&folder)?;
+        serde_json::to_writer(&mut file, journal).map_err(io::Error::from)?;
+        file.flush()?;
+        file.as_file().sync_all()?;
+        file.persist(folder.join("journal.json"))
+            .map_err(|error| error.error)?;
+        Ok(())
+    }
+
+    /// Makes Git treat old objects as new.
+    ///
+    /// Git deletes objects that nothing refers to and that are older than two
+    /// weeks. A commit of a deleted branch can be older. Git keeps everything that
+    /// a new object refers to.
+    pub(crate) fn renew_objects(&self, objects: &BTreeSet<Oid>) -> Result<(), Error> {
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let call = self
+            .call(["cat-file", "--batch"])
+            .input(object_list(objects));
+        let command = call.display();
+        let output = call.output()?;
+        let mut rest = output.as_slice();
+        for _ in objects {
+            let (kind, content, next) = split_object(rest).ok_or_else(|| Error::UnknownOutput {
+                command: command.clone(),
+            })?;
+            // Git sets the time of an object that it would write again.
+            self.call(["hash-object", "-w", "--literally", "--stdin", "-t", kind])
+                .input(content)
+                .output()?;
+            rest = next;
+        }
+        Ok(())
+    }
+}
+
+/// Returns the list of objects in the format that `git cat-file` reads.
+pub(crate) fn object_list(objects: &BTreeSet<Oid>) -> String {
+    objects.iter().map(|id| format!("{id}\n")).collect()
+}
+
+/// Splits the output of `git cat-file --batch` into the type and the content of
+/// the first object, and the remaining objects.
+fn split_object(output: &[u8]) -> Option<(&str, &[u8], &[u8])> {
+    let end = output.iter().position(|byte| *byte == b'\n')?;
+    let header = std::str::from_utf8(&output[..end]).ok()?;
+    let [_, kind, length] = header.split(' ').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let (content, rest) = output[end + 1..].split_at_checked(length.parse().ok()?)?;
+    Some((kind, content, rest.strip_prefix(b"\n")?))
+}
