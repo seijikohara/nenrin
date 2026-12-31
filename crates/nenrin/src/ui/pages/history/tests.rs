@@ -226,6 +226,17 @@ fn the_selection_survives_a_refresh(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_commit_stays_selected_until_it_arrives(cx: &mut TestAppContext) {
+    let test = TestRepository::new();
+    let fixture = Fixture::new(&test, cx);
+    let [_, second, _] = three_commits(&test);
+    // The list is still empty.
+    fixture.show(Destination::Commit(second), cx);
+    fixture.refresh(cx);
+    assert_eq!(fixture.subject(cx), Subject::Commit(second));
+}
+
+#[gpui_kit::test]
 fn a_click_reaches_the_commit_that_the_user_sees(cx: &mut TestAppContext) {
     let test = TestRepository::new();
     let [_, second, first] = three_commits(&test);

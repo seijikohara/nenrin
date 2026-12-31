@@ -314,7 +314,8 @@ impl CommitList {
         if let Some(previous) = self.previous.take() {
             let before = self.selection.clone();
             self.selection.update(&previous, &self.rows.ids);
-            if previous.is_empty() {
+            // The user can select a commit before the list contains it.
+            if previous.is_empty() && self.selection.is_empty() {
                 self.select_first(cx);
             } else if self.selection != before {
                 cx.emit(ListEvent::Selected);
