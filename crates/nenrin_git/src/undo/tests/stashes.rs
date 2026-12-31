@@ -521,3 +521,23 @@ fn a_refused_merge_can_continue_with_a_file_whose_commit_has_another_form() {
     undo(repository).unwrap();
     pretty_assert(&state(repository), &before);
 }
+
+/// Git follows a renamed file, also if the user created another file at the earlier place.
+#[test]
+fn an_undo_returns_a_renamed_file_although_a_new_file_has_the_earlier_name() {
+    for drops in [false, true] {
+        let test = two_branches();
+        let repository = test.repository();
+        test.write("shared.txt", "1\n2\n3\n4\nmine\n");
+        test.git(&["stash", "push"]);
+        let id = test.tip("stash@{0}");
+        test.git(&["mv", "shared.txt", "renamed.txt"]);
+        test.commit("Rename the file");
+        test.write("shared.txt", "untracked\n");
+        round_trip(repository, &Operation::ApplyStash { id, drops });
+        redo(repository).unwrap();
+        let content = test.read("renamed.txt");
+        assert_eq!(content.as_deref(), Some("1\n2\n3\n4\nmine\n"));
+        assert_eq!(test.read("shared.txt").as_deref(), Some("untracked\n"));
+    }
+}

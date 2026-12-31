@@ -374,14 +374,15 @@ impl Repository {
     /// versions in the snapshot. The stash does not contain the files, so an undo keeps them.
     ///
     /// Git follows a renamed file, and then changes a file that the stash does not contain. The
-    /// snapshot keeps all changes in the case of a rename.
+    /// snapshot keeps all changes in the case of a rename. Git looks for renames only in the
+    /// stash and in the index, so an untracked file with the earlier name does not matter.
     pub(crate) fn leave_out_saved_files(
         &self,
         stash: Oid,
         before: &Snapshot,
         after: &mut Snapshot,
     ) -> Result<(), Error> {
-        let (Some(old), Some(new)) = (before.files, after.files) else {
+        let (Some(index), Some(old), Some(new)) = (&before.index, before.files, after.files) else {
             return Ok(());
         };
         let start = self.resolve(&format!("{stash}^1"))?;
@@ -397,7 +398,7 @@ impl Repository {
             let call = call.args([start, tree].map(|id| id.to_string()));
             Ok::<_, Error>(!call.output()?.is_empty())
         };
-        if !saved.is_empty() && !has_renames(stash)? && !has_renames(old)? {
+        if !saved.is_empty() && !has_renames(stash)? && !has_renames(index.tree)? {
             after.files = Some(self.replace_files(new, saved)?);
         }
         Ok(())
