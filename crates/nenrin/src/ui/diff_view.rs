@@ -185,9 +185,18 @@ impl DiffView {
         }
     }
 
-    fn apply(&mut self, target: PatchTarget, lines: LineSelection, cx: &mut Context<Self>) {
-        let Content::File(file) = &self.content else {
-            return;
+    /// Requests a command for lines of `drawn`, which is the difference that the user sees.
+    fn apply(
+        &mut self,
+        target: PatchTarget,
+        drawn: &Rc<FileDiff>,
+        lines: LineSelection,
+        cx: &mut Context<Self>,
+    ) {
+        // Another difference arrived after the latest drawing. The lines have other numbers.
+        let file = match &self.content {
+            Content::File(file) if Rc::ptr_eq(file, drawn) => file,
+            _ => return,
         };
         // The second click of a double click arrives before the next drawing.
         if self.is_busy {
@@ -213,10 +222,13 @@ impl DiffView {
         if lines.is_empty() {
             return None;
         }
+        let Content::File(file) = &self.content else {
+            return None;
+        };
         let theme = cx.theme();
         let count = format::count(lines.len(), "changed line");
         let buttons = self.targets.iter().map(|&target| {
-            let lines = lines.clone();
+            let (file, lines) = (file.clone(), lines.clone());
             Button::new(("apply", target as usize))
                 .small()
                 .map(|button| match target {
@@ -226,7 +238,7 @@ impl DiffView {
                 .label(format!("{} lines", verb(target)))
                 .disabled(self.is_busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.apply(target, lines.clone(), cx);
+                    this.apply(target, &file, lines.clone(), cx);
                 }))
         });
         Some(
@@ -267,7 +279,7 @@ impl DiffView {
                 };
                 let index = index.unwrap_or_default();
                 let buttons = targets.iter().map(|&target| {
-                    let this = this.clone();
+                    let (this, file) = (this.clone(), file.clone());
                     let lines = hunk_lines(index, hunk);
                     Button::new(("hunk", index * PatchTarget::COUNT + target as usize))
                         .ghost()
@@ -276,8 +288,9 @@ impl DiffView {
                         .disabled(is_busy)
                         .on_click(move |_, _, cx| {
                             // The view can be gone.
-                            let _ =
-                                this.update(cx, |this, cx| this.apply(target, lines.clone(), cx));
+                            let _ = this.update(cx, |this, cx| {
+                                this.apply(target, &file, lines.clone(), cx);
+                            });
                         })
                 });
                 let theme = cx.theme();

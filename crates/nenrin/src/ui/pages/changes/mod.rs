@@ -17,6 +17,7 @@ mod versions;
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -72,7 +73,7 @@ pub struct ChangesPage {
     /// The focus of the list.
     focus: FocusHandle,
     filter: Entity<InputState>,
-    rows: Vec<Row>,
+    rows: Rc<[Row]>,
     /// The files of `rows`, which the keyboard moves between.
     order: Vec<Key>,
     selection: Selection<Key>,
@@ -168,7 +169,7 @@ impl ChangesPage {
             model,
             focus: cx.focus_handle().tab_stop(true),
             filter,
-            rows: Vec::new(),
+            rows: Rc::default(),
             order: Vec::new(),
             selection: Selection::default(),
             moved: Vec::new(),
@@ -378,7 +379,8 @@ impl ChangesPage {
         self.rows = self
             .snapshot(cx)
             .map(|snapshot| rows(&snapshot.status.changes, &filter))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into();
         let files = self.rows.iter().filter_map(Row::file);
         let order: Vec<Key> = files.map(|file| file.key.clone()).collect();
         let previous = std::mem::replace(&mut self.order, order);

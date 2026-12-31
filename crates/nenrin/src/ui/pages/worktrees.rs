@@ -1,6 +1,11 @@
 //! The page with the state of all worktrees.
 
-use std::{cmp::Reverse, collections::VecDeque, ops::Range, path::PathBuf};
+use std::{
+    cmp::Reverse,
+    collections::VecDeque,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
@@ -39,8 +44,8 @@ use crate::{
     ui::{
         dialogs::worktrees as commands,
         elements::{
-            caption, copy, empty_actions, explained, header, icon_button, list_item, quiet_icon,
-            reading, state_tag,
+            caption, copy, empty_actions, explained, header, icon_button, item_row, list_item,
+            quiet_icon, reading, state_tag,
         },
         notices,
         selection::Selection,
@@ -273,10 +278,13 @@ impl WorktreesPage {
         cx.notify();
     }
 
-    fn selected(&self) -> Option<&WorktreeOverview> {
-        let cursor = self.selection.cursor()?;
+    fn find(&self, path: &Path) -> Option<&WorktreeOverview> {
         let mut worktrees = self.worktrees().iter();
-        worktrees.find(|overview| overview.worktree.path == *cursor)
+        worktrees.find(|overview| overview.worktree.path == path)
+    }
+
+    fn selected(&self) -> Option<&WorktreeOverview> {
+        self.find(self.selection.cursor()?)
     }
 
     /// Shows a worktree in this window.
@@ -583,7 +591,7 @@ impl WorktreesPage {
                     })
             }));
 
-        list_item(("worktree", index), label.join(", "), is_selected)
+        let row = list_item(("worktree", index), label.join(", "), is_selected)
             .group(ROW_GROUP)
             .w_full()
             .h(ROW_HEIGHT)
@@ -620,23 +628,28 @@ impl WorktreesPage {
                                     .child(Spinner::new().xsmall())
                                     .child(caption("Removing…", cx))
                             } else {
-                                self.render_commands(index, is_open, is_selected, cx)
+                                self.render_commands(overview, is_open, is_selected, cx)
                             })
                             .child(caption(location, cx).truncate()),
                     ),
             )
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.click(index, window, cx);
-                if event.click_count() > 1
-                    && let Some(overview) = this.selected()
-                {
-                    this.open(&overview.worktree.clone(), cx);
+            .on_click(cx.listener({
+                let worktree = worktree.clone();
+                move |this, event: &ClickEvent, window, cx| {
+                    this.click(&worktree.path, window, cx);
+                    if event.click_count() > 1 {
+                        this.open(&worktree, cx);
+                    }
                 }
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, window, cx| this.click(index, window, cx)),
-            )
+                cx.listener({
+                    let path = worktree.path.clone();
+                    move |this, _, window, cx| this.click(&path, window, cx)
+                }),
+            );
+        item_row(index, worktree.path.display(), row)
             .context_menu({
                 let (model, worktree) = (self.model.clone(), worktree.clone());
                 move |menu, _, _| commands::worktree_menu(menu, &model, &worktree)
@@ -644,10 +657,11 @@ impl WorktreesPage {
             .into_any_element()
     }
 
-    fn click(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Selects a worktree. It can be gone since the latest drawing.
+    fn click(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        if let Some(overview) = self.worktrees().get(index) {
-            self.selection.select(overview.worktree.path.clone());
+        if self.find(path).is_some() {
+            self.selection.select(path.to_owned());
         }
         cx.notify();
     }
@@ -656,24 +670,28 @@ impl WorktreesPage {
     /// selected row.
     fn render_commands(
         &self,
-        index: usize,
+        overview: &WorktreeOverview,
         is_open: bool,
         is_selected: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let Some(overview) = self.worktrees().get(index) else {
-            return div();
-        };
         let worktree = &overview.worktree;
         let is_missing = worktree.is_missing;
         let root = self.model.read(cx).repository().root();
         let obstacle = commands::removal_obstacle(worktree, root);
         let path = || worktree.path.clone();
-        let remove = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            if let Some(overview) = this.worktrees().get(index).cloned() {
-                this.remove(&overview, window, cx);
-            }
-        });
+        let remove = {
+            let path = path();
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if let Some(overview) = this.find(&path).cloned() {
+                    this.remove(&overview, window, cx);
+                }
+            })
+        };
+        let open = {
+            let worktree = worktree.clone();
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.open(&worktree, cx))
+        };
         let buttons = h_flex()
             .id("commands")
             .gap_0p5()
@@ -735,11 +753,7 @@ impl WorktreesPage {
                         .label("Open")
                         .tab_stop(false)
                         .tooltip("Show this worktree in the window")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(overview) = this.worktrees().get(index) {
-                                this.open(&overview.worktree.clone(), cx);
-                            }
-                        })),
+                        .on_click(open),
                 )
             });
         div()

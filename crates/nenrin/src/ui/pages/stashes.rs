@@ -35,7 +35,9 @@ use crate::{
     theme::{BODY, CAPTION, change_color},
     ui::{
         diff_view::DiffView,
-        elements::{caption, code, copy, empty_actions, explained, header, list_item, reading},
+        elements::{
+            caption, code, copy, empty_actions, explained, header, item_row, list_item, reading,
+        },
         selection::Selection,
     },
 };
@@ -331,11 +333,18 @@ impl StashesPage {
         .detach();
     }
 
-    fn perform(&self, build: impl FnOnce(Oid) -> Operation, cx: &mut Context<Self>) {
-        let id = self.selected().map(|stash| stash.id);
-        if let Some(id) = id.filter(|id| !self.is_changing(*id, cx)) {
+    /// Performs an operation with a stash that the list still contains.
+    fn perform(&self, id: Oid, build: fn(Oid) -> Operation, cx: &mut Context<Self>) {
+        let exists = self.stashes.iter().any(|stash| stash.id == id);
+        if exists && !self.is_changing(id, cx) {
             self.model
                 .update(cx, |model, cx| model.perform(build(id), cx));
+        }
+    }
+
+    fn perform_with_selected(&self, build: fn(Oid) -> Operation, cx: &mut Context<Self>) {
+        if let Some(&id) = self.selection.cursor() {
+            self.perform(id, build, cx);
         }
     }
 
@@ -386,7 +395,7 @@ impl StashesPage {
             .chain(files)
             .collect();
         let label = [&[title.to_string(), age.clone()], facts.as_slice()].concat();
-        list_item(
+        let row = list_item(
             ("stash", index),
             label.join(", "),
             self.selection.contains(&id),
@@ -426,26 +435,27 @@ impl StashesPage {
                 this.focus.focus(window, cx);
                 this.select(id, cx);
             }),
-        )
-        .context_menu({
-            let page = cx.weak_entity();
-            move |menu, _, _| {
-                let item = |label: &'static str, icon, build: fn(Oid) -> Operation| {
-                    let page = page.clone();
-                    PopupMenuItem::new(label)
-                        .icon(icon)
-                        .on_click(move |_, _, cx| {
-                            // The window can show another repository.
-                            let _ = page.update(cx, |page, cx| page.perform(build, cx));
-                        })
-                };
-                menu.item(item("Apply", IconName::ArchiveRestore, apply))
-                    .item(item("Apply and drop", IconName::ArchiveRestore, pop))
-                    .separator()
-                    .item(item("Drop", IconName::Trash, delete).danger())
-            }
-        })
-        .into_any_element()
+        );
+        item_row(index, id, row)
+            .context_menu({
+                let page = cx.weak_entity();
+                move |menu, _, _| {
+                    let item = |label: &'static str, icon, build: fn(Oid) -> Operation| {
+                        let page = page.clone();
+                        PopupMenuItem::new(label)
+                            .icon(icon)
+                            .on_click(move |_, _, cx| {
+                                // The window can show another repository.
+                                let _ = page.update(cx, |page, cx| page.perform(id, build, cx));
+                            })
+                    };
+                    menu.item(item("Apply", IconName::ArchiveRestore, apply))
+                        .item(item("Apply and drop", IconName::ArchiveRestore, pop))
+                        .separator()
+                        .item(item("Drop", IconName::Trash, delete).danger())
+                }
+            })
+            .into_any_element()
     }
 
     fn render_stashes(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -461,8 +471,12 @@ impl StashesPage {
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.step(isize::MIN, cx)))
             .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.step(isize::MAX, cx)))
-            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.perform(apply, cx)))
-            .on_action(cx.listener(|this, _: &Remove, _, cx| this.perform(delete, cx)))
+            .on_action(
+                cx.listener(|this, _: &Confirm, _, cx| this.perform_with_selected(apply, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Remove, _, cx| this.perform_with_selected(delete, cx)),
+            )
             .on_action(cx.listener(|this, _: &CopyRow, window, cx| {
                 if let Some(stash) = this.selected() {
                     copy(describe(&stash.message).0, "the message", window, cx);
@@ -487,14 +501,15 @@ impl StashesPage {
 
     /// Shows the selected stash with its commands.
     fn render_summary(&self, stash: &Stash, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let is_changing = self.is_changing(stash.id, cx);
+        let id = stash.id;
+        let is_changing = self.is_changing(id, cx);
         let (title, _) = describe(&stash.message);
-        let button = |id: &'static str, label: &'static str, build: fn(Oid) -> Operation| {
-            Button::new(id)
+        let button = |name: &'static str, label: &'static str, build: fn(Oid) -> Operation| {
+            Button::new(name)
                 .small()
                 .label(label)
                 .disabled(is_changing)
-                .on_click(cx.listener(move |this, _, _, cx| this.perform(build, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.perform(id, build, cx)))
         };
         h_flex()
             .flex_none()

@@ -33,7 +33,7 @@ use crate::{
     assets::IconName,
     format,
     theme::{BODY, CAPTION, change_color},
-    ui::elements::{caption, icon_button, list_item, quiet_icon},
+    ui::elements::{caption, icon_button, item_row, list_item, quiet_icon},
 };
 
 const ROW_HEIGHT: f32 = 28.;
@@ -177,6 +177,8 @@ impl ChangesPage {
         } else {
             "shown"
         };
+        // The button changes the files that the user sees, also after an update of the list.
+        let rows = self.rows.clone();
         h_flex()
             .id(("section", index))
             .h(px(ROW_HEIGHT))
@@ -203,8 +205,7 @@ impl ChangesPage {
                 .h_6()
                 .label(format!("{} {scope}", command.label()))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    let files: Vec<FileRow> =
-                        this.rows.iter().filter_map(Row::file).cloned().collect();
+                    let files: Vec<FileRow> = rows.iter().filter_map(Row::file).cloned().collect();
                     this.run(command, &files, window, cx);
                 }))
             }))
@@ -254,13 +255,18 @@ impl ChangesPage {
                 let key = key.clone();
                 move |this, event: &ClickEvent, window, cx| {
                     this.focus.focus(window, cx);
+                    // The file can be gone since the latest drawing.
+                    if !this.order.contains(&key) {
+                        return;
+                    }
                     let modifiers = event.modifiers();
                     this.select(|rows, order| rows.click(key.clone(), modifiers, order), cx);
                 }
             }));
         let description = description(file);
         let this = cx.weak_entity();
-        div()
+        let item_key = format!("{} {}", key.section.label(), key.path.display());
+        let row = div()
             .id(("row", index))
             .h(px(ROW_HEIGHT))
             .w_full()
@@ -274,11 +280,11 @@ impl ChangesPage {
                     this.hovered = None;
                 }
                 cx.notify();
-            }))
-            .context_menu(move |menu, window, cx| match this.upgrade() {
-                Some(this) => this.update(cx, |this, cx| this.open_menu(&key, menu, window, cx)),
-                None => menu,
-            })
+            }));
+        item_row(index, item_key, row).context_menu(move |menu, window, cx| match this.upgrade() {
+            Some(this) => this.update(cx, |this, cx| this.open_menu(&key, menu, window, cx)),
+            None => menu,
+        })
     }
 
     /// Shows the commands for the row below the pointer. They ignore the other

@@ -2,7 +2,14 @@ use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
 use nenrin_git::{Control, testing::TestRepository};
 
 use super::*;
-use crate::{model::Page, settings::Values, ui::pages::harness::TestWindow};
+use crate::{
+    model::Page,
+    settings::Values,
+    ui::{
+        Shell,
+        pages::harness::{TestWindow, click},
+    },
+};
 
 /// Creates a repository with two stashes. The newer one has an untracked file.
 fn stashes() -> TestRepository {
@@ -237,4 +244,38 @@ fn the_selection_stays_with_its_stash(cx: &mut TestAppContext) {
     // The arrow keys continue at the same place.
     window.press("down");
     assert_eq!(selected(&mut window), Some(1));
+}
+
+#[gpui_kit::test]
+fn a_click_reaches_the_stash_that_the_user_sees(cx: &mut TestAppContext) {
+    let test = stashes();
+    let mut window = TestWindow::open(&test, Page::Stashes, cx);
+    let select_other = |cx: &mut App, shell: &Entity<Shell>| {
+        let page = shell.read(cx).stashes();
+        page.update(cx, |page, cx| page.step(1, cx));
+    };
+    window.click_before_drawing("drop", MouseButton::Left, select_other);
+    assert_eq!(messages(&mut window), ["Changes without a message"]);
+
+    // The list has another order before the click.
+    test.write("a.txt", "four\n");
+    save(&test, "Four");
+    let snapshot = window.read_again();
+    let add = |cx: &mut App, shell: &Entity<Shell>| {
+        shell
+            .read(cx)
+            .model()
+            .unwrap()
+            .clone()
+            .update(cx, |model, _| model.set_snapshot(snapshot));
+        let page = shell.read(cx).stashes();
+        page.update(cx, |page, cx| page.update_stashes(cx));
+    };
+    window.click_before_drawing(("stash", 0_usize), MouseButton::Right, add);
+    let drop = window.read(|window, _| {
+        let item = window.within("popup-menu").find_by_label("Drop");
+        item.bounds().center()
+    });
+    window.update(|window, cx| click(drop, MouseButton::Left, window, cx));
+    assert_eq!(messages(&mut window), ["Four"]);
 }

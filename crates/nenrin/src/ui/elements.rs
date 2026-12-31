@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     App, ClipboardItem, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
@@ -204,6 +204,19 @@ pub fn list_item(
         .accessibility_label(label)
         .selected(is_selected)
         .aria_selected(is_selected)
+}
+
+/// Puts an item into a row of a list. A press belongs to the item, so its release cannot
+/// click another item that moved to the row. A menu belongs to the row, because the library
+/// shows an open menu only while its element is below the position of the click.
+pub fn item_row(
+    index: usize,
+    item: impl std::fmt::Display,
+    content: impl IntoElement,
+) -> Stateful<Div> {
+    let item = SharedString::from(format!("item {item}"));
+    let content = div().id(item).w_full().child(content);
+    div().id(("place", index)).w_full().child(content)
 }
 
 /// Returns a button with only an icon. The tooltip and VoiceOver use `label`.

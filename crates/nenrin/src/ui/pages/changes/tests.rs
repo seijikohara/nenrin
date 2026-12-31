@@ -4,15 +4,15 @@ use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
-    Subscription, TestAppContext, Window,
+    InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Render,
+    Styled as _, Subscription, TestAppContext, Window,
     base::Root,
     div, px, size,
     test::{TestQueryExt as _, TestWindowExt as _},
 };
 use nenrin_git::{
-    ChangeKind, Control, MergeMode, Operation, Outcome, PatchTarget, RebaseAction, RebaseStep,
-    Repository,
+    ChangeKind, Control, DiffOptions, DiffTarget, MergeMode, Operation, Outcome, PatchTarget,
+    RebaseAction, RebaseStep, Repository,
     testing::{self, TestRepository},
 };
 
@@ -24,9 +24,10 @@ use super::{
 };
 use crate::{
     actions::{self, Commit, Find, UndoOperation, WINDOW_CONTEXT},
-    model::{Destination, RepositoryEvent, RepositoryModel},
+    model::{Destination, RepositoryEvent, RepositoryModel, Snapshot},
     settings::{Settings, Values},
     theme,
+    ui::pages::harness::click,
 };
 
 const LINES: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
@@ -1635,4 +1636,53 @@ fn a_long_list_follows_the_keyboard(cx: &mut TestAppContext) {
     assert!(is_drawn(&mut scene));
     scene.press("cmd-a space");
     assert_eq!(staged(&test).len(), 200);
+}
+
+#[gpui_kit::test]
+fn a_click_reaches_the_files_that_the_user_sees(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    // The other files disappear or appear before the click.
+    test.git(&["checkout", "--quiet", "b.txt"]);
+    test.write("new.txt", "new\n");
+    let change = |scene: &mut Scene<'_>, id: ElementId| {
+        let snapshot = Snapshot::read(test.repository()).unwrap();
+        let (page, model) = (scene.page.clone(), scene.model.clone());
+        scene.act(|window, cx| {
+            let position = window.find(id).bounds().center();
+            model.update(cx, |model, _| model.set_snapshot(snapshot));
+            page.update(cx, |page, cx| page.update_rows(cx));
+            click(position, MouseButton::Left, window, cx);
+        });
+    };
+    change(&mut scene, ("file", 2_usize).into());
+    assert_eq!(scene.selected(), ["Changes a.txt"]);
+
+    test.write("other.txt", "new\n");
+    change(&mut scene, "stage-all".into());
+    assert_eq!(staged(&test), ["a.txt", "new.txt", "src/c.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_click_reaches_the_lines_that_the_user_sees(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut scene = Scene::open(&test, cx);
+    test.write("a.txt", LINES.replace("two", "TWO"));
+    let target = DiffTarget::Unstaged {
+        path: "a.txt".into(),
+    };
+    let file = test
+        .repository()
+        .diff(&target, DiffOptions::default())
+        .unwrap();
+    let page = scene.page.clone();
+    scene.act(|window, cx| {
+        let button = window.find(hunk_button(0, PatchTarget::Discard));
+        let position = button.bounds().center();
+        let diff = page.read(cx).diff.clone();
+        let targets = vec![PatchTarget::Discard, PatchTarget::Stage];
+        diff.update(cx, |diff, cx| diff.set_file(file, targets, cx));
+        click(position, MouseButton::Left, window, cx);
+    });
+    assert_eq!(test.read("a.txt").unwrap(), LINES.replace("two", "TWO"));
 }

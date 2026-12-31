@@ -1,7 +1,7 @@
 use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Modifiers, ScrollDelta, TestAppContext, WindowHandle,
+    Modifiers, MouseButton, ScrollDelta, TestAppContext, WindowHandle,
     base::Root,
     component::scroll::ScrollbarHandle as _,
     point, px,
@@ -15,6 +15,7 @@ use crate::{
     model::{Page, RepositoryEvent},
     settings::{Settings, Values},
     theme,
+    ui::pages::harness::click,
 };
 
 /// The page in a window, and the pages that it asked for.
@@ -222,6 +223,31 @@ fn the_selection_survives_a_refresh(cx: &mut TestAppContext) {
     // The arrow keys continue at the same place.
     fixture.press("down", cx);
     assert_eq!(fixture.subject(cx), Subject::Commit(third));
+}
+
+#[gpui_kit::test]
+fn a_click_reaches_the_commit_that_the_user_sees(cx: &mut TestAppContext) {
+    let test = TestRepository::new();
+    let [_, second, first] = three_commits(&test);
+    let fixture = Fixture::new(&test, cx);
+    let list = cx.read(|cx| fixture.page.read(cx).list.clone());
+    let commits = [
+        (MouseButton::Left, 1_usize, second),
+        (MouseButton::Right, 1, first),
+    ];
+    for (button, index, id) in commits {
+        fixture.update(cx, |window, cx| {
+            let position = window.find(("commit", index)).bounds().center();
+            // The first row disappears, but the window still shows it.
+            list.update(cx, |list, _| {
+                list.rows.ids.remove(0);
+                list.rows.commits.remove(0);
+                list.rows.graph.remove(0);
+            });
+            click(position, button, window, cx);
+        });
+        assert_eq!(fixture.subject(cx), Subject::Commit(id));
+    }
 }
 
 #[gpui_kit::test]

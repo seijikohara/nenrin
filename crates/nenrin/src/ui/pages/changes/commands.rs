@@ -236,6 +236,10 @@ impl ChangesPage {
         cx: &mut Context<Self>,
     ) -> PopupMenu {
         self.focus.focus(window, cx);
+        // The file can be gone since the latest drawing.
+        if !self.order.contains(key) {
+            return menu;
+        }
         if !self.selection.contains(key) {
             self.select(|selection, _| selection.select_for_menu(key.clone()), cx);
         }

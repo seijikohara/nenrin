@@ -35,7 +35,7 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::commits::commit_menu,
-        elements::{caption, code, copy, empty_actions, explained, list_item, reading},
+        elements::{caption, code, copy, empty_actions, explained, item_row, list_item, reading},
         selection::Selection,
     },
 };
@@ -600,7 +600,7 @@ impl CommitList {
             });
         let this = cx.weak_entity();
         let label = format!("{}, {author}, {age}", commit.subject);
-        list_item(("commit", index), label, self.selection.contains(&id))
+        let row = list_item(("commit", index), label, self.selection.contains(&id))
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()
@@ -622,7 +622,8 @@ impl CommitList {
                     this.selection.select_for_menu(id);
                     this.change_selection(cx);
                 }),
-            )
+            );
+        item_row(index, id, row)
             .context_menu(move |menu, _, cx| {
                 let Some(this) = this.upgrade() else {
                     return menu;

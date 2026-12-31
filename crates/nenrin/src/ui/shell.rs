@@ -1172,6 +1172,18 @@ impl Shell {
     pub(super) fn sidebar(&self) -> Entity<Sidebar> {
         self.open.as_ref().unwrap().sidebar.clone()
     }
+
+    pub(super) fn stashes(&self) -> Entity<StashesPage> {
+        self.open.as_ref().unwrap().stashes.clone()
+    }
+
+    pub(super) fn undo_history(&self) -> Entity<UndoPage> {
+        self.open.as_ref().unwrap().undo.clone()
+    }
+
+    pub(super) fn worktrees(&self) -> Entity<WorktreesPage> {
+        self.open.as_ref().unwrap().worktrees.clone()
+    }
 }
 
 #[cfg(test)]

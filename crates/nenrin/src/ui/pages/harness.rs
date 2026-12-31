@@ -3,8 +3,9 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, ElementId, Entity, Role, TestAppContext, Window,
-    base::Root, px, size, test::TestWindowExt as _,
+    AnyWindowHandle, App, AppContext as _, ElementId, Entity, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, Role, TestAppContext, Window, base::Root, px, size,
+    test::TestWindowExt as _,
 };
 use nenrin_git::testing::{self, TestRepository};
 
@@ -27,6 +28,24 @@ pub struct TestWindow<'a> {
     cx: &'a mut TestAppContext,
     window: AnyWindowHandle,
     shell: Entity<Shell>,
+}
+
+/// Sends the events of a click without a drawing between them.
+pub fn click(position: Point<Pixels>, button: MouseButton, window: &mut Window, cx: &mut App) {
+    let down = MouseDownEvent {
+        button,
+        position,
+        click_count: 1,
+        ..MouseDownEvent::default()
+    };
+    let up = MouseUpEvent {
+        button,
+        position,
+        click_count: 1,
+        ..MouseUpEvent::default()
+    };
+    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+    window.dispatch_event(PlatformInput::MouseUp(up), cx);
 }
 
 impl<'a> TestWindow<'a> {
@@ -106,6 +125,29 @@ impl<'a> TestWindow<'a> {
         self.cx
             .update_window(self.window, |_, window, cx| read(window, cx))
             .unwrap()
+    }
+
+    /// Clicks an element after `change` changed the page and before the next drawing. The
+    /// element is the one that the user sees.
+    pub fn click_before_drawing(
+        &mut self,
+        id: impl Into<ElementId>,
+        button: MouseButton,
+        change: impl FnOnce(&mut App, &Entity<Shell>),
+    ) {
+        let id = id.into();
+        let position = self.read(|window, _| window.find(id).bounds().center());
+        self.act(|window, cx, shell| {
+            change(cx, shell);
+            click(position, button, window, cx);
+        });
+    }
+
+    /// Reads the repository without a change of the window.
+    pub fn read_again(&mut self) -> Snapshot {
+        let model = self.model();
+        let repository = self.read(|_, cx| model.read(cx).repository().clone());
+        Snapshot::read(&repository).unwrap()
     }
 
     /// Returns the texts that VoiceOver reads for the rows of a list.

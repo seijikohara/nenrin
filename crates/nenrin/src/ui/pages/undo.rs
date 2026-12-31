@@ -35,8 +35,8 @@ use crate::{
     ui::{
         dialogs,
         elements::{
-            banner, caption, code, copy, explained, header, icon_button, list_item, reading,
-            state_tag,
+            banner, caption, code, copy, explained, header, icon_button, item_row, list_item,
+            reading, state_tag,
         },
         notices,
         selection::Selection,
@@ -219,10 +219,14 @@ impl UndoPage {
             })
     }
 
-    /// Does what the button of a row says.
-    fn perform(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// Does what the button of a row says. `drawn` is the step that the user sees.
+    fn perform(&mut self, id: u64, drawn: Step, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.entries.iter().position(|entry| entry.id == id);
         let step = index.and_then(|index| step(&self.entries, index));
+        // Another operation changed the meaning of the row, but the window did not show it yet.
+        if step != Some(drawn) {
+            return;
+        }
         // The list changes after every step, so a second click has to wait.
         if self.is_busy(cx) {
             return;
@@ -458,7 +462,7 @@ impl UndoPage {
                     .children(more.map(|more| div().flex_none().child(more))),
                 None => this.child("Nenrin changed the repository without a command"),
             });
-        list_item(("operation", index), label.join(", "), is_selected)
+        let row = list_item(("operation", index), label.join(", "), is_selected)
             .group(ROW_GROUP)
             .w_full()
             .h(ROW_HEIGHT)
@@ -505,7 +509,8 @@ impl UndoPage {
                     this.selection.select(id);
                     cx.notify();
                 }),
-            )
+            );
+        item_row(index, id, row)
             .context_menu({
                 let page = cx.weak_entity();
                 let commands = entry.commands.clone();
@@ -517,7 +522,7 @@ impl UndoPage {
                                 move |_, window, cx| {
                                     // The window can show another repository.
                                     let _ = page.update(cx, |page, cx| {
-                                        page.perform(id, window, cx);
+                                        page.perform(id, step, window, cx);
                                     });
                                 },
                             ))
@@ -563,7 +568,9 @@ impl UndoPage {
                 .tooltip(step.explanation())
                 .tab_stop(false)
                 .disabled(is_busy)
-                .on_click(cx.listener(move |this, _, window, cx| this.perform(id, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.perform(id, step, window, cx);
+                }))
         });
         h_flex()
             .id("commands")
@@ -603,8 +610,11 @@ impl UndoPage {
                 this.move_selection(isize::MAX, cx);
             }))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| {
-                if let Some(&id) = this.selection.cursor() {
-                    this.perform(id, window, cx);
+                // GPUI draws the latest state before it handles a key.
+                let index = this.selected();
+                if let Some((index, step)) = index.zip(index.and_then(|it| step(&this.entries, it)))
+                {
+                    this.perform(this.entries[index].id, step, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CopyRow, window, cx| {

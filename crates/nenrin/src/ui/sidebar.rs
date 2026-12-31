@@ -22,7 +22,7 @@ use nenrin_git::{Operation, Upstream, Worktree};
 
 use super::{
     dialogs,
-    elements::{caption, copy, icon_button, quiet_icon},
+    elements::{caption, copy, icon_button, item_row, quiet_icon},
     selection::Selection,
 };
 use crate::{
@@ -475,10 +475,12 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (row, key) = (self.rows[index].clone(), self.keys[index].clone());
+        let (item_key, menu_key) = (format!("{key:?}"), key.clone());
         let is_selected = self.selection.contains(&key);
         let is_focused = self.focus.is_focused(window) && is_selected;
         let theme = cx.theme().clone();
-        let base = h_flex()
+        let content = self.render_row_content(index, &row, cx);
+        let row = h_flex()
             .id(("row", index))
             .test_support()
             .role(Role::TreeItem)
@@ -496,7 +498,7 @@ impl Sidebar {
                     .rounded(theme.radius)
                     .hover(|this| this.bg(theme.sidebar_accent.opacity(0.5)))
                     .when(is_focused, |this| this.bg(theme.sidebar_accent))
-                    .child(self.render_row_content(index, &row, cx)),
+                    .child(content),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.focus.focus(window, cx);
@@ -507,11 +509,17 @@ impl Sidebar {
                 }
             }));
         let this = cx.weak_entity();
-        base.context_menu(move |menu, window, cx| {
-            this.upgrade()
-                .map(|this| this.read(cx).menu(&row, cx))
-                .into_iter()
-                .fold(menu, |menu, build| build(menu, window))
+        item_row(index, item_key, row).context_menu(move |menu, window, cx| {
+            let this = this.upgrade();
+            // The numbers in the row belong to the state of the repository that it shows.
+            let build = this.and_then(|this| {
+                let this = this.read(cx);
+                Some(this.menu(&this.rows[this.position(&menu_key)?], cx))
+            });
+            match build {
+                Some(build) => build(menu, window),
+                None => menu,
+            }
         })
     }
 
@@ -923,11 +931,11 @@ impl Render for Sidebar {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{TestAppContext, base::test_support::snapshots};
+    use gpui_kit::{MouseButton, TestAppContext, base::test_support::snapshots};
     use nenrin_git::testing::TestRepository;
 
     use super::*;
-    use crate::ui::dialogs::testing::TestWindow;
+    use crate::ui::{dialogs::testing::TestWindow, pages::harness::click};
 
     fn texts(snapshot: &Snapshot, closed: &[String]) -> Vec<String> {
         let closed = closed.iter().cloned().collect();
@@ -1107,6 +1115,28 @@ mod tests {
         // The arrow keys continue at the same place.
         window.press("up");
         assert_eq!(selected(&mut window).as_deref(), Some("c"));
+    }
+
+    #[gpui_kit::test]
+    fn a_click_reaches_the_branch_that_the_user_sees(cx: &mut TestAppContext) {
+        let test = TestRepository::new();
+        test.commit("Start");
+        test.git(&["branch", "b"]);
+        let mut window = TestWindow::new(test.repository(), cx);
+        let sidebar = window
+            .shell
+            .read_with(&window.cx, |shell, _| shell.sidebar());
+        let position = window.find("b").unwrap().bounds().center();
+        test.git(&["branch", "a"]);
+        let (model, snapshot) = (window.model(), window.snapshot());
+        window.update(|window, cx| {
+            // The new branch is above the other one, but the window does not show it yet.
+            model.update(cx, |model, _| model.set_snapshot(snapshot));
+            sidebar.update(cx, |sidebar, cx| sidebar.update_rows(cx));
+            click(position, MouseButton::Left, window, cx);
+        });
+        assert_eq!(window.find("b").unwrap().selected(), Some(true));
+        assert_eq!(window.find("a").unwrap().selected(), Some(false));
     }
 
     #[test]
