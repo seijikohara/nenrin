@@ -1,0 +1,163 @@
+# Contribute to Nenrin
+
+This document is for Rust developers who want to change Nenrin.
+
+## Build from source
+
+You need [rustup](https://rustup.rs) and the Xcode Command Line Tools, which contain Git.
+`rust-toolchain.toml` selects the Rust version.
+
+| Task | Command |
+| --- | --- |
+| Run the app | `cargo run --release` |
+| Build `target/bundle/Nenrin.app` | `script/bundle` |
+| Run the tests | `cargo test --workspace` |
+| Run the linter | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
+| Format the code | `cargo fmt --all` |
+| Render the images of the documentation | `cargo run -p nenrin --example screenshots -- docs/images` |
+
+A build on your own Mac needs no approval.
+If the build fails with `xcrun: error: invalid active developer path`, run `xcode-select --install`.
+
+The example `screenshots` renders the window with an invented repository, so it does not record your screen.
+With the option `--all`, it also renders the states that the documentation does not show. Use another folder for these images.
+
+## Source code
+
+| Path | Content |
+| --- | --- |
+| `crates/nenrin_git` | Runs Git, reads its output, and records the operations for the undo. It contains no `unsafe` code and does not depend on macOS or GPUI. |
+| `crates/nenrin_macos` | All calls to macOS, such as the dialog for passwords and the list of the installed editors. All `unsafe` code of the app is in this crate. |
+| `crates/nenrin` | The app: window, pages, dialogs, and settings |
+| `crates/nenrin/examples/screenshots` | Renders the images of the documentation |
+| `script/bundle` | Creates and signs the app bundle |
+| `script/third-party-licenses` | Collects the licenses of the dependencies for the app bundle |
+| `.github/workflows/ci.yml` | Checks each pull request and each commit on `develop` |
+| `.github/workflows/build.yml` | Tests a commit and builds the app bundle for the next two workflows |
+| `.github/workflows/nightly.yml` | Replaces the nightly build |
+| `.github/workflows/release.yml` | Publishes a release |
+
+These modules run Git:
+
+| Module | Content |
+| --- | --- |
+| `nenrin_git/src/git.rs` | Finds the Git executable, runs it, and reports its progress |
+| `nenrin_git/src/operation.rs` | Lists all changes that a user can make, with their names and commands |
+| `nenrin_git/src/plan.rs` | Decides what an operation does in the current state, and which parts it can change |
+| `nenrin_git/src/seen.rs` | Refuses an operation if the repository differs from the window |
+| `nenrin_git/src/perform.rs` | Runs an operation and records it |
+| `nenrin_git/src/invocation.rs` | Describes one run of Git, and writes the command for the user |
+| `nenrin_git/src/interruption.rs` | Finds an operation that waits for the user |
+
+These modules contain the undo:
+
+| Module | Content |
+| --- | --- |
+| `nenrin_git/src/snapshot.rs` | Records the state of the branches, the index, and the files |
+| `nenrin_git/src/change.rs` | Compares the states before and after an operation |
+| `nenrin_git/src/journal.rs` | Reads and writes the file with the operations |
+| `nenrin_git/src/undo.rs` | Checks the operation to undo or to repeat, and explains obstacles |
+| `nenrin_git/src/restore.rs` | Changes the repository back, and refuses to remove later work |
+
+These modules read a repository:
+
+| Module | Content |
+| --- | --- |
+| `nenrin_git/src/status.rs` | The changed files and the conflicts |
+| `nenrin_git/src/diff.rs`, `raw_diff.rs`, `patch.rs` | The changed lines of a file, and patches for single lines |
+| `nenrin_git/src/log.rs`, `graph.rs`, `details.rs`, `blame.rs` | The commits, the graph, the details of a commit, and the origin of each line |
+| `nenrin_git/src/refs.rs`, `stash.rs`, `worktree.rs` | The branches, tags, remotes, stashes, and worktrees |
+| `nenrin_git/src/hosting.rs` | The web pages on GitHub, GitLab, and Bitbucket |
+
+These modules draw the app:
+
+| Module | Content |
+| --- | --- |
+| `nenrin/src/actions.rs` | The commands, the shortcuts, and the menus |
+| `nenrin/src/model` | The state of the open repository, and the running operations |
+| `nenrin/src/settings.rs` | The settings and the list of the repositories |
+| `nenrin/src/drafts.rs` | The messages that the user wrote, but that no commit contains yet |
+| `nenrin/src/quit.rs` | The answer to macOS whether the app can quit now |
+| `nenrin/src/ui/pages` | One module for each page |
+| `nenrin/src/ui/dialogs` | The dialogs with the options of an operation |
+| `nenrin/src/ui/shell.rs` | The window, which connects the pages, the sidebar, and the dialogs |
+
+### Rules for a change
+
+- **Git does the work:** Change a repository only through the Git executable. Do not write to the folder `.git`, except to the folder `nenrin` in it.
+- **One list of operations:** Add each new change of a repository to `Operation`, so the app can show its command and record it.
+- **Undo first:** If an operation can have an undo, record all parts that it changes. An operation without undo that can lose work needs a dialog that says so.
+- **Only what the user saw:** An operation contains the state that the window showed, such as the branch and its latest commit. `seen.rs` compares it with the repository before the first change.
+- **No loss of later work:** An undo must refuse to start if somebody changed the same part after the operation.
+- **No password in the app:** Never store or log an answer that the user enters for Git or SSH.
+- **Only temporary repositories in tests:** Use `TestRepository` from `nenrin_git/src/testing.rs`. A test must not read the repositories or the Git configuration of the developer.
+- **Invented names in tests and images:** Never add real names, addresses, or repositories.
+- **The same facts in the documentation:** If you change a label, a shortcut, or the undo of an operation, change the [user guide](docs/guide.md) too.
+- **A reason for each `unsafe` block:** Describe in a `SAFETY` comment why the call is correct.
+
+## Sign the app with your own certificate
+
+`script/bundle` creates an ad hoc signature by default.
+macOS then cannot recognize a new build as the same app, so each build can need the access to your folders again.
+A certificate from your own keychain solves this problem on your own Mac:
+
+1. Open **Keychain Access**, and select **Keychain Access** > **Certificate Assistant** > **Create a Certificate**.
+2. Enter a name, such as `Nenrin Development`.
+3. Select the identity type **Self Signed Root** and the certificate type **Code Signing**.
+4. Run the script with the name of the certificate:
+
+   ```sh
+   CODESIGN_IDENTITY="Nenrin Development" script/bundle
+   ```
+
+Never add a certificate or its private key to the repository.
+
+## Branches
+
+| Branch | Content | A new commit publishes |
+| --- | --- | --- |
+| `develop` | The latest state. This is the default branch. | The prerelease `nightly`, which replaces the previous one |
+| `main` | The released state | A release with a new tag |
+
+To submit a change:
+
+1. Create a branch from `develop`.
+2. Use [Conventional Commits](https://www.conventionalcommits.org) for the commit messages.
+3. Open a pull request to `develop`.
+4. Merge the pull request with **Squash and merge** or **Rebase and merge** after the check succeeds.
+
+## Publish a release
+
+1. Open a pull request from `develop` to `main`:
+
+   ```sh
+   gh pr create --base main --head develop --title "Release" --body ""
+   ```
+
+2. Merge the pull request with **Create a merge commit** after the check succeeds.
+
+The release workflow then tests the commit, builds the app, and creates the tag and the release.
+The tag has the format `vYYYY.MM.DD-N`, for example `v2026.12.28-1`.
+The date is the date in Japan. `N` counts the releases of that day and starts at 1.
+
+To build the same commit again, run `gh workflow run release.yml --ref main`.
+The new release gets the next number.
+
+The [Homebrew tap](https://github.com/seijikohara/homebrew-tap) looks for a new release once a day.
+To update the cask immediately, run `gh workflow run update.yml --repo seijikohara/homebrew-tap`.
+
+If the release workflow fails, no release appears. Correct the cause, and run the workflow again.
+If the nightly workflow fails, the previous nightly build stays available.
+
+## Protected branches and tags
+
+[Rulesets](https://github.com/seijikohara/nenrin/rules) protect the branches and the release tags.
+They apply to everyone, including administrators.
+
+| Ruleset | Target | Rules |
+| --- | --- | --- |
+| `develop` | `develop` | No deletion and no force push. Changes need a pull request, a successful check, and a linear history. |
+| `main` | `main` | No deletion and no force push. Changes need a pull request, a successful check, and a merge commit. |
+| `release tags` | `v*` | A tag cannot move, and nobody can delete it. |
+
+The tag `nightly` has no protection, because it moves with each nightly build.

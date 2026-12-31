@@ -1,0 +1,472 @@
+//! The layout of the details.
+
+use std::{ops::Range, path::Path};
+
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Rems, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
+    component::{
+        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        list::ListItem,
+        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+        resizable::{resizable_panel, v_resizable},
+        scroll::{ScrollableElement as _, Scrollbar},
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px, relative, rems, uniform_list,
+};
+use nenrin_git::{ChangeKind, Commit, CommitDetails, FileSummary, Person};
+
+use super::{Content, Details, Subject};
+use crate::{
+    actions::{
+        Confirm, CopyRow, LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+    },
+    assets::IconName,
+    format,
+    model::{Destination, RepositoryModel},
+    theme::{BODY, CAPTION, TITLE},
+    ui::{
+        elements::{Placeholder, caption, code, copy, icon_button, reading},
+        pages::history::{files, labels::label, message::message},
+    },
+};
+
+const FILE_HEIGHT: f32 = 28.;
+/// The largest part of the panel that the message can take.
+const MESSAGE_SHARE: f32 = 0.45;
+const FILES_HEIGHT: f32 = 168.;
+const FILES_HEIGHTS: (f32, f32) = (72., 600.);
+const FIELD_WIDTH: Rems = rems(5.);
+
+impl Details {
+    fn render_commit(&self, details: &CommitDetails, cx: &mut Context<Self>) -> Div {
+        let commit = &details.commit;
+        let id = commit.id;
+        let author = person("Author", &commit.author, commit.authored_at, cx);
+        let committer = (*commit.author != details.committer)
+            .then(|| person("Committer", &details.committer, commit.committed_at, cx));
+        let hash = field("Commit", cx)
+            .child(
+                code(id.to_string(), cx)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(CAPTION),
+            )
+            .child(
+                icon_button("copy-id", IconName::Copy, "Copy the ID")
+                    .xsmall()
+                    .on_click(move |_, window, cx| copy(id.to_string(), "the ID", window, cx)),
+            );
+        let parents = commit.parents.iter().enumerate().map(|(index, parent)| {
+            let parent = *parent;
+            Button::new(("parent", index))
+                .link()
+                .xsmall()
+                .h_6()
+                .px_0()
+                .font_family(cx.theme().mono_font_family.clone())
+                .label(parent.short())
+                .accessibility_label(format!("Show the parent {}", parent.short()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_page(Destination::Commit(parent), cx);
+                }))
+        });
+        let name = if commit.parents.len() > 1 {
+            "Parents"
+        } else {
+            "Parent"
+        };
+        v_flex()
+            .gap_3()
+            .child(title(&commit.subject))
+            .when(!self.labels.is_empty(), |this| {
+                let labels = self.labels.iter().map(|name| label(name, cx));
+                this.child(h_flex().flex_wrap().gap_1().children(labels))
+            })
+            .when(!details.body.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_size(BODY)
+                        .line_height(relative(1.5))
+                        .child(message(&details.body, cx)),
+                )
+            })
+            .child(
+                v_flex()
+                    .text_size(BODY)
+                    .child(author)
+                    .children(committer)
+                    .child(hash)
+                    .when(!commit.parents.is_empty(), |this| {
+                        let parents = h_flex().flex_wrap().gap_x_3().children(parents);
+                        this.child(field(name, cx).child(parents))
+                    }),
+            )
+    }
+
+    fn render_range(&self, from: &Commit, to: &Commit, cx: &mut Context<Self>) -> Div {
+        let side = |name: &'static str, commit: &Commit, cx: &mut Context<Self>| {
+            let id = commit.id;
+            field(name, cx)
+                .child(
+                    Button::new(name)
+                        .link()
+                        .xsmall()
+                        .h_6()
+                        .px_0()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .label(id.short())
+                        .accessibility_label(format!("Show the commit {}", id.short()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_page(Destination::Commit(id), cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(commit.subject.clone())),
+                )
+        };
+        v_flex().gap_3().child(title("Compare two commits")).child(
+            v_flex()
+                .text_size(BODY)
+                .child(side("From", from, cx))
+                .child(side("To", to, cx)),
+        )
+    }
+
+    fn show_page(&self, destination: Destination, cx: &mut Context<Self>) {
+        self.model
+            .update(cx, |model, cx| model.show(destination, cx));
+    }
+
+    fn render_files(&self, cx: &mut Context<Self>) -> AnyElement {
+        let count = self.files.len();
+        let heading = h_flex()
+            .flex_none()
+            .h_8()
+            .px_4()
+            .gap_2()
+            .justify_between()
+            .child(caption(
+                match count {
+                    0 => "No file changed".to_owned(),
+                    _ => format!("{} changed", format::count(count, "file")),
+                },
+                cx,
+            ))
+            .when(count > 0, |this| {
+                this.child(files::changed_lines(files::total(&self.files), cx))
+            });
+        let list = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                uniform_list("files", count, cx.processor(Self::render_file_rows))
+                    .size_full()
+                    .track_scroll(&self.scroll),
+            )
+            .child(Scrollbar::vertical(&self.scroll));
+        self.focusable(cx)
+            .size_full()
+            .flex()
+            .flex_col()
+            .role(Role::List)
+            .aria_label("Changed files")
+            .child(heading)
+            .when(count > 0, |this| this.child(list))
+            .into_any_element()
+    }
+
+    /// Returns the container that receives the keys of the list.
+    fn focusable(&self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        div()
+            .id("details")
+            .track_focus(&self.focus)
+            .key_context(LIST_CONTEXT)
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.select(0, cx)))
+            .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
+                this.select(this.files.len().saturating_sub(1), cx);
+            }))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                this.set_expanded(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyRow, window, cx| {
+                if let Some(file) = this.selected.and_then(|index| this.files.get(index)) {
+                    copy_path(&file.path, window, cx);
+                }
+            }))
+    }
+
+    fn render_file_rows(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        range
+            .map(|index| {
+                let file = &self.files[index];
+                let menu = self.file_menu(file);
+                ListItem::new(("file", index))
+                    .role(Role::ListItem)
+                    .accessibility_label(files::description(file))
+                    .selected(self.selected == Some(index))
+                    // The element with the menu does not stretch the row.
+                    .w_full()
+                    .h(px(FILE_HEIGHT))
+                    .py_0()
+                    .px_4()
+                    .child(div().h(px(FILE_HEIGHT)).child(files::row(file, cx)))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.select(index, cx);
+                        if event.click_count() > 1 {
+                            this.set_expanded(true, window, cx);
+                        }
+                    }))
+                    .context_menu(move |popup, _, _| menu(popup))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Returns a function that fills the menu of a file.
+    fn file_menu(&self, file: &FileSummary) -> impl Fn(PopupMenu) -> PopupMenu + use<> {
+        let model = self.model.clone();
+        let path = file.path.clone();
+        // A deleted file has no lines in the commit.
+        let revision = match self.subject {
+            Subject::Commit(id) | Subject::Range { to: id, .. } => Some(id),
+            _ => None,
+        };
+        let has_lines = file.kind != ChangeKind::Deleted && file.lines.is_some();
+        move |menu| {
+            let show = |label: &'static str, destination: Destination| {
+                let model = model.clone();
+                PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    show_page(&model, destination.clone(), cx);
+                })
+            };
+            let blame = Destination::Blame(path.clone(), revision);
+            let path = path.clone();
+            menu.item(show(
+                "Show file history",
+                Destination::FileHistory(path.clone()),
+            ))
+            .item(show("Blame", blame).disabled(!has_lines))
+            .separator()
+            .item(
+                PopupMenuItem::new("Copy path")
+                    .on_click(move |_, window, cx| copy_path(&path, window, cx)),
+            )
+        }
+    }
+
+    fn render_diff(&self, cx: &mut Context<Self>) -> AnyElement {
+        let file = self.selected.and_then(|index| self.files.get(index));
+        let Some(file) = file else {
+            return div()
+                .size_full()
+                .child(self.diff.clone())
+                .into_any_element();
+        };
+        let expand = icon_button(
+            "expand",
+            IconName::Maximize2,
+            "Expand the difference (Return)",
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.set_expanded(true, window, cx)));
+        v_flex()
+            .size_full()
+            .child(
+                bar()
+                    .pl_4()
+                    .pr_2()
+                    .child(path_text(&file.path).flex_1())
+                    .child(expand),
+            )
+            .child(div().flex_1().min_h_0().child(self.diff.clone()))
+            .into_any_element()
+    }
+
+    /// Shows the difference in the whole page.
+    fn render_expanded(&self, index: usize, file: &FileSummary, cx: &mut Context<Self>) -> Div {
+        let count = self.files.len();
+        let subject = match &self.content {
+            Some(Content::Commit(details)) => details.commit.subject.clone(),
+            Some(Content::Range { from, to }) => {
+                format!("{} to {}", from.id.short(), to.id.short())
+            }
+            None => String::new(),
+        };
+        let position = format!("{} of {count}", index + 1);
+        v_flex()
+            .size_full()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.set_expanded(false, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                bar()
+                    .px_2()
+                    .child(
+                        icon_button("collapse", IconName::ArrowLeft, "Back to the commits (Esc)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_expanded(false, window, cx);
+                            })),
+                    )
+                    .child(path_text(&file.path).flex_none().max_w(relative(0.5)))
+                    .children(file.lines.map(|lines| files::changed_lines(lines, cx)))
+                    .child(caption(subject, cx).flex_1().min_w_0().truncate())
+                    .child(caption(position, cx).flex_none())
+                    .child(
+                        icon_button("previous-file", IconName::ChevronUp, "Previous file")
+                            .disabled(index == 0)
+                            .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
+                    )
+                    .child(
+                        icon_button("next-file", IconName::ChevronDown, "Next file")
+                            .disabled(index + 1 == count)
+                            .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(self.diff.clone()))
+    }
+
+    fn render_placeholder(&self, cx: &App) -> Div {
+        if let Some(error) = &self.error {
+            return Placeholder::new(IconName::CircleAlert, "Git cannot show the commit")
+                .explanation(error.clone())
+                .render(cx);
+        }
+        match self.subject {
+            Subject::Nothing => {
+                Placeholder::new(IconName::GitCommitHorizontal, "No commit is selected").render(cx)
+            }
+            Subject::Many(count) => Placeholder::new(
+                IconName::GitCommitHorizontal,
+                format!("{} are selected", format::count(count, "commit")),
+            )
+            .explanation("Select one commit to see its changes, or two commits to compare them.")
+            .render(cx),
+            Subject::Commit(_) | Subject::Range { .. } => reading("Reading the commit…", cx),
+        }
+    }
+}
+
+fn title(text: &str) -> Div {
+    div()
+        .text_size(TITLE)
+        .line_height(relative(1.35))
+        .font_semibold()
+        .child(SharedString::from(text.to_owned()))
+}
+
+/// Returns a row with a name. The caller adds the value.
+fn field(name: &'static str, cx: &App) -> Div {
+    h_flex()
+        .min_h_6()
+        .min_w_0()
+        .gap_2()
+        .child(caption(name, cx).flex_none().w(FIELD_WIDTH))
+}
+
+/// Shows a person, and below the time of the work.
+fn person(name: &'static str, person: &Person, time: i64, cx: &App) -> Div {
+    let email = caption(person.email.clone(), cx).min_w_0().truncate();
+    let person = div()
+        .flex_none()
+        .child(SharedString::from(person.name.clone()));
+    field(name, cx).items_start().py_0p5().child(
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(h_flex().gap_2().child(person).child(email))
+            .child(caption(format::date_time(time), cx)),
+    )
+}
+
+/// Returns the bar above a difference. The difference has its own border.
+fn bar() -> Div {
+    h_flex().flex_none().h_10().gap_2()
+}
+
+fn path_text(path: &Path) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(BODY)
+        .font_medium()
+        .child(path.display().to_string())
+}
+
+fn copy_path(path: &Path, window: &mut Window, cx: &mut App) {
+    copy(path.display().to_string(), "the path", window, cx);
+}
+
+fn show_page(model: &gpui_kit::Entity<RepositoryModel>, destination: Destination, cx: &mut App) {
+    model.update(cx, |model, cx| model.show(destination, cx));
+}
+
+impl Render for Details {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self
+            .selected
+            .and_then(|index| Some((index, self.files.get(index)?)));
+        if let Some((index, file)) = selected.filter(|_| self.is_expanded) {
+            return self.render_expanded(index, file, cx).into_any_element();
+        }
+        let message = match &self.content {
+            Some(Content::Commit(details)) => self.render_commit(details, cx),
+            Some(Content::Range { from, to }) => self.render_range(from, to, cx),
+            None => {
+                let placeholder = self.render_placeholder(cx);
+                return self
+                    .focusable(cx)
+                    .size_full()
+                    .child(placeholder)
+                    .into_any_element();
+            }
+        };
+        let files = resizable_panel()
+            .size(px(FILES_HEIGHT))
+            .size_range(px(FILES_HEIGHTS.0)..px(FILES_HEIGHTS.1))
+            .child(self.render_files(cx));
+        v_flex()
+            .size_full()
+            .child(
+                div()
+                    .id("message-area")
+                    .flex_none()
+                    .max_h(relative(MESSAGE_SHARE))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.message_scroll)
+                    .p_4()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(message)
+                    .vertical_scrollbar(&self.message_scroll),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_resizable("commit")
+                        .child(files)
+                        .child(resizable_panel().child(self.render_diff(cx))),
+                ),
+            )
+            .into_any_element()
+    }
+}
