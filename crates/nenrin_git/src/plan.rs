@@ -339,7 +339,7 @@ impl Repository {
 
     /// Lists the untracked files that Git does not ignore. A repository in a
     /// folder has a slash at the end.
-    fn untracked_files(&self) -> Result<Vec<u8>, Error> {
+    pub(crate) fn untracked_files(&self) -> Result<Vec<u8>, Error> {
         self.call(["ls-files", "--others", "--exclude-standard", "-z"])
             .output()
     }

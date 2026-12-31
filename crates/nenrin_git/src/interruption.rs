@@ -1,6 +1,7 @@
 //! The operation that Git interrupted, and that waits for the user.
 
 use std::{
+    collections::BTreeSet,
     fs,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     io,
@@ -195,7 +196,7 @@ impl Repository {
         }
         // Without these changes, Git accepts no other changes in the files that it writes.
         match self.autostash()? {
-            Some(id) => self.contains_changes(id, before),
+            Some(id) => self.contains_changes(id, before, &BTreeSet::new()),
             None => Ok(true),
         }
     }

@@ -507,6 +507,88 @@ fn a_later_stash_with_the_message_of_git_stays() {
     assert_eq!(test.git(&["stash", "list", "--format=%H"]), later);
 }
 
+fn save_stash(includes_untracked: bool) -> Operation {
+    Operation::SaveStash {
+        message: "Saved".to_owned(),
+        includes_untracked,
+    }
+}
+
+/// The commit, the index, and the tracked files are equal in both stashes. Only the parent
+/// with the untracked files differs.
+#[test]
+fn a_later_stash_of_untracked_files_stays() {
+    let changes = [
+        ("another file", "later.txt", "later\n"),
+        ("another version", "untracked.txt", "later\n"),
+        ("the same content", "untracked.txt", "untracked\n"),
+        ("a tracked file", "kept.txt", "later\n"),
+    ];
+    for (name, path, content) in changes {
+        for has_tracked_changes in [false, true] {
+            println!("{name}, {has_tracked_changes}");
+            let test = two_branches();
+            let repository = test.repository();
+            test.write("untracked.txt", "untracked\n");
+            if has_tracked_changes {
+                test.write("main.txt", "work\n");
+            }
+            let before = state(repository);
+            test.perform_unrecorded(&save_stash(true));
+            if has_tracked_changes {
+                test.write("main.txt", "work\n");
+            }
+            test.write(path, content);
+            let message = "--message=Later";
+            test.git(&["stash", "push", "--include-untracked", message]);
+            let later = test.git(&["stash", "list", "--max-count=1", "--format=%H %gs"]);
+            undo(repository).unwrap();
+            assert_eq!(test.git(&["stash", "list", "--format=%H %gs"]), later);
+            test.git(&["stash", "drop"]);
+            pretty_assert(&state(repository), &before);
+        }
+    }
+}
+
+#[test]
+fn a_later_stash_of_only_untracked_files_is_not_the_result() {
+    let test = two_branches();
+    let repository = test.repository();
+    test.write("main.txt", "work\n");
+    let before = state(repository);
+    test.perform_unrecorded(&save_stash(false));
+    test.write("main.txt", "work\n");
+    test.write("later.txt", "later\n");
+    test.git(&["stash", "push", "--include-untracked", "--message=Later"]);
+    undo(repository).unwrap();
+    let stashes = test.git(&["stash", "list", "--format=%gs"]);
+    assert_eq!(stashes, "On main: Later");
+    test.git(&["stash", "drop"]);
+    pretty_assert(&state(repository), &before);
+}
+
+#[test]
+fn an_undo_does_not_return_a_stash_that_the_user_deleted() {
+    for (deleted, rest) in [
+        ("stash@{0}", "On main: Stash 2\nOn main: Stash 1"),
+        ("stash@{1}", "On main: Stash 3\nOn main: Stash 2"),
+    ] {
+        println!("{deleted}");
+        let test = two_branches();
+        let repository = test.repository();
+        for number in 1..=3 {
+            test.write("kept.txt", format!("{number}\n"));
+            let message = format!("--message=Stash {number}");
+            test.git(&["stash", "push", &message]);
+        }
+        let id = test.tip("stash@{1}");
+        test.perform_unrecorded(&Operation::ApplyStash { id, drops: true });
+        test.git(&["stash", "drop", deleted]);
+        undo(repository).unwrap();
+        assert_eq!(test.git(&["stash", "list", "--format=%gs"]), rest);
+    }
+}
+
 #[test]
 fn a_discard_stays_in_the_list_after_a_later_change() {
     let test = two_branches();

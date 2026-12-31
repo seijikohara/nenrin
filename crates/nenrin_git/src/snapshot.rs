@@ -407,9 +407,14 @@ impl Repository {
         index.write_tree()
     }
 
-    /// Returns whether a stash contains the uncommitted changes of a snapshot. The stash can
-    /// leave out the untracked files.
-    pub(crate) fn contains_changes(&self, stash: Oid, before: &Snapshot) -> Result<bool, Error> {
+    /// Returns whether a stash contains the uncommitted changes of a snapshot. `untracked`
+    /// are the untracked files that belong into the stash.
+    pub(crate) fn contains_changes(
+        &self,
+        stash: Oid,
+        before: &Snapshot,
+        untracked: &BTreeSet<PathBuf>,
+    ) -> Result<bool, Error> {
         let (Some(index), Some(files)) = (&before.index, before.files) else {
             return Ok(false);
         };
@@ -423,6 +428,17 @@ impl Repository {
             _ => return Ok(false),
         };
         if self.resolve(&format!("{staged}^{{tree}}"))? != index.tree {
+            return Ok(false);
+        }
+        // The untracked files are in another parent. A stash without such files has none.
+        let has_untracked = match parents.get(2) {
+            Some(id) => self
+                .changes_between(*id, files)?
+                .iter()
+                .all(|(path, (stashed, _))| stashed.is_none() && !untracked.contains(path)),
+            None => untracked.is_empty(),
+        };
+        if !has_untracked {
             return Ok(false);
         }
         let mut different = self.changes_between(stash, files)?;

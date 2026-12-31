@@ -27,11 +27,13 @@ use crate::{
 use content::{Content, Progress};
 use names::NameChange;
 use rest::Rest;
+use stashes::StashChange;
 use trace::{ReflogEntry, Trace};
 
 mod content;
 mod names;
 mod rest;
+mod stashes;
 mod trace;
 
 /// The file with the number of the Git process that runs an operation.
@@ -49,6 +51,7 @@ pub(crate) struct Running {
     sources: Vec<Oid>,
     contents: Vec<Content>,
     names: NameChange,
+    stashes: StashChange,
     rename: Option<(String, String)>,
     trace: Trace,
     /// The position before the run. It differs from [`Attempt::before`] in a later step of
@@ -190,6 +193,7 @@ impl Repository {
             sources: plan.sources.clone(),
             contents,
             names: self.name_change(operation, plan, is_rebase)?,
+            stashes: self.stash_change(operation, before)?,
             rename: operation.rename(),
             trace: self.trace(operation, plan, before, &start, rest)?,
             head: start.head,
@@ -506,23 +510,6 @@ impl Repository {
             has_returned: can_end && later.iter().any(returns),
             is_over: can_end && rest.any(|entry| !returns(entry)),
         })
-    }
-
-    /// Removes the stashes that the operation cannot have created.
-    fn remove_later_stashes(&self, running: &Running, after: &mut Snapshot) -> Result<(), Error> {
-        let before = &running.attempt.before;
-        let mut later = BTreeSet::new();
-        for stash in &after.stashes {
-            let is_possible = !running.can_wait || stash.message == AUTOSTASH_MESSAGE;
-            let is_known = before.stashes.iter().any(|other| other.id == stash.id)
-                || running.autostash == Some(stash.id)
-                || is_possible && self.contains_changes(stash.id, before)?;
-            if !is_known {
-                later.insert(stash.id);
-            }
-        }
-        after.stashes.retain(|stash| !later.contains(&stash.id));
-        Ok(())
     }
 
     /// Returns what an operation changed before it ended together with the app.
