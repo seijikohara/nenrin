@@ -423,7 +423,7 @@ impl Repository {
 
     /// Combines the changes in two trees or commits that both started at `base`. The result
     /// has the format of [`Self::merged_tree`].
-    fn combined_tree(
+    pub(super) fn combined_tree(
         &self,
         base: Oid,
         ours: Oid,
@@ -485,7 +485,11 @@ impl Repository {
     }
 
     /// Lists the commits that a rebase applies again.
-    fn rebased_commits(&self, onto: Option<Oid>, head: Option<Oid>) -> Result<Vec<Oid>, Error> {
+    pub(super) fn rebased_commits(
+        &self,
+        onto: Option<Oid>,
+        head: Option<Oid>,
+    ) -> Result<Vec<Oid>, Error> {
         let Some(head) = head else {
             return Ok(Vec::new());
         };
@@ -500,7 +504,7 @@ impl Repository {
 
     /// Returns commits with their first parents. The oldest commit of a shallow clone has
     /// no parent.
-    fn with_parents(&self, ids: &[Oid]) -> Result<Vec<(Oid, Option<Oid>)>, Error> {
+    pub(super) fn with_parents(&self, ids: &[Oid]) -> Result<Vec<(Oid, Option<Oid>)>, Error> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }

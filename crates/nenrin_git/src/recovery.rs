@@ -239,7 +239,7 @@ impl Repository {
             return Ok(true);
         }
         // Git moves the branch before it deletes the name of the other commit.
-        let (own, later) = self.entries_since(&running.trace, running.head.commit)?;
+        let (own, later) = self.entries_since(running)?;
         let last = own
             .last()
             .filter(|_| later.is_empty() && end.start.is_none());
@@ -492,7 +492,7 @@ impl Repository {
         after: &mut Snapshot,
     ) -> Result<Movement, Error> {
         let original = &running.attempt.before.head;
-        let (own, later) = self.entries_since(&running.trace, running.head.commit)?;
+        let (own, later) = self.entries_since(running)?;
         let returns = |entry: &ReflogEntry| entry.returns_to(original.commit);
         let last = own.last().filter(|_| !later.iter().any(returns));
         let commit = match last {

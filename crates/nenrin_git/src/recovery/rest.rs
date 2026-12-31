@@ -9,15 +9,13 @@ use std::{
 use crate::{
     Error, Oid, Repository,
     interruption::{Interruption, InterruptionKind, read_if_exists},
-    snapshot::parse_paths,
+    snapshot::{TemporaryIndex, parse_paths},
 };
 
 /// The file with the commits that Git still copies or reverses.
 const SEQUENCE_FILE: &str = "sequencer/todo";
 /// The folder with the patches that Git applies.
-const PATCH_FOLDER: &str = "rebase-apply";
-/// The start of the line with the subject in the output of `git mailinfo`.
-const SUBJECT_START: &str = "Subject: ";
+pub(super) const PATCH_FOLDER: &str = "rebase-apply";
 
 /// What an interrupted operation still does.
 pub(super) enum Rest {
@@ -44,7 +42,11 @@ pub(super) struct Source {
 /// The patches from emails that Git applies.
 pub(super) struct Patches {
     /// The first patch waits for the user.
-    pub subjects: Vec<String>,
+    pub patches: Vec<Vec<u8>>,
+    /// The options for `git apply`.
+    pub options: Vec<String>,
+    /// Whether Git combines the versions of a file if it cannot apply a patch.
+    pub combines_versions: bool,
     pub paths: BTreeSet<PathBuf>,
 }
 
@@ -111,18 +113,15 @@ impl Repository {
         let number = |name: &str| Ok::<_, Error>(text(name)?.trim().parse().unwrap_or(0));
         let (next, last): (usize, usize) = (number("next")?, number("last")?);
         let output = tempfile::tempdir()?;
-        let (mut subjects, mut patches) = (Vec::new(), Vec::new());
+        let mut patches = Vec::new();
         for number in next..=last {
-            let (subject, patch) =
-                self.read_email(&folder.join(format!("{number:04}")), output.path())?;
-            subjects.push(subject);
-            patches.extend(patch);
+            patches.push(self.read_email(&folder.join(format!("{number:04}")), output.path())?);
         }
         // The user can select another folder for the files. Git quotes each option.
         let options = text("apply-opt")?;
         let options: Vec<_> = options.split('\'').skip(1).step_by(2).collect();
         let call = self.call(["apply", "--numstat", "-z", "--whitespace=nowarn"]);
-        let numbers = match call.args(options).input(patches).output() {
+        let numbers = match call.args(&options).input(patches.concat()).output() {
             // An email can contain no patch. The user then leaves it out.
             Err(Error::Command { .. }) => Vec::new(),
             result => result?,
@@ -131,23 +130,48 @@ impl Repository {
         let paths = numbers.split_inclusive(|byte| *byte == 0);
         let paths = paths.filter_map(|record| record.splitn(3, |byte| *byte == b'\t').nth(2));
         Ok(Patches {
-            subjects,
+            patches,
+            options: options.into_iter().map(str::to_owned).collect(),
+            combines_versions: text("threeway")?.trim() == "t",
             paths: parse_paths(&paths.collect::<Vec<_>>().concat()),
         })
     }
 
-    /// Returns the subject and the patch in an email. `folder` is for temporary files.
-    fn read_email(&self, email: &Path, folder: &Path) -> Result<(String, Vec<u8>), Error> {
+    /// Returns the patch in an email. `folder` is for temporary files.
+    fn read_email(&self, email: &Path, folder: &Path) -> Result<Vec<u8>, Error> {
         let (message, patch) = (folder.join("message"), folder.join("patch"));
-        let headers = self
-            .call(["mailinfo"])
+        self.call(["mailinfo"])
             .args([&message, &patch])
             .input(read_if_exists(email)?.unwrap_or_default())
-            .text()?;
-        let subject = headers
-            .lines()
-            .find_map(|line| line.strip_prefix(SUBJECT_START));
-        Ok((subject.unwrap_or_default().to_owned(), fs::read(&patch)?))
+            .output()?;
+        Ok(fs::read(&patch)?)
+    }
+
+    /// Applies the next patches to the tree `files`, like `git am`. Returns the tree after
+    /// each patch until the first one with a conflict.
+    pub(super) fn trees_after_patches(
+        &self,
+        patches: &Patches,
+        files: Oid,
+    ) -> Result<Vec<Oid>, Error> {
+        let index = TemporaryIndex::from_tree(self, files)?;
+        let mut trees = Vec::new();
+        for patch in patches.patches.iter().skip(1) {
+            let apply = |arguments: &[&str]| {
+                let call = index.call(arguments.iter().copied()).args(&patches.options);
+                match call.input(patch.clone()).output() {
+                    Err(Error::Command { .. }) => Ok(false),
+                    result => result.map(|_| true),
+                }
+            };
+            let is_applied = apply(&["apply", "--cached"])?
+                || patches.combines_versions && apply(&["apply", "--cached", "--3way"])?;
+            if !is_applied {
+                break;
+            }
+            trees.push(index.write_tree()?);
+        }
+        Ok(trees)
     }
 }
 

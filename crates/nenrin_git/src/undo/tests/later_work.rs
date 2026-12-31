@@ -2,6 +2,7 @@
 //! its next start. An undo keeps the later work, or it changes nothing.
 
 use super::{
+    patches::{apply, with_patches},
     recovery::{newest, refusal},
     *,
 };
@@ -141,25 +142,106 @@ fn a_later_rebase_that_waits_is_separate() {
 
 #[test]
 fn a_commit_of_the_user_during_a_rebase_is_later_work() {
-    let endings: [&[&[&str]]; 2] = [
-        &[&["-c", "core.editor=true", "rebase", "--continue"]],
-        &[
-            &["commit", "--message", "By hand"],
-            &["rebase", "--continue"],
-        ],
-    ];
-    for commands in endings {
+    const CONTINUE: &[&str] = &["-c", "core.editor=true", "rebase", "--continue"];
+    const COMMIT: &[&str] = &["commit", "--message", "By hand"];
+    for (backend, commands) in [
+        ("merge", &[CONTINUE][..]),
+        ("merge", &[COMMIT, CONTINUE]),
+        ("apply", &[CONTINUE]),
+        ("apply", &[COMMIT, &["rebase", "--skip"]]),
+    ] {
+        for has_step in [false, true] {
+            println!("{backend}, {commands:?}, {has_step}");
+            let test = conflicting_branches();
+            let repository = test.repository();
+            if has_step {
+                test.commit_file("more.txt", "main\n", "Add a file");
+            }
+            test.commit_file("second.txt", "second\n", "Continue on main");
+            test.git(&["config", "rebase.backend", backend]);
+            let rebase = rebase_onto(repository, "feature");
+            let path = if has_step {
+                interrupted(repository, &rebase);
+                resolve(&test, "resolved\n");
+                // Git stops again at the second commit.
+                test.perform_unrecorded(&proceed(repository));
+                "more.txt"
+            } else {
+                test.perform_unrecorded(&rebase);
+                "file.txt"
+            };
+            test.write(path, "by hand\n");
+            test.git(&["add", path]);
+            for command in commands {
+                test.git(command);
+            }
+            let text = refusal(repository);
+            assert!(text.starts_with("The branch main"), "{text}");
+            assert_eq!(test.read(path).as_deref(), Some("by hand\n"));
+        }
+    }
+}
+
+#[test]
+fn the_commits_of_a_rebase_with_patches_belong_to_it() {
+    for has_step in [false, true] {
+        println!("{has_step}");
         let test = conflicting_branches();
         let repository = test.repository();
-        test.perform_unrecorded(&rebase_onto(repository, "feature"));
-        test.write("file.txt", "by hand\n");
-        test.git(&["add", "file.txt"]);
-        for command in commands {
-            test.git(command);
+        test.git(&["config", "rebase.backend", "apply"]);
+        if !has_step {
+            test.git(&["reset", "--hard", "main~1"]);
         }
-        let text = refusal(repository);
-        assert!(text.starts_with("The branch main"), "{text}");
-        assert_eq!(test.read("file.txt").as_deref(), Some("by hand\n"));
+        test.commit_file("second.txt", "second\n", "Continue on main");
+        test.commit_file("third.txt", "third\n", "Complete the work");
+        test.write("other.txt", "work\n");
+        let before = state(repository);
+        let rebase = rebase_onto(repository, "feature");
+        if has_step {
+            interrupted(repository, &rebase);
+            resolve(&test, "resolved\n");
+            test.perform_unrecorded(&proceed(repository));
+        } else {
+            test.perform_unrecorded(&rebase);
+        }
+        assert!(newest(repository).is_unfinished);
+        check_steps(repository, &before);
+    }
+}
+
+/// Git writes the same entry for its own commits and for the ones of the user.
+#[test]
+fn a_patch_that_the_user_resolved_is_later_work() {
+    for is_by_hand in [false, true] {
+        println!("{is_by_hand}");
+        let (test, folder) = with_patches();
+        let repository = test.repository();
+        if is_by_hand {
+            // The second patch adds the same file.
+            test.commit_file("extra.txt", "main\n", "Add the same file");
+        }
+        let before = state(repository);
+        apply(repository, &folder);
+        test.write("shared.txt", "resolved\n");
+        done(
+            repository,
+            &resolution(repository, &["shared.txt"], Side::Edited),
+        );
+        test.perform_unrecorded(&proceed(repository));
+        if is_by_hand {
+            for content in ["by hand\n", "again\n"] {
+                test.write("extra.txt", content);
+                test.git(&["add", "extra.txt"]);
+                let call = repository.call(["am", "--continue"]);
+                let _ = call.output();
+            }
+            assert_eq!(repository.interruption().unwrap(), None);
+            let text = refusal(repository);
+            assert!(text.starts_with("The branch main"), "{text}");
+        } else {
+            assert!(newest(repository).is_unfinished);
+            check_steps(repository, &before);
+        }
     }
 }
 
