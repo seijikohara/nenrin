@@ -811,9 +811,91 @@ fn the_edits_stay_while_the_page_shows_another_file(cx: &mut TestAppContext) {
     // The next conflict in the same file starts with its own text.
     scene.click("abort");
     scene.click("perform");
+    assert!(
+        !scene.has("copy-kept-text"),
+        "the user knows about the loss"
+    );
     merge(&mut scene);
     scene.click(("file", 1_usize));
     assert_eq!(result(&mut scene), None);
+}
+
+/// Starts a rebase of `feature` onto `main`.
+fn rebase(scene: &mut Scene<'_>) {
+    let model = scene.model.clone();
+    scene.act(|_, cx| {
+        model.update(cx, |model, cx| {
+            let onto = "main".to_owned();
+            let head = model.snapshot().unwrap().status.head.clone();
+            model.perform(Operation::Rebase { onto, head }, cx);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn a_text_does_not_enter_the_next_conflict(cx: &mut TestAppContext) {
+    let test = branches();
+    test.git(&["switch", "feature"]);
+    test.commit_file("a.txt", "start\nfour\nend\n", "Write four");
+    let mut scene = Scene::open(&test, cx);
+    rebase(&mut scene);
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    assert!(!scene.has("copy-kept-text"), "the conflict is open");
+    scene.click("skip");
+    scene.click("perform");
+    // The second commit has another conflict in the same file.
+    assert_eq!(scene.files(), ["Conflicts a.txt"]);
+    assert_eq!(result(&mut scene), None);
+    scene.click("copy-kept-text");
+    let copied = scene.cx.read_from_clipboard().unwrap();
+    assert_eq!(copied.text().as_deref(), Some("mine\n"));
+    scene.click("edit-result");
+    let conflict = test.read("a.txt").unwrap();
+    assert_eq!(result(&mut scene).as_deref(), Some(&*conflict));
+    write_result(&mut scene, "second\n");
+    scene.refresh();
+    assert_eq!(result(&mut scene).as_deref(), Some("second\n"));
+
+    scene.click("discard-kept-text");
+    scene.press("enter");
+    assert!(scene.has("copy-kept-text"), "the first focus is on Cancel");
+    scene.click("discard-kept-text");
+    scene.click("perform");
+    assert!(!scene.has("copy-kept-text"));
+    assert_eq!(result(&mut scene).as_deref(), Some("second\n"));
+}
+
+#[gpui_kit::test]
+fn a_text_stays_after_another_app_ends_the_conflict(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    test.write("a.txt", "theirs\n");
+    test.git(&["add", "a.txt"]);
+    scene.refresh();
+    assert_eq!(scene.files(), ["Staged a.txt"]);
+    assert!(scene.has("copy-kept-text"));
+    // The notice stays after the end of the operation.
+    scene.click("continue");
+    assert!(scene.files().is_empty());
+    scene.click("discard-kept-text");
+    scene.click("perform");
+    assert!(!scene.has("copy-kept-text"));
+}
+
+#[gpui_kit::test]
+fn an_abort_in_a_terminal_keeps_the_text(cx: &mut TestAppContext) {
+    let test = branches();
+    let mut scene = Scene::open(&test, cx);
+    merge(&mut scene);
+    scene.click("edit-result");
+    write_result(&mut scene, "mine\n");
+    test.git(&["merge", "--abort"]);
+    scene.refresh();
+    assert!(scene.has("copy-kept-text"));
 }
 
 #[gpui_kit::test]
@@ -1044,14 +1126,7 @@ fn a_rebase_can_leave_out_a_commit(cx: &mut TestAppContext) {
     let test = branches();
     test.git(&["switch", "feature"]);
     let mut scene = Scene::open(&test, cx);
-    let model = scene.model.clone();
-    scene.act(|_, cx| {
-        model.update(cx, |model, cx| {
-            let onto = "main".to_owned();
-            let head = model.snapshot().unwrap().status.head.clone();
-            model.perform(Operation::Rebase { onto, head }, cx);
-        });
-    });
+    rebase(&mut scene);
     assert_eq!(scene.files(), ["Conflicts a.txt"]);
     scene.click("skip");
     scene.press("enter");

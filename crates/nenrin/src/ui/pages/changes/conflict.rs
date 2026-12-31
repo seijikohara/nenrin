@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     assets::IconName,
-    drafts::EditedResult,
+    drafts::{ConflictId, EditedResult},
     format,
     model::RepositoryModel,
     settings::Settings,
@@ -83,6 +83,8 @@ pub struct ConflictView {
     model: Entity<RepositoryModel>,
     versions: Versions,
     path: PathBuf,
+    /// The versions in the index. A view shows only one conflict.
+    conflict: ConflictId,
     /// The number of the latest reading. Older results are outdated.
     revision: u64,
     content: Content,
@@ -163,6 +165,7 @@ impl ConflictView {
     pub fn new(
         model: Entity<RepositoryModel>,
         change: &Change,
+        conflict: ConflictId,
         versions: Versions,
         list: FocusHandle,
         cx: &mut Context<Self>,
@@ -177,6 +180,7 @@ impl ConflictView {
             model,
             versions,
             path: change.path.clone(),
+            conflict,
             revision: 0,
             content: Content::Reading,
             state,
@@ -198,6 +202,11 @@ impl ConflictView {
             self.content = Content::Reading;
         }
         self.read(change, cx);
+    }
+
+    /// Returns the conflict that the view shows.
+    pub const fn conflict(&self) -> &ConflictId {
+        &self.conflict
     }
 
     /// Shows a text that the user wrote before.
@@ -232,7 +241,12 @@ impl ConflictView {
             _ => original.clone(),
         };
         let text = result::for_editor(&text);
-        self.open_editor(EditedResult { original, text }, true, window, cx);
+        let result = EditedResult {
+            conflict: Some(self.conflict),
+            original,
+            text,
+        };
+        self.open_editor(result, true, window, cx);
         self.focus_handle(cx).focus(window, cx);
     }
 

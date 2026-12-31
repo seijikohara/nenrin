@@ -1,5 +1,7 @@
 //! The state above the page while an operation waits for the user.
 
+use std::path::PathBuf;
+
 use gpui_kit::{
     Context, IntoElement, ParentElement as _, Styled as _, Window,
     component::{
@@ -144,8 +146,7 @@ impl ChangesPage {
     fn confirm_abort(&self, abort: Operation, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm(
             Style::new("Abort the operation?", "Abort"),
-            "Git restores the state before the operation. The conflicts that you resolved are \
-             lost.",
+            &effect_of_abort(&self.unsaved_results(cx)),
             abort,
             window,
             cx,
@@ -193,6 +194,46 @@ impl ChangesPage {
             &self.model,
             window,
             cx,
+        );
+    }
+}
+
+/// Describes what an abort changes. `unsaved` are the files with an edited text that the
+/// user did not save.
+fn effect_of_abort(unsaved: &[PathBuf]) -> String {
+    let texts = match unsaved {
+        [] => String::new(),
+        [path] => format!(" Your unsaved text for {} is also lost.", path.display()),
+        paths => format!(
+            " Your unsaved texts for {} are also lost.",
+            format::count(paths.len(), "file")
+        ),
+    };
+    format!(
+        "Git restores the state before the operation. The conflicts that you resolved are \
+         lost.{texts}"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_abort_names_the_texts_that_it_discards() {
+        let end = |paths: &[&str]| {
+            let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            let effect = effect_of_abort(&paths);
+            effect.split_once("are lost.").unwrap().1.to_owned()
+        };
+        assert_eq!(end(&[]), "");
+        assert_eq!(
+            end(&["a.txt"]),
+            " Your unsaved text for a.txt is also lost."
+        );
+        assert_eq!(
+            end(&["a.txt", "b.txt"]),
+            " Your unsaved texts for 2 files are also lost."
         );
     }
 }

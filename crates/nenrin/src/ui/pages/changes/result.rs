@@ -24,7 +24,7 @@ use similar::{Algorithm, DiffOp, capture_diff_slices};
 use super::conflict::{Written, footer, library_name, write};
 use crate::{
     actions::{EDITOR_CONTEXT, SaveResult},
-    drafts::EditedResult,
+    drafts::{ConflictId, EditedResult},
     format,
     model::RepositoryModel,
     settings::Settings,
@@ -51,6 +51,8 @@ const NAMED_LINES: usize = 3;
 pub struct ResultEditor {
     model: Entity<RepositoryModel>,
     path: PathBuf,
+    /// The conflict that the text resolves.
+    conflict: Option<ConflictId>,
     /// The content of the file on the disk when the user started.
     original: String,
     /// The text without the changes of the user. `None` means that the user wrote the
@@ -92,7 +94,11 @@ impl ResultEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let EditedResult { original, text } = result;
+        let EditedResult {
+            conflict,
+            original,
+            text,
+        } = result;
         let text = SharedString::from(text);
         let markers = marker_lines(&text);
         let field = cx.new(|cx| {
@@ -123,6 +129,7 @@ impl ResultEditor {
         Self {
             model,
             path,
+            conflict,
             original,
             initial: is_new.then_some(text),
             field,
@@ -141,6 +148,7 @@ impl ResultEditor {
     /// Returns the text if the user changed it.
     pub fn result(&self, cx: &App) -> Option<EditedResult> {
         self.is_changed.then(|| EditedResult {
+            conflict: self.conflict,
             original: self.original.clone(),
             text: self.text(cx).to_string(),
         })

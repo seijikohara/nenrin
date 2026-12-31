@@ -514,7 +514,8 @@ To write another text:
 4. Click **Mark as resolved**.
 
 - **File format:** Nenrin keeps the line endings, the byte order mark, and the end of the file.
-- **Unsaved text:** Your text stays while the window shows another file, page, or repository, and after you quit. Nenrin discards the text when the conflict ends, for example after **Abort**.
+- **Unsaved text:** Your text stays while the window shows another file, page, or repository, and after you quit. **Abort** asks first, and then discards your text.
+- **Conflicts that end without your text:** **Skip**, **Use the version of …**, or another app can end the conflict before you save. Nenrin then keeps your text and shows a bar at the top. Click **Copy the text** to use the text, or **Discard** to remove it.
 - **Changes of other apps:** If another app changed the file in the meantime, Nenrin asks before it replaces the file.
 - **Other files:** **Edit result** is not available for files that are not UTF-8 text, for links, for submodules, and for files over 1 MiB.
 
@@ -527,7 +528,7 @@ The bar at the top has these buttons:
 | --- | --- |
 | **Continue** | Completes the operation, or goes to the next commit |
 | **Skip** | Leaves out the current commit of a rebase or a cherry-pick, or the current patch. The conflicts that you resolved for the commit or the patch are lost, so Nenrin asks first. |
-| **Abort** | Returns to the state before the operation. Your resolved conflicts are lost, so Nenrin asks first. |
+| **Abort** | Returns to the state before the operation. Your resolved conflicts and your unsaved texts are lost, so Nenrin asks first. |
 | **End the search** | Ends a search with `git bisect`. To continue the search, use `git bisect` in a terminal. |
 
 Another app can also start `git am` to apply patches from emails. If Git stops, the bar shows the current patch, such as **patch 1 of 3**:
@@ -665,7 +666,7 @@ The window uses the light or the dark appearance of macOS.
 | Content | Location |
 | --- | --- |
 | The settings, the list of your last 100 repositories, and the position of the window | `~/Library/Preferences/io.github.seijikohara.nenrin.plist` |
-| The messages that no commit contains yet, and the results of conflicts that you did not save yet | `~/Library/Application Support/Nenrin/drafts.json` |
+| The messages that no commit contains yet, the results of conflicts that you did not save yet, and the texts that Nenrin kept after a conflict | `~/Library/Application Support/Nenrin/drafts.json` |
 | The undo records of a repository | `.git/nenrin/journal.json` in the repository |
 | The undo records of another worktree | `.git/worktrees/<name>/nenrin/journal.json` in the repository |
 | The number of the Git process that runs an operation | The file `git-process` beside `journal.json` |

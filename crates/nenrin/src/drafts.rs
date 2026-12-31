@@ -19,6 +19,10 @@ const FILE: &str = "Library/Application Support/Nenrin/drafts.json";
 /// A text can be confidential, so other users have no access.
 const FOLDER_MODE: u32 = 0o700;
 
+/// The versions of a file with a conflict in the index: the common ancestor, "ours", and
+/// "theirs". Another conflict in the same file has other versions.
+pub type ConflictId = [Option<Oid>; 3];
+
 /// The texts that the user wrote in a worktree.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
@@ -29,14 +33,28 @@ pub struct Draft {
     /// The edited texts for files with conflicts. An older version of the app wrote none.
     #[serde(default)]
     pub results: BTreeMap<PathBuf, EditedResult>,
+    /// The edited texts whose conflicts ended. The user copies or discards them.
+    #[serde(default)]
+    pub kept: Vec<KeptText>,
 }
 
 /// A text that replaces the content of a file with conflicts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditedResult {
+    /// The conflict that the text resolves. An older version of the app did not write it.
+    #[serde(default)]
+    pub conflict: Option<ConflictId>,
     /// The content of the file on the disk when the user started.
     pub original: String,
     /// The text in the editor, which has neither a byte order mark nor carriage returns.
+    pub text: String,
+}
+
+/// An edited text that no conflict needs any more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptText {
+    /// The file that had the conflict.
+    pub path: PathBuf,
     pub text: String,
 }
 
@@ -69,7 +87,10 @@ pub fn file() -> Option<PathBuf> {
 impl Draft {
     /// Returns whether the user wrote no text.
     fn is_empty(&self) -> bool {
-        self.message.trim().is_empty() && self.amended.is_none() && self.results.is_empty()
+        self.message.trim().is_empty()
+            && self.amended.is_none()
+            && self.results.is_empty()
+            && self.kept.is_empty()
     }
 }
 
@@ -210,10 +231,15 @@ mod tests {
             results: BTreeMap::from([(
                 PathBuf::from("src/é.rs"),
                 EditedResult {
+                    conflict: Some([None, Some("2".repeat(40).parse().unwrap()), None]),
                     original: "\u{feff}one\r\n".to_owned(),
                     text: "two\n".to_owned(),
                 },
             )]),
+            kept: vec![KeptText {
+                path: PathBuf::from("a.txt"),
+                text: "three\n".to_owned(),
+            }],
         };
         drafts.set(first, both.clone()).unwrap();
         drafts.set(second, draft("Add a file")).unwrap();

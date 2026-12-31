@@ -360,7 +360,7 @@ impl Shell {
         });
     }
 
-    /// Forgets the message of a commit that succeeded in the background.
+    /// Forgets the texts that an operation in the background used or discarded.
     fn forget_draft(
         &mut self,
         repository: &Repository,
@@ -368,10 +368,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Request::Perform(Operation::Commit {
-            message, amends, ..
-        }) = &report.request
-        else {
+        let Request::Perform(operation) = &report.request else {
             return;
         };
         let root = repository.root();
@@ -379,10 +376,20 @@ impl Shell {
             return;
         };
         let mut draft = draft.clone();
-        if *amends {
-            draft.amended.take_if(|text| text.message.trim() == message);
-        } else if draft.message.trim() == message {
-            draft.message.clear();
+        match operation {
+            Operation::Commit {
+                message,
+                amends: true,
+                ..
+            } => {
+                draft.amended.take_if(|text| text.message.trim() == message);
+            }
+            Operation::Commit { message, .. } if draft.message.trim() == message => {
+                draft.message.clear();
+            }
+            // The user agreed to the loss of the edited results.
+            Operation::Abort { .. } => draft.results.clear(),
+            _ => return,
         }
         self.set_draft(root, draft, window, cx);
     }
@@ -1337,6 +1344,75 @@ mod tests {
         assert!(close(&mut window));
         let drafts = Drafts::open(file);
         assert!(drafts.is_empty(), "the file on the disk has the text");
+    }
+
+    #[gpui_kit::test]
+    fn a_text_of_an_ended_conflict_survives(cx: &mut TestAppContext) {
+        let test = conflict();
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("drafts.json");
+        let mut window = window_with_drafts(&file, &test, cx);
+        window.click("Edit result");
+        window.write_to("Result", "two and three\n");
+        assert!(close(&mut window));
+        test.git(&["merge", "--abort"]);
+
+        for _ in 0..2 {
+            let mut window = window_with_drafts(&file, &test, cx);
+            assert!(window.has("Copy the text"));
+            assert!(close(&mut window));
+            let content = fs::read_to_string(&file).unwrap();
+            assert!(content.contains("two and three"), "{content}");
+        }
+        let mut window = window_with_drafts(&file, &test, cx);
+        window.click("Discard");
+        window.click("Discard text");
+        assert!(!window.has("Copy the text"));
+        assert!(close(&mut window));
+        assert!(Drafts::open(file).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_text_without_a_known_conflict_enters_no_editor(cx: &mut TestAppContext) {
+        let test = conflict();
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("drafts.json");
+        let mut window = window_with_drafts(&file, &test, cx);
+        window.click("Edit result");
+        window.write_to("Result", "two and three\n");
+        assert!(close(&mut window));
+        // An older version of the app did not write the versions of the conflict.
+        let content = fs::read(&file).unwrap();
+        let mut drafts: serde_json::Value = serde_json::from_slice(&content).unwrap();
+        for draft in drafts.as_object_mut().unwrap().values_mut() {
+            let result = draft["results"]["a.txt"].as_object_mut().unwrap();
+            result.remove("conflict");
+        }
+        fs::write(&file, drafts.to_string()).unwrap();
+
+        let mut window = window_with_drafts(&file, &test, cx);
+        assert!(window.has("Copy the text"));
+        assert!(window.has("Edit result"), "the editor is closed");
+    }
+
+    #[gpui_kit::test]
+    fn an_abort_in_the_background_discards_the_text(cx: &mut TestAppContext) {
+        let (test, other) = (conflict(), repository());
+        let mut window = TestWindow::new(test.repository(), cx);
+        window.click("Edit result");
+        window.write_to("Result", "two and three\n");
+        let step = test.repository().status().unwrap().step;
+        let (shell, repository) = (window.shell.clone(), other.repository().clone());
+        window.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.perform(Operation::Abort { step }, cx);
+                shell.install(repository, window, cx);
+            });
+        });
+        window.settle();
+        assert_eq!(test.read("a.txt").unwrap(), "three\n");
+        show(&mut window, &test);
+        assert!(!window.has("Copy the text"));
     }
 
     #[gpui_kit::test]

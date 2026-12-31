@@ -1,7 +1,7 @@
 //! The working trees of a repository.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ops::ControlFlow,
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
@@ -9,8 +9,10 @@ use std::{
 };
 
 use crate::{
-    Commit, Error, Head, InProgress, Oid, Repository, Upstream, git::path_from_bytes,
+    Commit, Error, Head, InProgress, Oid, Repository, Upstream,
+    git::path_from_bytes,
     refs::DefaultBranch,
+    snapshot::{Entry, conflicts},
 };
 
 /// The first words of reflog entries for a new commit on the branch.
@@ -88,6 +90,24 @@ pub enum Merged {
 }
 
 impl Repository {
+    /// Returns the versions of each file with a conflict in this working tree: the common
+    /// ancestor, "ours", and "theirs". A version is `None` if a side has no file. Another
+    /// conflict in the same file has other versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if Git cannot read the index.
+    pub fn conflict_versions(&self) -> Result<BTreeMap<PathBuf, [Option<Oid>; 3]>, Error> {
+        let version = |entries: &[Entry], stage: u8| {
+            let mut entries = entries.iter();
+            entries.find(|entry| entry.stage == stage).map(|it| it.id)
+        };
+        let conflicts = conflicts(&self.unmerged_entries()?).into_iter();
+        Ok(conflicts
+            .map(|(path, entries)| (path, [1, 2, 3].map(|stage| version(&entries, stage))))
+            .collect())
+    }
+
     /// Lists the working trees. The main working tree is the first.
     ///
     /// # Errors
@@ -346,6 +366,7 @@ mod tests {
 
     use super::*;
     use crate::testing::{COMMIT_INTERVAL, FIRST_COMMIT_TIME, TestRepository};
+    use crate::{Control, MergeMode, Operation};
 
     /// Adds a working tree next to the repository.
     fn add(test: &TestRepository, name: &str, arguments: &[&str]) -> PathBuf {
@@ -598,6 +619,40 @@ mod tests {
         test.git(&["merge", "--ff-only", "rebased"]);
         // Git sorts the working trees: merged, moved, rebased, reverted, updated.
         assert_eq!(own_commits(&test), [true, false, true, false, false]);
+    }
+
+    #[test]
+    fn a_conflict_has_the_versions_of_its_file() {
+        let test = TestRepository::new();
+        test.commit_file("a.txt", "one\n", "Add a");
+        test.commit_file("b.txt", "one\n", "Add b");
+        test.git(&["switch", "--create", "feature"]);
+        test.commit_file("a.txt", "two\n", "Change a");
+        test.commit_file("b.txt", "two\n", "Change b");
+        test.git(&["switch", "main"]);
+        test.commit_file("a.txt", "three\n", "Change a");
+        test.git(&["rm", "b.txt"]);
+        test.commit("Remove b");
+        let repository = test.repository();
+        assert!(repository.conflict_versions().unwrap().is_empty());
+        let merge = Operation::Merge {
+            source: "feature".to_owned(),
+            mode: MergeMode::Automatic,
+            head: repository.head().unwrap(),
+        };
+        repository
+            .perform(&merge, &Control::default())
+            .result
+            .unwrap();
+        let id = |name: &str| Some(test.git(&["rev-parse", name]).trim().parse().unwrap());
+        let (base, theirs) = (id("feature~2:a.txt"), id("feature:a.txt"));
+        assert_eq!(
+            repository.conflict_versions().unwrap(),
+            BTreeMap::from([
+                ("a.txt".into(), [base, id("HEAD:a.txt"), theirs]),
+                ("b.txt".into(), [base, None, theirs]),
+            ])
+        );
     }
 
     #[test]

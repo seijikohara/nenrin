@@ -4,6 +4,7 @@ mod banner;
 mod commands;
 mod conflict;
 mod detail;
+mod kept;
 mod list;
 mod message;
 mod result;
@@ -40,8 +41,8 @@ use self::{
 };
 use crate::{
     assets::IconName,
-    drafts::{Draft, EditedResult},
-    model::{RepositoryModel, Request, Snapshot},
+    drafts::{Draft, EditedResult, KeptText},
+    model::{RepositoryEvent, RepositoryModel, Request, Snapshot},
     settings::Settings,
     ui::{
         diff_view::{DiffView, DiffViewEvent},
@@ -81,6 +82,8 @@ pub struct ChangesPage {
     conflicts: HashMap<PathBuf, (Entity<ConflictView>, Subscription)>,
     /// The edited texts from an earlier page. Each one waits for the view of its file.
     results: BTreeMap<PathBuf, EditedResult>,
+    /// The edited texts whose conflicts ended.
+    kept: Vec<KeptText>,
     /// The names of both sides of a conflict. The page reads them only while an
     /// operation waits for the user.
     versions: Option<Versions>,
@@ -90,7 +93,7 @@ pub struct ChangesPage {
     /// The reading of the repository that the page shows.
     revision: u64,
     ignores_spaces: bool,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 /// The user changed a text that belongs to the draft. The form for the commit informs
@@ -121,6 +124,11 @@ impl ChangesPage {
         let diff = cx.new(|cx| DiffView::new("Select a file", cx));
         let subscriptions = [
             cx.observe(&model, |this, _, cx| this.synchronize(cx)),
+            cx.subscribe(&model, |this, _, event, cx| {
+                if let RepositoryEvent::Performed(report) = event {
+                    this.finish_abort(report, cx);
+                }
+            }),
             cx.observe_global::<Settings>(|this, cx| this.apply_settings(cx)),
             cx.subscribe_in(&filter, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.update_rows(cx),
@@ -151,6 +159,7 @@ impl ChangesPage {
             conflict: None,
             conflicts: HashMap::new(),
             results: BTreeMap::new(),
+            kept: Vec::new(),
             versions: None,
             request: 0,
             revision: 0,
@@ -175,6 +184,7 @@ impl ChangesPage {
     /// Returns the texts that no commit and no file contains yet.
     pub fn draft(&self, cx: &App) -> Draft {
         let mut draft = self.form.read(cx).draft(cx);
+        draft.kept.clone_from(&self.kept);
         draft.results.clone_from(&self.results);
         for (path, (view, _)) in &self.conflicts {
             if let Some(result) = view.read(cx).result(cx) {
@@ -186,15 +196,15 @@ impl ChangesPage {
 
     /// Shows the texts that the user wrote before.
     pub fn restore_draft(&mut self, mut draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
-        for (path, result) in std::mem::take(&mut draft.results) {
-            match self.conflicts.get(&path) {
-                Some((view, _)) => view.update(cx, |view, cx| view.restore(result, cx)),
-                None => {
-                    self.results.insert(path, result);
-                }
+        self.kept.append(&mut draft.kept);
+        self.results.append(&mut draft.results);
+        // The texts that stay have an open conflict.
+        self.keep_texts_without_conflict(cx);
+        for (path, (view, _)) in &self.conflicts {
+            if let Some(result) = self.results.remove(path) {
+                view.update(cx, |view, cx| view.restore(result, cx));
             }
         }
-        self.forget_resolved(cx);
         self.form
             .update(cx, |form, cx| form.restore(draft, window, cx));
     }
@@ -220,29 +230,11 @@ impl ChangesPage {
             return;
         }
         self.revision = revision;
-        self.forget_resolved(cx);
+        self.keep_texts_without_conflict(cx);
         self.read_versions(cx);
         self.update_rows(cx);
         // The content can be different although the list is the same.
         self.show_selection(cx);
-    }
-
-    /// Drops the choices and the texts for files without a conflict. Another operation
-    /// can cause a conflict in the same file later.
-    fn forget_resolved(&mut self, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.snapshot(cx) else {
-            return;
-        };
-        let has_conflict = |path: &Path| {
-            let mut changes = snapshot.status.changes.iter();
-            changes.any(|change| change.conflict.is_some() && change.path == path)
-        };
-        let count = self.conflicts.len() + self.results.len();
-        self.conflicts.retain(|path, _| has_conflict(path));
-        self.results.retain(|path, _| has_conflict(path));
-        if self.conflicts.len() + self.results.len() < count {
-            cx.emit(DraftChanged);
-        }
     }
 
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
@@ -374,8 +366,12 @@ impl ChangesPage {
             let mut changes = snapshot.status.changes.iter();
             changes.find(|change| change.path == file.key.path).cloned()
         });
-        let (Some(change), Some(versions)) = (change, self.versions.clone()) else {
-            // The page comes back after it has the names.
+        let id = self.snapshot(cx).and_then(|snapshot| {
+            let id = snapshot.conflict_ids.get(&file.key.path);
+            id.copied()
+        });
+        let (Some(change), Some(id), Some(versions)) = (change, id, self.versions.clone()) else {
+            // The page comes back after it has the names and the versions.
             self.conflict = None;
             return;
         };
@@ -386,7 +382,7 @@ impl ChangesPage {
             }
             None => {
                 let (model, list) = (self.model.clone(), self.focus.clone());
-                let view = cx.new(|cx| ConflictView::new(model, &change, versions, list, cx));
+                let view = cx.new(|cx| ConflictView::new(model, &change, id, versions, list, cx));
                 if let Some(result) = self.results.remove(&change.path) {
                     view.update(cx, |view, cx| view.restore(result, cx));
                 }
@@ -572,6 +568,7 @@ impl Render for ChangesPage {
         };
         page.on_key_down(cx.listener(Self::leave_with_escape))
             .children(self.render_banner(&snapshot, cx))
+            .children(self.render_kept_text(cx))
             .child(
                 div()
                     .flex_1()
