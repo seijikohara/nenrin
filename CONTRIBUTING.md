@@ -66,6 +66,7 @@ These modules read a repository:
 | --- | --- |
 | `nenrin_git/src/status.rs` | The changed files and the conflicts |
 | `nenrin_git/src/diff.rs`, `raw_diff.rs`, `patch.rs` | The changed lines of a file, and patches for single lines |
+| `nenrin_git/src/lfs.rs` | The pointers of files in Git LFS |
 | `nenrin_git/src/log.rs`, `graph.rs`, `details.rs`, `blame.rs` | The commits, the graph, the details of a commit, and the origin of each line |
 | `nenrin_git/src/refs.rs`, `stash.rs`, `worktree.rs` | The branches, tags, remotes, stashes, and worktrees |
 | `nenrin_git/src/hosting.rs` | The web pages on GitHub, GitLab, and Bitbucket |

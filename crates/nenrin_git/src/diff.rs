@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    ChangeKind, Error, Oid, Repository,
+    ChangeKind, Error, LfsFile, Oid, Repository,
     raw_diff::{RawDiff, RawHunk, RawLine},
 };
 
@@ -107,6 +107,14 @@ pub enum DiffContent {
         from: Option<Oid>,
         /// The new commit.
         to: Option<Oid>,
+    },
+    /// Git LFS stores the content, so a part of the lines makes no sense. A version is
+    /// `None` if it does not exist, or if it is not in Git LFS.
+    Lfs {
+        /// The previous content.
+        from: Option<LfsFile>,
+        /// The new content.
+        to: Option<LfsFile>,
     },
 }
 
@@ -242,6 +250,9 @@ impl DiffContent {
         }
         if let Some((from, to)) = raw.submodule() {
             return Self::Submodule { from, to };
+        }
+        if let Some((from, to)) = raw.lfs_files() {
+            return Self::Lfs { from, to };
         }
         let hunks = raw.sections.iter().flat_map(|section| &section.hunks);
         Self::Text(hunks.map(Hunk::from_raw).collect())
@@ -620,6 +631,50 @@ mod tests {
         let clone = diff(&test, &unstaged("clone/"));
         assert_eq!(clone.kind, ChangeKind::Untracked);
         assert_eq!(clone.content, submodule(None, Some(second)));
+    }
+
+    #[test]
+    fn a_file_in_git_lfs_shows_its_size() {
+        let test = TestRepository::new();
+        let pointer = |digit: &str, size: u64| {
+            let hash = digit.repeat(64);
+            let text = format!(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {size}\n"
+            );
+            (text, Some(LfsFile { hash, size }))
+        };
+        let (first, first_file) = pointer("1", 10);
+        let (second, second_file) = pointer("2", 5_000_000_000);
+        test.commit("Start");
+        test.write("data", &first);
+        let lfs = |from: &Option<_>, to: &Option<_>| DiffContent::Lfs {
+            from: from.clone(),
+            to: to.clone(),
+        };
+        let content = |target: &DiffTarget| diff(&test, target).content;
+        assert_eq!(content(&unstaged("data")), lfs(&None, &first_file));
+        test.commit("Add a file");
+        test.write("data", &second);
+        assert_eq!(content(&unstaged("data")), lfs(&first_file, &second_file));
+        // The other version is a usual file.
+        test.write("data", "text\n");
+        assert_eq!(content(&unstaged("data")), lfs(&first_file, &None));
+        test.git(&["rm", "--force", "data"]);
+        assert_eq!(content(&staged("data", None)), lfs(&first_file, &None));
+
+        for text in [
+            first.replace("v1", "v9"),
+            first.replace("size 10", "size ten"),
+            first.replace("sha256:1", "sha256:x"),
+            first.replace("oid", "id"),
+            format!("\n{first}"),
+        ] {
+            test.write("text", &text);
+            assert_eq!(
+                lines(&diff(&test, &unstaged("text"))).len(),
+                text.lines().count()
+            );
+        }
     }
 
     #[test]

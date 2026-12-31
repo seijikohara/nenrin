@@ -133,6 +133,7 @@ Nenrin does not undo an operation in these situations:
 | **… is checked out in …** | Another worktree uses the branch. Switch to another branch there. |
 | **The operation is more than 14 days old** | Restore the state with Git commands. `git reflog` lists the previous commits. |
 | **Git has deleted a part of the previous state** | A cleanup of Git, such as `git gc`, removed the data. You cannot undo the operation. |
+| **Git LFS cannot read the content of …, so nothing changed …** | Check your connection to the server, and try again. If `git lfs prune` deleted content that no commit contains, you cannot undo the operation. |
 | **there is nothing to undo** | The list contains no operation to undo or to repeat. |
 
 An undo does not restore these parts:
@@ -248,6 +249,7 @@ Nenrin does not show the lines of some files:
 | **This is not a text file** | The file is an image or another binary file. You can stage it as a whole. |
 | **The change is very large** | The change has more than 20,000 lines or 8 MiB. Open the file in an editor. |
 | **The submodule has another commit** | Nenrin shows the previous and the new commit of the submodule. |
+| **The file is in Git LFS** | Git contains only a pointer to the content. Nenrin shows the sizes of both versions. You can stage or discard the file as a whole. |
 | **The content is the same** | Only the path changed. |
 | **The text is the same** | Only the permissions or the spaces changed. |
 | **The file is empty** | The new file has no content. |
@@ -500,6 +502,7 @@ Your selections stay while the page shows another file.
 Select the versions again after another app changed the file, or after the window showed another repository or worktree.
 
 To write another text, click **Open in editor**. Remove the conflict markers, save the file, and click **Mark as resolved**.
+For a file in Git LFS, Nenrin shows the sizes of both versions. Select one of them for the whole file.
 
 The bar at the top has these buttons:
 
@@ -695,6 +698,7 @@ If an operation fails, a message appears at the bottom right. Click **Show detai
 | **Nenrin found no terminal**, **Nenrin found no editor** | Select another app in the [settings](#change-the-settings). |
 | **Nenrin cannot create a repository in …** | Read the reason below the message, and select another folder. |
 | **Git cannot …** | Read the reason below the message, and press <kbd>⌘R</kbd>. If the message stays, run `git status` in a terminal. |
+| **The repository needs Git LFS …** | Run `brew install git-lfs` in a terminal, and press <kbd>⌘R</kbd>. |
 | **Git still runs the operation. Wait until the process … ends** | The app stopped during the operation, but Git continues. Wait, and press <kbd>⌘R</kbd>. If the process does not end, stop it in the app **Activity Monitor**. |
 | **Nenrin stopped in the middle of …. Abort it to restore the state before it** | The app stopped during **Continue**, **Skip**, or **Abort**. Click **Abort** on the page **Changes**. |
 | An undo does not start | [See the reasons](#how-an-undo-works). |

@@ -17,7 +17,7 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use nenrin_git::{Change, Conflict, Error, Operation, Repository, Side, StepId, Version};
+use nenrin_git::{Change, Conflict, Error, LfsFile, Operation, Repository, Side, StepId, Version};
 
 use super::{open_in_editor, versions::Versions};
 use crate::{
@@ -391,6 +391,14 @@ impl Reading {
         {
             return Ok(Self::Whole(reason));
         }
+        if let Some([ours, theirs]) = repository.lfs_files_in_conflict(&change.path)? {
+            // The places would be lines of the pointers. A mixed pointer names no content.
+            return Ok(Self::Whole(format!(
+                "The file is in Git LFS. {} {}",
+                lfs_version(versions.ours(), ours.as_ref()),
+                lfs_version(&versions.theirs(), theirs.as_ref())
+            )));
+        }
         let file = repository.root().join(&change.path);
         let is_link = file.symlink_metadata().is_ok_and(|data| data.is_symlink());
         let content = repository.content(Version::WorkingTree, &change.path)?;
@@ -439,6 +447,17 @@ fn missing_side(conflict: Conflict, versions: &Versions) -> Option<String> {
     ))
 }
 
+/// Describes a version of a file in Git LFS.
+fn lfs_version(name: &str, file: Option<&LfsFile>) -> String {
+    match file {
+        Some(file) => {
+            let size = format::size(file.size);
+            format!("The size of the version of {name} is {size}.")
+        }
+        None => format!("The version of {name} is not in Git LFS."),
+    }
+}
+
 /// Replaces the names in the markers. Git writes "HEAD" and hashes, which do
 /// not help the user. The markers are not a part of the resolved file.
 fn with_names(text: &str, ours: &str, theirs: &str) -> String {
@@ -476,7 +495,46 @@ fn write(file: &Path, original: &str, text: &str) -> io::Result<Written> {
 
 #[cfg(test)]
 mod tests {
+    use nenrin_git::{Control, MergeMode, testing::TestRepository};
+
     use super::*;
+    use crate::model::Snapshot;
+
+    #[test]
+    fn a_conflict_in_git_lfs_has_only_complete_versions() {
+        let test = TestRepository::new();
+        let commit = |digit: &str, size: u32| {
+            let hash = digit.repeat(64);
+            let text = format!(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {size}\n"
+            );
+            test.commit_file("data", &text, "Change the file");
+        };
+        commit("1", 10);
+        test.git(&["switch", "--create", "feature"]);
+        commit("2", 20);
+        test.git(&["switch", "main"]);
+        commit("3", 3_000);
+        let repository = test.repository();
+        let merge = Operation::Merge {
+            source: "feature".to_owned(),
+            mode: MergeMode::Automatic,
+            head: repository.head().unwrap(),
+        };
+        let execution = repository.perform(&merge, &Control::default());
+        execution.result.unwrap();
+        let snapshot = Snapshot::read(repository).unwrap();
+        let versions = Versions::read(repository, &snapshot);
+        let reading = Reading::new(repository, &snapshot.status.changes[0], &versions);
+        let Ok(Reading::Whole(reason)) = reading else {
+            panic!("the page offers the lines of the pointer");
+        };
+        assert_eq!(
+            reason,
+            "The file is in Git LFS. The size of the version of main is 3 KB. \
+             The size of the version of feature is 20 bytes."
+        );
+    }
 
     #[test]
     fn the_markers_have_the_names_of_the_versions() {

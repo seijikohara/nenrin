@@ -43,6 +43,10 @@ const OUTPUT_TIMEOUT: Duration = Duration::from_secs(1);
 const POLL_INTERVAL: Duration = Duration::from_millis(15);
 /// The first pause of a command that closed its output. Most commands end now.
 const FIRST_PAUSE: Duration = Duration::from_micros(100);
+/// The message of the shell if the settings name Git LFS, but the Mac does not have it.
+const MISSING_LFS: &str = "git-lfs: command not found";
+const LFS_SOLUTION: &str = "The repository needs Git LFS. Run `brew install git-lfs` in a \
+                            terminal to install it.";
 /// The number of bytes that one reading accepts. A pipe of macOS contains no more.
 const PART_LENGTH: usize = 64 * 1024;
 /// The number of parts that wait for a slow receiver.
@@ -587,9 +591,12 @@ impl Finished {
         }
         let errors = String::from_utf8_lossy(&self.errors);
         let output = String::from_utf8_lossy(&self.output);
-        let message = explain(&errors)
+        let mut message = explain(&errors)
             .or_else(|| explain(&output))
             .unwrap_or_else(|| format!("`{}` ended with {}", self.command, self.status));
+        if errors.contains(MISSING_LFS) {
+            message = format!("{LFS_SOLUTION}\n{message}");
+        }
         Err(Error::Command {
             command: self.command,
             message,

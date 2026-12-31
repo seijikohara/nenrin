@@ -21,6 +21,7 @@ mod hosting;
 mod interruption;
 mod invocation;
 mod journal;
+mod lfs;
 mod log;
 mod oid;
 mod operation;
@@ -52,6 +53,7 @@ pub use git::{Control, Git, Progress};
 pub use graph::{Edge, GraphBuilder, GraphRow, Half};
 pub use hosting::WebPages;
 pub use interruption::StepId;
+pub use lfs::LfsFile;
 pub use log::{Commit, Filter, LogQuery, Person, Scope};
 pub use oid::Oid;
 pub use operation::{

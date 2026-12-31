@@ -15,17 +15,14 @@ use crate::{
     operation::UPSTREAM,
     short_name,
     snapshot::{
-        Entry, FileFootprint, Footprint, StashFootprint, branch_ref, conflicts, parse_changes,
-        parse_paths, tag_ref,
+        Entry, FileFootprint, Footprint, OURS, StashFootprint, THEIRS, branch_ref, conflicts,
+        parse_changes, parse_paths, tag_ref,
     },
 };
 
 /// The length of the paths in the arguments of one command in bytes. macOS limits
 /// the arguments and the environment together to 1 MiB.
 const MAX_PATHS_LENGTH: usize = 256 * 1024;
-/// The versions of a file in a conflict.
-const OURS: u8 = 2;
-const THEIRS: u8 = 3;
 
 /// The runs of Git for an operation, and the parts of the repository that they can
 /// change.

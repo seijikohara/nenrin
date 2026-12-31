@@ -202,6 +202,20 @@ impl Scene<'_> {
         self.show(Destination::Page(Page::Undo))
     }
 
+    /// Opens a repository with a changed file in Git LFS.
+    fn open_lfs_repository(&mut self) -> Result<()> {
+        let test = TestRepository::new();
+        let pointer = |digit: &str, size: u32| {
+            let hash = digit.repeat(64);
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {size}\n")
+        };
+        test.commit_file("maps/moon.tiff", &pointer("1", 18_400_000), "feat: start");
+        test.write("maps/moon.tiff", pointer("2", 24_100_000));
+        let folder = test.repository().root().to_owned();
+        self.other = Some(test);
+        self.show(Destination::Repository(folder))
+    }
+
     fn update(&mut self, act: impl FnOnce(&mut Window, &mut gpui_kit::App)) -> Result<()> {
         self.cx.update_window(self.window, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -268,6 +282,7 @@ const OTHER: &[(&str, Act)] = &[
     ("other-changes-deleted", |scene| {
         scene.show_copy(demo::REBASE_FOLDER)
     }),
+    ("other-changes-lfs", |scene| scene.open_lfs_repository()),
     ("other-changes-clean", |scene| {
         scene.show_copy(demo::CLEAN_FOLDER)
     }),

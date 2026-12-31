@@ -25,6 +25,10 @@ use crate::{
 const SUBMODULE_MODE: &str = "160000";
 /// The mode that Git reports for a missing file.
 const NO_MODE: &str = "000000";
+/// The stage of the version in the current branch if a file has a conflict.
+pub(crate) const OURS: u8 = 2;
+/// The stage of the version in the other branch if a file has a conflict.
+pub(crate) const THEIRS: u8 = 3;
 /// Settings for a temporary index.
 const TEMPORARY_INDEX_SETTINGS: [&str; 6] = [
     // A warning about line breaks must not end the run.

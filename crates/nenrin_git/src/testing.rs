@@ -2,6 +2,8 @@
 
 use std::{
     cell::Cell,
+    env,
+    ffi::OsString,
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
@@ -16,10 +18,43 @@ pub const FIRST_COMMIT_TIME: i64 = 1_700_000_000;
 /// The time between two commits in seconds.
 pub const COMMIT_INTERVAL: i64 = 60;
 
+/// A folder of macOS that is always empty.
+const EMPTY_FOLDER: &str = "/var/empty";
+/// The folders in which the tests look for Git.
+const SEARCH_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+
 /// Returns Git without the configuration of the user. The configuration could
 /// sign commits or start hooks.
 pub fn git() -> Git {
-    let git = Git::with_search_path("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+    git_from(SEARCH_PATH.into())
+}
+
+/// Returns Git with Git LFS, like [`git`]. Returns `None` if the Mac has no Git LFS.
+///
+/// # Panics
+///
+/// Panics if a folder with programs has a colon in its name.
+pub fn git_with_lfs() -> Option<Git> {
+    let folders = env::var_os("PATH").unwrap_or_default();
+    let mut folders = env::split_paths(&folders).chain(env::split_paths(SEARCH_PATH));
+    let Some(folder) = folders.find(|folder| folder.join("git-lfs").is_file()) else {
+        println!("The Mac has no Git LFS, so the test has no result");
+        return None;
+    };
+    // The search finds the same Git as in the other tests.
+    let folders = env::split_paths(SEARCH_PATH).chain([folder]);
+    let search_path = env::join_paths(folders).expect("folders without a colon");
+    // Git LFS reads the names and the passwords of the user from the home folder.
+    Some(git_from(search_path).with_env("HOME", EMPTY_FOLDER))
+}
+
+/// Returns Git from the folders in `search_path`, like [`git`].
+///
+/// # Panics
+///
+/// Panics if the folders contain no Git.
+pub fn git_from(search_path: OsString) -> Git {
+    let git = Git::with_search_path(search_path);
     [
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_CONFIG_SYSTEM", "/dev/null"),
@@ -135,10 +170,19 @@ impl TestRepository {
     ///
     /// Panics if Git cannot create the repository.
     pub fn new() -> Self {
+        Self::with_git(&git())
+    }
+
+    /// Creates an empty repository like [`Self::new`], and uses another Git.
+    ///
+    /// # Panics
+    ///
+    /// Panics if Git cannot create the repository.
+    pub fn with_git(git: &Git) -> Self {
         let folder = tempfile::tempdir().expect("a temporary folder");
         let root = folder.path().join("project");
         Self {
-            repository: Repository::create(&git(), &root).expect("a new repository"),
+            repository: Repository::create(git, &root).expect("a new repository"),
             folder,
             commits: Cell::new(0),
         }

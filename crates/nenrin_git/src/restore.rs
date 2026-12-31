@@ -300,7 +300,7 @@ impl Repository {
         Ok(plan)
     }
 
-    /// Returns an error if Git deleted an object that the new state needs.
+    /// Returns an error if Git or Git LFS deleted content that the new state needs.
     fn check_objects(
         &self,
         change: &Change,
@@ -313,19 +313,19 @@ impl Repository {
                 .filter(|entry| !entry.is_submodule())
                 .map(|entry| entry.id),
         );
-        if let Some(files) = &change.files {
-            let changes = self.changes_between(files.before, files.after)?;
-            objects.extend(changes.into_values().filter_map(|(_, after)| {
-                after
-                    .filter(|entry| !entry.is_submodule())
-                    .map(|entry| entry.id)
+        let mut files = BTreeMap::new();
+        if let Some(trees) = &change.files {
+            let changes = self.changes_between(trees.before, trees.after)?;
+            files.extend(changes.into_iter().filter_map(|(path, (_, after))| {
+                let entry = after.filter(|entry| !entry.is_submodule())?;
+                Some((path, entry.id))
             }));
+            objects.extend(files.values());
         }
-        if self.missing_objects(&objects)?.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::NotPossible(OBJECTS_ARE_MISSING.to_owned()))
+        if !self.missing_objects(&objects)?.is_empty() {
+            return Err(Error::NotPossible(OBJECTS_ARE_MISSING.to_owned()));
         }
+        self.check_lfs_files(&files)
     }
 
     fn write_files(&self, plan: &FilePlan) -> Result<(), Error> {
