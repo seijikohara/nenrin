@@ -38,6 +38,8 @@ mod trace;
 
 /// The file with the number of the Git process that runs an operation.
 const PROCESS_FILE: &str = "git-process";
+/// The request for a problem that hides the result of an operation.
+const SOLVE_THE_PROBLEM: &str = "Solve the following problem, and try again";
 /// The program of macOS that describes a process.
 const PROCESS_STATUS: &str = "/bin/ps";
 
@@ -120,6 +122,22 @@ impl Running {
             identity: end.identity.clone(),
             attempt: self.attempt.clone(),
         }
+    }
+
+    /// Returns the objects that show the result of the operation, and the objects that an
+    /// undo needs.
+    fn objects(&self) -> BTreeSet<Oid> {
+        let states = [Some(&self.attempt.before), self.step_files.as_ref()];
+        let mut objects: BTreeSet<_> = self.sources.iter().copied().collect();
+        objects.extend(self.contents.iter().flat_map(Content::objects));
+        objects.extend(self.head.commit.into_iter().chain(self.autostash));
+        for state in states.into_iter().chain([self.left.as_ref()]).flatten() {
+            objects.extend(state.head.commit);
+            objects.extend(state.stashes.iter().map(|stash| stash.id));
+            objects.extend(state.index.iter().map(|index| index.tree));
+            objects.extend(state.files);
+        }
+        objects
     }
 
     fn into_record(self, change: Change) -> Record {
@@ -278,7 +296,7 @@ impl Repository {
         journal = self.read_journal()?;
         let result = self.check_end(&journal);
         let problem = result.and_then(|()| self.settle(&mut journal)).err();
-        Ok((journal, problem.map(|error| error.to_string())))
+        Ok((journal, problem.map(unreadable)))
     }
 
     /// Returns [`Error::NotPossible`] if Git still runs the operation of an app that ended.
@@ -296,7 +314,18 @@ impl Repository {
 
     /// Adds the state that an operation left to the journal. The operation ended together
     /// with the app. The caller holds the lock.
+    ///
+    /// Returns [`Error::NotPossible`] if Git deleted a part of the states.
     fn settle(&self, journal: &mut Journal) -> Result<(), Error> {
+        let result = self.find_result(journal);
+        let lost = match &journal.running {
+            Some(running) if result.is_err() => self.lost_state(running)?,
+            _ => None,
+        };
+        lost.map_or(result, |text| Err(Error::NotPossible(text)))
+    }
+
+    fn find_result(&self, journal: &mut Journal) -> Result<(), Error> {
         let Some(running) = &mut journal.running else {
             return Ok(());
         };
@@ -532,11 +561,10 @@ impl Repository {
         problem: Option<String>,
         interruption: Option<&Interruption>,
     ) -> Result<JournalEntry, Error> {
-        let own = self.own_interruption(running, interruption)?;
-        let other = interruption.filter(|_| own.is_none());
-        let obstacle = match problem.or_else(|| other.map(|end| waiting_for(end.kind))) {
-            Some(obstacle) => Some(obstacle),
-            None => self.obstacle_to(running)?,
+        let obstacle = match (problem, interruption) {
+            (Some(problem), _) => Some(problem),
+            (None, Some(end)) if !self.owns(running, end)? => Some(waiting_for(end.kind)),
+            _ => self.obstacle_to(running)?,
         };
         Ok(JournalEntry {
             is_unfinished: true,
@@ -569,7 +597,8 @@ impl Repository {
         head: &Head,
     ) -> Result<(), Error> {
         self.check_end(journal)?;
-        self.settle(journal)?;
+        self.settle(journal)
+            .map_err(|error| Error::NotPossible(unreadable(error)))?;
         let Some(running) = &mut journal.running else {
             return Ok(());
         };
@@ -626,14 +655,15 @@ impl Repository {
             return Err(error);
         };
         let title = &running.attempt.title;
-        if self.has_lost_state(running)? {
+        if self.lost_state(running)?.is_some() {
             // An old operation must not block all others.
             log::error!("Cannot find the result of “{title}”: {error}");
             journal.running = None;
             return Ok(());
         }
         Err(Error::NotPossible(format!(
-            "Nenrin cannot read the result of “{title}”, so no other operation can start. {error}"
+            "Nenrin cannot read the result of “{title}”, so no other operation can start. \
+             {SOLVE_THE_PROBLEM}: {error}"
         )))
     }
 
@@ -651,14 +681,19 @@ impl Repository {
         self.complete_unfinished(journal)
     }
 
-    /// Returns whether Git deleted a part of the states that an undo needs.
-    fn has_lost_state(&self, running: &Running) -> Result<bool, Error> {
-        let states = [Some(&running.attempt.before), running.left.as_ref()];
-        let mut objects = BTreeSet::new();
-        for state in states.into_iter().flatten() {
-            objects.extend(state.index.iter().map(|index| index.tree));
-            objects.extend(state.files);
-        }
-        Ok(!self.missing_objects(&objects)?.is_empty())
+    /// Explains why the result of an operation, or the state before it, does not exist any
+    /// more. The result is `None` if another problem hides it.
+    fn lost_state(&self, running: &Running) -> Result<Option<String>, Error> {
+        let objects = running.objects();
+        let missing = self.missing_objects(&objects)?;
+        Ok(obstacle(running.attempt.started_at, &objects, &missing))
+    }
+}
+
+/// Explains why nobody can read the result of an operation.
+fn unreadable(error: Error) -> String {
+    match error {
+        Error::NotPossible(text) => text,
+        error => format!("Nenrin cannot read the result. {SOLVE_THE_PROBLEM}: {error}"),
     }
 }

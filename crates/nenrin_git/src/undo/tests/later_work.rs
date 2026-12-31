@@ -790,7 +790,7 @@ fn an_unreadable_result_blocks_new_operations() {
     assert!(
         text.starts_with(
             "Nenrin cannot read the result of “Merge feature into main”, so no other operation \
-             can start"
+             can start. Solve the following problem, and try again: "
         ),
         "{text}"
     );
@@ -799,4 +799,49 @@ fn an_unreadable_result_blocks_new_operations() {
     set_mode(0o644);
     assert!(newest(repository).is_unfinished);
     check_steps(repository, &before);
+}
+
+/// Git deletes the objects without a name, for example the commit of a popped stash.
+#[test]
+fn a_lost_result_does_not_block_new_operations() {
+    for name in ["pop the stash", "squash", "rebase", "continue"] {
+        println!("{name}");
+        let test = two_branches();
+        let repository = test.repository();
+        match name {
+            "pop the stash" => {
+                test.write("shared.txt", "stash\n");
+                test.git(&["stash", "push"]);
+                let id = test.tip("stash@{0}");
+                test.perform_unrecorded(&Operation::ApplyStash { id, drops: true });
+            }
+            "continue" => {
+                test.commit_file("shared.txt", "main\n", "Change the same file");
+                interrupted(repository, &rebase_onto(repository, "feature"));
+                fs::write(repository.root().join("shared.txt"), "resolved\n").unwrap();
+                let resolution = resolution(repository, &["shared.txt"], Side::Edited);
+                done(repository, &resolution);
+                test.perform_unrecorded(&proceed(repository));
+            }
+            "rebase" => test.perform_unrecorded(&rebase_onto(repository, "feature")),
+            _ => {
+                test.perform_unrecorded(&merge(repository, "feature", MergeMode::Squash));
+                test.git(&["branch", "--delete", "--force", "feature"]);
+            }
+        }
+        test.git(&["reflog", "expire", "--expire=now", "--all"]);
+        test.git(&["gc", "--quiet", "--prune=now"]);
+        let entry = newest(repository);
+        assert!(entry.is_unfinished);
+        assert_eq!(entry.obstacle.as_deref(), Some(OBJECTS_ARE_MISSING));
+        let result = undo(repository);
+        let Err(Error::NotPossible(text)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(text, OBJECTS_ARE_MISSING);
+        let content = test.read("shared.txt");
+        done(repository, &create_branch("other"));
+        assert_eq!(repository.journal().unwrap().len(), 1);
+        assert_eq!(test.read("shared.txt"), content);
+    }
 }

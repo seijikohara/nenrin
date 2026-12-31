@@ -69,6 +69,17 @@ impl Content {
         }
     }
 
+    /// Returns the objects that describe the content.
+    pub fn objects(&self) -> Vec<Oid> {
+        match self {
+            Self::Trees(ids) | Self::Copies(ids) | Self::Reversals(ids) => ids.clone(),
+            Self::Commit(id) | Self::Merge(id) => vec![*id],
+            Self::Stash(id, untracked) => [*id].into_iter().chain(*untracked).collect(),
+            Self::Rebase(onto) => Vec::from_iter(*onto),
+            Self::Patches(_) => Vec::new(),
+        }
+    }
+
     /// Returns whether Git can combine the content with the uncommitted changes.
     fn combines(&self) -> bool {
         !matches!(self, Self::Trees(_) | Self::Commit(_))
