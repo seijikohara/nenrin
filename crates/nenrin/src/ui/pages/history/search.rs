@@ -15,7 +15,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems,
+    rems, text,
 };
 use nenrin_git::{Filter, LogQuery, Scope, short_name};
 
@@ -351,7 +351,7 @@ impl SearchBar {
                     .min_w(FOLLOWED_WIDTH)
                     .gap_2()
                     .child(quiet_icon(IconName::RotateCcwClock, cx).flex_none())
-                    .child(div().flex_none().child("History of"))
+                    .child(div().flex_none().child(text!("History of")))
                     .child(one_line("path", path.to_owned()).flex_1().font_medium()),
             )
             .children(self.render_progress(cx))

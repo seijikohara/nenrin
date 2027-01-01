@@ -10,14 +10,14 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex, v_flex,
     },
-    div, px, relative,
+    div, px, relative, text,
 };
 
 use super::{
     Shell,
     elements::{
-        caption, empty_actions, explained, icon_button, one_line, one_line_caption, quiet_icon,
-        reading,
+        button_line, button_line_caption, caption, empty_actions, explained, icon_button,
+        quiet_icon, reading,
     },
     shell::GitState,
 };
@@ -29,6 +29,7 @@ use crate::{
     theme::{BODY, TITLE},
 };
 
+const TITLE_TEXT: &str = "Open a repository";
 const WIDTH: f32 = 520.;
 /// The palette contains the other repositories.
 const LIST_LENGTH: usize = 8;
@@ -97,19 +98,20 @@ impl Shell {
                                 div()
                                     .id("title")
                                     .role(Role::Heading)
+                                    .aria_label(TITLE_TEXT)
                                     .text_size(TITLE)
                                     .font_semibold()
-                                    .child("Open a repository"),
+                                    .child(TITLE_TEXT),
                             )
                             .child(
                                 div()
                                     .text_size(BODY)
                                     .line_height(relative(1.5))
                                     .text_color(theme.muted_foreground)
-                                    .child(
+                                    .child(text!(
                                         "Drop a folder on this window, or select one. You can \
-                                         undo commits, merges, rebases, and resets with ⌘Z.",
-                                    ),
+                                         undo commits, merges, rebases, and resets with ⌘Z."
+                                    )),
                             ),
                     )
                     .child(
@@ -163,6 +165,7 @@ fn render_repository(index: usize, path: PathBuf, cx: &mut Context<Shell>) -> An
         .group("repository")
         .role(Role::ListItem)
         .aria_label(format!("Open {name}"))
+        .aria_description(location.clone())
         .h_9()
         .px_2()
         .gap_2()
@@ -170,8 +173,8 @@ fn render_repository(index: usize, path: PathBuf, cx: &mut Context<Shell>) -> An
         .text_size(BODY)
         .hover(|this| this.bg(theme.muted))
         .child(quiet_icon(IconName::FolderGit2, cx))
-        .child(one_line("name", name).flex_none().max_w_64())
-        .child(one_line_caption("location", location, cx).flex_1())
+        .child(button_line("name", name).flex_none().max_w_64())
+        .child(button_line_caption("location", location, cx).flex_1())
         .child(
             div()
                 .invisible()

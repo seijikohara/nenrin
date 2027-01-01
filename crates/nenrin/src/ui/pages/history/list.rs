@@ -36,8 +36,8 @@ use crate::{
     ui::{
         dialogs::commits::commit_menu,
         elements::{
-            caption, code, copy, empty_actions, explained, item_row, list_item, one_line,
-            one_line_caption, reading,
+            button_caption, button_code, button_line, button_line_caption, copy, empty_actions,
+            explained, item_row, list_item, reading,
         },
         selection::Selection,
     },
@@ -516,7 +516,7 @@ impl CommitList {
                             ))
                     }))
                     .child(div().flex_none().child("Uncommitted changes"))
-                    .child(one_line_caption("files", files, cx)),
+                    .child(button_line_caption("files", files, cx)),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 let page = Destination::Page(Page::Changes);
@@ -552,6 +552,13 @@ impl CommitList {
         } else {
             LABEL_LIMITS.0
         };
+        // VoiceOver reads the kind of the commit that the graph shows, and the visible columns
+        // that are not in the name of the row.
+        let is_merge = self.graph_width().is_some() && node == Node::Merge;
+        let mut description: Vec<String> = Vec::new();
+        description.extend(is_merge.then(|| "Merge commit".to_owned()));
+        description.extend(labels::spoken(labels, limit));
+        description.extend(columns.id.then(|| id.short()));
         let content = line()
             .children(
                 self.graph_width()
@@ -568,17 +575,17 @@ impl CommitList {
             .when(!labels.is_empty(), |this| {
                 this.child(labels::row(labels, limit))
             })
-            .child(one_line("subject", SharedString::from(commit.subject.clone())).flex_1())
+            .child(button_line("subject", SharedString::from(commit.subject.clone())).flex_1())
             .when(columns.author, |this| {
                 this.child(
-                    one_line_caption("author", author.clone(), cx)
+                    button_line_caption("author", author.clone(), cx)
                         .flex_none()
                         .w(AUTHOR_WIDTH),
                 )
             })
             .when(columns.age, |this| {
                 this.child(
-                    caption(age.clone(), cx)
+                    button_caption(age.clone(), cx)
                         .id("age")
                         .flex_none()
                         .w(AGE_WIDTH)
@@ -588,7 +595,7 @@ impl CommitList {
             })
             .when(columns.id, |this| {
                 this.child(
-                    code(id.short(), cx)
+                    button_code(id.short(), cx)
                         .flex_none()
                         .w(ID_WIDTH)
                         .text_right()
@@ -601,6 +608,9 @@ impl CommitList {
         // VoiceOver follows only one of the selected rows.
         let is_current = self.focus.is_focused(window) && self.selection.cursor() == Some(&id);
         let row = list_item(("commit", index), label, self.selection.contains(&id))
+            .when(!description.is_empty(), |this| {
+                this.aria_description(description.join(", "))
+            })
             .when(is_current, |this| this.aria_active_descendant())
             .w_full()
             .h(px(ROW_HEIGHT))

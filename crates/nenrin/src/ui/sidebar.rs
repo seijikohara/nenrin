@@ -22,7 +22,9 @@ use nenrin_git::{Operation, Upstream, Worktree};
 
 use super::{
     dialogs,
-    elements::{caption, copy, icon_button, item_row, one_line, one_line_caption, quiet_icon},
+    elements::{
+        button_caption, button_line, button_line_caption, copy, icon_button, item_row, quiet_icon,
+    },
     selection::Selection,
 };
 use crate::{
@@ -411,7 +413,7 @@ impl Sidebar {
                         )
                     })
                     .when(count > 0, |this| {
-                        this.child(caption(format::digits(count), cx))
+                        this.child(button_caption(format::digits(count), cx))
                     })
             })
             .on_click(cx.listener(move |this, event, _, cx| {
@@ -487,7 +489,11 @@ impl Sidebar {
             .aria_label(self.row_name(&row, cx).unwrap_or_default())
             .aria_level(row.depth() + 1)
             .aria_selected(is_selected)
-            .when_some(row.is_open(), |this, is_open| this.aria_expanded(is_open))
+            .when_some(row.is_open(), |this, is_open| {
+                // macOS does not get the state of `aria_expanded`.
+                let state = if is_open { "Expanded" } else { "Collapsed" };
+                this.aria_expanded(is_open).aria_description(state)
+            })
             .when(is_focused, |this| this.aria_active_descendant())
             .h(px(ROW_HEIGHT))
             .w_full()
@@ -555,7 +561,7 @@ impl Sidebar {
                 is_open,
             } => line(0)
                 .child(chevron(*is_open, cx))
-                .child(caption(section.label(), cx).flex_1().font_semibold())
+                .child(button_caption(section.label(), cx).flex_1().font_semibold())
                 .child(match section {
                     Section::Worktrees => {
                         section_button(index, IconName::Plus, "New worktree", actions::AddWorktree)
@@ -573,7 +579,7 @@ impl Sidebar {
                         actions::ManageRemotes,
                     ),
                 })
-                .child(caption(format::digits(*count), cx)),
+                .child(button_caption(format::digits(*count), cx)),
             Row::Folder {
                 label,
                 depth,
@@ -582,9 +588,9 @@ impl Sidebar {
                 ..
             } => line(*depth)
                 .child(chevron(*is_open, cx))
-                .child(one_line("name", label.clone()).flex_1())
+                .child(button_line("name", label.clone()).flex_1())
                 .when(!is_open, |this| {
-                    this.child(caption(format::digits(*count), cx))
+                    this.child(button_caption(format::digits(*count), cx))
                 }),
             Row::Worktree(index) => match snapshot.worktrees.get(*index) {
                 Some(worktree) => {
@@ -592,10 +598,10 @@ impl Sidebar {
                     line(1)
                         .child(state_icon(IconName::FolderGit2, is_current, cx))
                         .child(
-                            one_line("name", worktree_name(worktree))
+                            button_line("name", worktree_name(worktree))
                                 .when(is_current, |this| this.font_semibold()),
                         )
-                        .child(one_line_caption("head", worktree.head.label(), cx).flex_1())
+                        .child(button_line_caption("head", worktree.head.label(), cx).flex_1())
                 }
                 None => div(),
             },
@@ -613,22 +619,22 @@ impl Sidebar {
                                 snapshot.status.head.branch() == Some(branch.name.as_str());
                             line.child(state_icon(IconName::GitBranch, is_current, cx))
                                 .child(
-                                    one_line("name", label.clone())
+                                    button_line("name", label.clone())
                                         .flex_1()
                                         .when(is_current, |this| this.font_semibold()),
                                 )
                                 .children(branch.upstream.as_ref().and_then(|upstream| {
-                                    distance(upstream).map(|text| caption(text, cx))
+                                    distance(upstream).map(|text| button_caption(text, cx))
                                 }))
                         }
                         None => line,
                     },
                     Section::Remotes => line
                         .child(quiet_icon(IconName::GitBranch, cx))
-                        .child(one_line("name", label.clone()).flex_1()),
+                        .child(button_line("name", label.clone()).flex_1()),
                     Section::Tags | Section::Worktrees => line
                         .child(quiet_icon(IconName::Tag, cx))
-                        .child(one_line("name", label.clone()).flex_1()),
+                        .child(button_line("name", label.clone()).flex_1()),
                 }
             }
         }

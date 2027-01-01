@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use nenrin_git::{ChangeKind, Operation};
 
-use super::{Form, Style, field, fields, open_form, unlabeled};
+use super::{Form, Style, explain, field, fields, open_form, unlabeled};
 use crate::{
     format,
     model::{RepositoryModel, Snapshot},
@@ -90,9 +90,11 @@ impl Render for SaveStash {
             }));
         let files = format::count(self.untracked, "file");
         fields().child(field("Message", message)).child(
-            unlabeled(includes_untracked)
-                .description(format!("Git does not track {files}."))
-                .visible(self.untracked > 0),
+            explain(
+                unlabeled(includes_untracked),
+                format!("Git does not track {files}."),
+            )
+            .visible(self.untracked > 0),
         )
     }
 }

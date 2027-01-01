@@ -3,7 +3,7 @@
 
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Rems, StatefulInteractiveElement as _, Styled as _,
+    Rems, Role, StatefulInteractiveElement as _, Styled as _,
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -13,14 +13,14 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems,
+    rems, text,
 };
 use nenrin_git::{DiffContent, FileDiff, Head, LineKind};
 
 use super::{
     ChangesPage,
     commands::FileCommand,
-    list::{description, file_name, mark},
+    list::{description, file_name, mark, spoken},
     rows::{FileRow, Section},
 };
 use crate::{
@@ -99,10 +99,10 @@ impl ChangesPage {
                         .bg(cx.theme().sidebar)
                         .text_size(CAPTION)
                         .text_color(cx.theme().muted_foreground)
-                        .child(div().flex_1().min_w_0().child(
+                        .child(div().flex_1().min_w_0().child(text!(
                             "Changes of spaces are hidden. Show them to stage or discard \
-                             individual lines.",
-                        )),
+                             individual lines."
+                        ))),
                 )
             })
             .child(div().flex_1().min_h_0().child(content))
@@ -114,6 +114,8 @@ impl ChangesPage {
         let description = description(file);
         let title = h_flex()
             .id("file-title")
+            .role(Role::Label)
+            .aria_label(spoken(file))
             .flex_1()
             .min_w(TITLE_WIDTH)
             .gap_2()
@@ -137,12 +139,17 @@ impl ChangesPage {
         }
         let (added, removed) = self.diff.read(cx).file().map_or((0, 0), changed_lines);
         let theme = cx.theme();
-        let number = |sign: &str, count: usize, color| {
+        let number = |sign: &str, count: usize, verb: &'static str, color| {
+            let count = format::digits(count);
             div()
+                .id(verb)
+                .role(Role::Label)
+                // VoiceOver reads the word instead of the sign.
+                .aria_value(format!("{count} {verb}"))
                 .flex_none()
                 .text_size(CAPTION)
                 .text_color(color)
-                .child(format!("{sign}{}", format::digits(count)))
+                .child(format!("{sign}{count}"))
         };
         let commands: &[FileCommand] = match file.key.section {
             Section::Unstaged => &[FileCommand::Discard, FileCommand::Stage],
@@ -150,10 +157,10 @@ impl ChangesPage {
             Section::Conflicts => &[],
         };
         line.when(added > 0, |this| {
-            this.child(number("+", added, theme.green))
+            this.child(number("+", added, "added", theme.green))
         })
         .when(removed > 0, |this| {
-            this.child(number("−", removed, theme.red))
+            this.child(number("−", removed, "removed", theme.red))
         })
         .child(
             h_flex()

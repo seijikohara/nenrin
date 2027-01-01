@@ -136,7 +136,10 @@ fn an_unfinished_operation_has_its_own_command(cx: &mut TestAppContext) {
     assert_eq!(test.read("a.txt").as_deref(), Some("two\n"));
     window.press("enter");
     assert_eq!(test.read("a.txt").as_deref(), Some("one\n"));
-    assert_eq!(window.rows("operation")[0], "Switch to other, now, undone");
+    assert_eq!(
+        window.rows("operation")[0],
+        "Switch to other, now, undone, unfinished"
+    );
 }
 
 #[gpui_kit::test]
@@ -257,7 +260,7 @@ fn an_interruption_blocks_all_rows(cx: &mut TestAppContext) {
         .unwrap();
     let mut window = TestWindow::open(&test, Page::Undo, cx);
     assert!(window.has("show-changes"));
-    let reason = window.read(|window, _| window.find("banner").label().map(str::to_owned));
+    let reason = window.read(|window, _| window.find("interruption").label().map(str::to_owned));
     assert!(reason.is_some_and(|reason| !reason.is_empty()));
     assert_eq!(window.rows("operation").len(), 4);
     window.press("enter");

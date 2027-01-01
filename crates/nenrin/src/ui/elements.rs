@@ -1,9 +1,11 @@
 //! Small elements that several parts of the window share.
 
+use std::panic::Location;
+
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Div, ElementId, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledText, TestSupportExt as _, Window,
+    IntoElement, ParentElement as _, Rems, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _, Text, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         alert::{Alert, AlertVariant},
@@ -18,8 +20,11 @@ use gpui_kit::{
         spinner::Spinner,
         tag::Tag,
         tooltip::Tooltip,
+        v_flex,
     },
-    div, px, relative,
+    div,
+    prelude::FluentBuilder as _,
+    px, relative, rems, text,
 };
 
 use crate::{
@@ -29,25 +34,64 @@ use crate::{
 
 /// The widest line of an explanation.
 const EXPLANATION_WIDTH: f32 = 440.;
+/// The height of a line in a message, as in the notifications of GPUI Kit.
+const MESSAGE_LINE_HEIGHT: Rems = rems(1.25);
 
-/// Shows text in the font for code.
-pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .font_family(cx.theme().mono_font_family.clone())
-        .child(text.into())
+/// Creates a text that VoiceOver reads. The place of the call identifies the text.
+#[track_caller]
+fn readable(text: impl Into<SharedString>) -> Text {
+    Text::new(ElementId::CodeLocation(*Location::caller()), text.into())
 }
 
-/// Shows secondary information.
+/// Shows text in the font for code.
+///
+/// The place of the call identifies the text for VoiceOver. A call that runs several times
+/// needs a parent with a different ID each time.
+#[track_caller]
+pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
+    code_style(cx).child(readable(text))
+}
+
+/// Creates a [`code`] inside an element with a name, such as a button or a row.
+///
+/// VoiceOver reads only the name and the description of such an element. The caller adds the
+/// text to one of them.
+pub fn button_code(text: impl Into<SharedString>, cx: &App) -> Div {
+    code_style(cx).child(text.into())
+}
+
+fn code_style(cx: &App) -> Div {
+    div().font_family(cx.theme().mono_font_family.clone())
+}
+
+/// Shows secondary information. See [`code`] for the identity of the text.
+#[track_caller]
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
+    caption_style(cx).child(readable(text))
+}
+
+/// Creates a [`caption`] inside an element with a name. See [`button_code`].
+pub fn button_caption(text: impl Into<SharedString>, cx: &App) -> Div {
+    caption_style(cx).child(text.into())
+}
+
+fn caption_style(cx: &App) -> Div {
     div()
         .text_size(CAPTION)
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
 }
 
 /// Shows a text in one line. A text without sufficient space ends with an ellipsis, and only
 /// then the tooltip shows the whole text.
 pub fn one_line(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    button_line(id, text.clone()).when(!text.is_empty(), |this| {
+        this.role(Role::Label).aria_value(text)
+    })
+}
+
+/// Creates a [`one_line`] inside an element with a name. See [`button_code`].
+pub fn button_line(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     let content = StyledText::new(text.clone());
     let layout = content.layout().clone();
@@ -84,6 +128,17 @@ pub fn one_line_caption(
         .text_color(cx.theme().muted_foreground)
 }
 
+/// Creates a [`one_line_caption`] inside an element with a name. See [`button_code`].
+pub fn button_line_caption(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    button_line(id, text)
+        .text_size(CAPTION)
+        .text_color(cx.theme().muted_foreground)
+}
+
 /// Shows an icon in the color of secondary information.
 pub fn quiet_icon(icon: IconName, cx: &App) -> Icon {
     Icon::new(icon)
@@ -92,13 +147,13 @@ pub fn quiet_icon(icon: IconName, cx: &App) -> Icon {
 }
 
 /// Adds a short state, such as "Unfinished", to a tag. A long text ends with an
-/// ellipsis.
+/// ellipsis. The name or the description of the element around the tag contains the text.
 pub fn state_tag(tag: Tag, text: impl Into<SharedString>) -> Tag {
     tag.small()
         .flex_none()
         .max_w_64()
         .text_size(CAPTION)
-        .child(one_line("state", text))
+        .child(button_line("state", text))
 }
 
 /// Shows in the middle of a page that it has no content. The caller adds the buttons
@@ -115,7 +170,7 @@ pub fn explained(
 ) -> Empty {
     let explanation = EmptyDescription::new()
         .text_size(BODY)
-        .child(explanation.into());
+        .child(text!(explanation));
     let header = empty_header(icon, title).description(explanation);
     Empty::new().size_full().header(header)
 }
@@ -152,6 +207,7 @@ pub fn empty_actions(buttons: impl IntoIterator<Item = Button>) -> EmptyContent 
 }
 
 /// Shows that a page reads its content.
+#[track_caller]
 pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
     h_flex()
         .size_full()
@@ -161,7 +217,7 @@ pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(BODY)
         .text_color(cx.theme().muted_foreground)
         .child(Spinner::new().small())
-        .child(text.into())
+        .child(readable(text))
 }
 
 /// Shows an important message without buttons. The text must also name the state.
@@ -183,11 +239,13 @@ pub fn alert(id: &'static str, variant: AlertVariant, text: SharedString) -> imp
 }
 
 /// Shows an important state with its buttons above the content of a page. VoiceOver
-/// reads `label`, because `content` has only plain texts.
+/// reads `label`, because `content` has only plain texts. `id` is different for each banner
+/// of a page.
 ///
 /// The component `Alert` accepts only a text as its content, so a message with buttons
 /// cannot use the component.
 pub fn banner<C: IntoElement>(
+    id: &'static str,
     icon: IconName,
     color: Hsla,
     label: SharedString,
@@ -195,7 +253,7 @@ pub fn banner<C: IntoElement>(
     cx: &App,
 ) -> impl IntoElement + use<C> {
     h_flex()
-        .id("banner")
+        .id(id)
         .test_support()
         .role(Role::Alert)
         .aria_label(label)
@@ -226,6 +284,7 @@ pub fn header(title: impl Into<SharedString>, cx: &App) -> Div {
             div()
                 .id(title.clone())
                 .role(Role::Heading)
+                .aria_label(title.clone())
                 .text_size(BODY)
                 .font_semibold()
                 .child(title),
@@ -274,15 +333,35 @@ pub fn icon_button(
         .tooltip(label)
 }
 
+/// Creates a message in the style of GPUI Kit whose texts VoiceOver reads.
+///
+/// The title and the message of the component are strings without a node.
+pub fn notification(
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+) -> Notification {
+    let (title, message) = (title.into(), message.into());
+    Notification::new().content(move |_, _, _| {
+        let line = || div().text_sm().line_height(MESSAGE_LINE_HEIGHT);
+        v_flex()
+            .when(!title.is_empty(), |this| {
+                this.child(line().font_semibold().child(text!(title.clone())))
+            })
+            .when(!message.is_empty(), |this| {
+                this.child(line().child(text!(message.clone())))
+            })
+            .into_any_element()
+    })
+}
+
 /// Copies a text, and confirms the copy.
 pub fn copy(text: impl Into<String>, name: &str, window: &mut Window, cx: &mut App) {
     struct Copied;
     cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
     window.push_notification(
-        Notification::new()
+        notification("", format!("Copied {name}"))
             .id::<Copied>()
-            .with_type(NotificationType::Success)
-            .message(format!("Copied {name}")),
+            .with_type(NotificationType::Success),
         cx,
     );
 }

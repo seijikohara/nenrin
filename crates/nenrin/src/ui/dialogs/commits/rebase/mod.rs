@@ -34,7 +34,7 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::{Form, Style, hint, open_form},
-        elements::{alert, code, list_item, one_line, quiet_icon},
+        elements::{alert, button_code, button_line, list_item, quiet_icon},
         notices,
     },
 };
@@ -438,6 +438,7 @@ impl Rebase {
         let Step { commit, choice, .. } = &self.plan.steps()[index];
         let choice = *choice;
         let subject = SharedString::from(commit.subject.clone());
+        let id = commit.id.short();
         let dragged = DraggedStep {
             index,
             subject: subject.clone(),
@@ -468,19 +469,21 @@ impl Rebase {
                             .child(quiet_icon(IconName::CornerDownRight, cx).flex_none())
                     })
                     .child(
-                        one_line("subject", subject.clone()).when(choice == Choice::Drop, |this| {
-                            this.line_through().text_color(theme.muted_foreground)
-                        }),
+                        button_line("subject", subject.clone())
+                            .when(choice == Choice::Drop, |this| {
+                                this.line_through().text_color(theme.muted_foreground)
+                            }),
                     ),
             )
             .child(
-                code(commit.id.short(), cx)
+                button_code(id.clone(), cx)
                     .flex_none()
                     .text_size(CAPTION)
                     .text_color(theme.muted_foreground),
             );
         let label = format!("{}: {subject}", choice.label());
         list_item(("step", index), label, self.selected == index)
+            .aria_description(id)
             .w_full()
             .h(px(ROW_HEIGHT))
             .py_0()
@@ -595,6 +598,7 @@ impl Rebase {
                 div()
                     .id("result")
                     .test_support()
+                    .role(Role::Label)
                     .aria_label(result.clone())
                     .text_size(BODY)
                     .font_medium()

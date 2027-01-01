@@ -16,19 +16,21 @@ use gpui_kit::{
         select::{Select, SelectState},
         v_flex,
     },
-    div, px,
+    div, px, text,
 };
 use nenrin_git::{Error, Operation, Remote, RemoteBranchName};
 
 pub use super::divergence::{resolve_pull, resolve_push};
-use super::{Form, Style, WIDTH, check_name, close_button, confirm, field, fields, open_form};
+use super::{
+    Form, Style, WIDTH, check_name, close_button, confirm, explain, field, fields, open_form,
+};
 use crate::{
     assets::IconName,
     format,
     model::{RepositoryModel, Snapshot},
     theme::BODY,
     ui::{
-        elements::{icon_button, one_line, one_line_caption},
+        elements::{button_line, button_line_caption, icon_button},
         notices,
     },
 };
@@ -179,13 +181,13 @@ impl Render for PushBranch {
                     .id("remote")
                     .accessibility_label("Remote"),
             ))
-            .child(
+            .child(explain(
                 field(
                     "Branch on the remote",
                     Input::new(&self.name).aria_label("Branch on the remote"),
-                )
-                .description("The next push uses the same branch."),
-            )
+                ),
+                "The next push uses the same branch.",
+            ))
     }
 }
 
@@ -232,7 +234,9 @@ impl Render for RemoteList {
             return div()
                 .text_size(BODY)
                 .text_color(cx.theme().muted_foreground)
-                .child("This repository has no remotes. Add one to exchange commits with a server.")
+                .child(text!(
+                    "This repository has no remotes. Add one to exchange commits with a server."
+                ))
                 .into_any_element();
         }
         let border = cx.theme().border;
@@ -264,11 +268,13 @@ impl Render for RemoteList {
                         .min_w_0()
                         .gap_0p5()
                         .child(
-                            one_line("name", remote.name.clone())
+                            button_line("name", remote.name.clone())
                                 .text_size(BODY)
                                 .font_medium(),
                         )
-                        .child(one_line_caption("address", address, cx).font_family(mono.clone())),
+                        .child(
+                            button_line_caption("address", address, cx).font_family(mono.clone()),
+                        ),
                 )
                 .child(icon_button("edit", IconName::Pencil, "Change the address").on_click(edit))
                 .child(icon_button("remove", IconName::Trash, "Remove").on_click(remove));
@@ -469,7 +475,10 @@ impl Render for EditRemote {
         fields()
             .children(is_new.then(|| field("Name", Input::new(&self.name).aria_label("Name"))))
             .child(if is_new {
-                address.description("Fetch afterwards to see the branches of the remote.")
+                explain(
+                    address,
+                    "Fetch afterwards to see the branches of the remote.",
+                )
             } else {
                 address
             })

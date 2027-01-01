@@ -37,8 +37,8 @@ use crate::{
     ui::{
         diff_view::DiffView,
         elements::{
-            caption, code, copy, empty_actions, explained, header, item_row, list_item, one_line,
-            one_line_caption, reading,
+            button_caption, button_code, button_line, button_line_caption, caption, copy,
+            empty_actions, explained, header, item_row, list_item, one_line, reading,
         },
         selection::Selection,
     },
@@ -406,45 +406,43 @@ impl StashesPage {
         let label = [&[title.to_string(), age.clone()], facts.as_slice()].concat();
         let is_selected = self.selection.contains(&id);
         let is_current = self.focus.is_focused(window) && is_selected;
-        let row = list_item(("stash", index), label.join(", "), is_selected)
-            .when(is_current, |this| this.aria_active_descendant())
-            .w_full()
-            .h(STASH_HEIGHT)
-            .px_4()
-            .text_size(BODY)
-            .child(
-                v_flex()
-                    .size_full()
-                    .min_w_0()
-                    .justify_center()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_3()
-                            .child(one_line("title", title).flex_1())
-                            .child(caption(age, cx).flex_none()),
-                    )
-                    .child(
-                        h_flex().min_w_0().gap_3().children(
-                            facts
-                                .into_iter()
-                                .enumerate()
-                                .map(|(index, fact)| one_line_caption(("fact", index), fact, cx)),
-                        ),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.focus.focus(window, cx);
-                this.select(id, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, window, cx| {
+        let row =
+            list_item(("stash", index), label.join(", "), is_selected)
+                .when(is_current, |this| this.aria_active_descendant())
+                .w_full()
+                .h(STASH_HEIGHT)
+                .px_4()
+                .text_size(BODY)
+                .child(
+                    v_flex()
+                        .size_full()
+                        .min_w_0()
+                        .justify_center()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .gap_3()
+                                .child(button_line("title", title).flex_1())
+                                .child(button_caption(age, cx).flex_none()),
+                        )
+                        .child(h_flex().min_w_0().gap_3().children(
+                            facts.into_iter().enumerate().map(|(index, fact)| {
+                                button_line_caption(("fact", index), fact, cx)
+                            }),
+                        )),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.focus.focus(window, cx);
                     this.select(id, cx);
-                }),
-            );
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.select(id, cx);
+                    }),
+                );
         item_row(index, id, row)
             .context_menu({
                 let page = cx.weak_entity();
@@ -582,18 +580,19 @@ impl StashesPage {
                     .min_w_0()
                     .gap_2()
                     .child(
-                        code(format::change_letter(summary.kind), cx)
+                        button_code(format::change_letter(summary.kind), cx)
                             .flex_none()
                             .w_4()
                             .text_size(CAPTION)
                             .text_color(change_color(summary.kind, cx)),
                     )
-                    .child(one_line("name", name).flex_none().max_w_2_3())
-                    .child(one_line_caption("folder", folder, cx).flex_1())
+                    .child(button_line("name", name).flex_none().max_w_2_3())
+                    .child(button_line_caption("folder", folder, cx).flex_1())
                     .map(|this| match summary.lines {
                         Some((added, removed)) => {
-                            let count =
-                                |text, color| caption(text, cx).flex_none().text_color(color);
+                            let count = |text, color| {
+                                button_caption(text, cx).flex_none().text_color(color)
+                            };
                             this.when(added > 0, |this| {
                                 this.child(count(format!("+{added}"), theme.green))
                             })
@@ -601,7 +600,7 @@ impl StashesPage {
                                 this.child(count(format!("−{removed}"), theme.red))
                             })
                         }
-                        None => this.child(caption("Binary", cx).flex_none()),
+                        None => this.child(button_caption("Binary", cx).flex_none()),
                     }),
             )
     }

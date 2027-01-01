@@ -1,7 +1,8 @@
 //! The changed files of a commit.
 
 use gpui_kit::{
-    App, Hsla, IntoElement, ParentElement as _, Styled as _,
+    App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _,
     component::{ActiveTheme as _, h_flex},
     div,
     prelude::FluentBuilder as _,
@@ -12,23 +13,35 @@ use nenrin_git::FileSummary;
 use crate::{
     format,
     theme::{BODY, CAPTION, change_color},
-    ui::elements::{code, one_line, one_line_caption},
+    ui::elements::{button_code, button_line, button_line_caption},
 };
 
 /// Describes a file for VoiceOver.
 pub fn description(file: &FileSummary) -> String {
-    let path = file.path.display();
-    let lines = file.lines.map_or(String::new(), |(added, removed)| {
-        format!(", {added} added, {removed} removed")
-    });
-    format!("{path}, {}{lines}", format::change_name(file.kind))
+    let path = file.path.display().to_string();
+    let texts = [path, format::change_name(file.kind).to_owned()].into_iter();
+    let texts = texts
+        .chain(old_name(file))
+        .chain(file.lines.map(spoken_lines));
+    texts.collect::<Vec<_>>().join(", ")
+}
+
+/// Returns the name of a file before the change, such as "from old.txt".
+fn old_name(file: &FileSummary) -> Option<String> {
+    let path = file.old_path.as_ref()?;
+    Some(format!("from {}", path.display()))
+}
+
+/// Describes the numbers of added and removed lines for VoiceOver.
+fn spoken_lines((added, removed): (u32, u32)) -> String {
+    format!("{added} added, {removed} removed")
 }
 
 /// Shows the kind, the name, the folder, and the changed lines of a file.
 pub fn row(file: &FileSummary, cx: &App) -> impl IntoElement + use<> {
     let (folder, name) = format::folder_and_name(&file.path);
-    let folder = match &file.old_path {
-        Some(old_path) => format!("{folder} from {}", old_path.display()),
+    let folder = match old_name(file) {
+        Some(old_name) => format!("{folder} {old_name}"),
         None => folder,
     };
     let folder = folder.trim_start().trim_end_matches('/').to_owned();
@@ -38,7 +51,7 @@ pub fn row(file: &FileSummary, cx: &App) -> impl IntoElement + use<> {
         .gap_2()
         .text_size(BODY)
         .child(
-            code(format::change_letter(file.kind), cx)
+            button_code(format::change_letter(file.kind), cx)
                 .flex_none()
                 .w(rems(0.75))
                 .text_center()
@@ -50,14 +63,21 @@ pub fn row(file: &FileSummary, cx: &App) -> impl IntoElement + use<> {
                 .min_w_0()
                 .gap_2()
                 // The folder loses its space before the name does.
-                .child(one_line("name", name))
-                .child(one_line_caption("folder", folder, cx).flex_1()),
+                .child(button_line("name", name))
+                .child(button_line_caption("folder", folder, cx).flex_1()),
         )
-        .children(file.lines.map(|lines| changed_lines(lines, cx)))
+        .children(file.lines.map(|lines| lines_and_shares(lines, cx)))
 }
 
 /// Shows the numbers of added and removed lines, and a bar with their shares.
-pub fn changed_lines((added, removed): (u32, u32), cx: &App) -> impl IntoElement + use<> {
+pub fn changed_lines(lines: (u32, u32), cx: &App) -> impl IntoElement + use<> {
+    lines_and_shares(lines, cx)
+        .id("changed-lines")
+        .role(Role::Label)
+        .aria_value(spoken_lines(lines))
+}
+
+fn lines_and_shares((added, removed): (u32, u32), cx: &App) -> Div {
     let theme = cx.theme();
     let (green, red) = (theme.green, theme.red);
     let total = added.saturating_add(removed);

@@ -18,7 +18,7 @@ pub use super::merges::{merge, rebase};
 use super::{
     Form, Style,
     branch_picker::{BranchPicker, remote_branches},
-    check_name, confirm, field, fields, merges, open_form,
+    check_name, confirm, explain, field, fields, merges, open_form,
     remotes::{self, split_upstream},
     unlabeled,
 };
@@ -418,10 +418,10 @@ impl Form for RenameBranch {
 
 impl Render for RenameBranch {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        fields().child(
-            field("Name", Input::new(&self.to).aria_label("Name"))
-                .description("The branch on the remote keeps its name."),
-        )
+        fields().child(explain(
+            field("Name", Input::new(&self.to).aria_label("Name")),
+            "The branch on the remote keeps its name.",
+        ))
     }
 }
 
@@ -474,10 +474,10 @@ impl Render for SetUpstream {
             }));
         div().id("upstream").track_focus(&self.focus).child(
             fields()
-                .child(
-                    field("Remote branch", self.upstream.clone())
-                        .description("Pull and Push exchange commits with this branch."),
-                )
+                .child(explain(
+                    field("Remote branch", self.upstream.clone()),
+                    "Pull and Push exchange commits with this branch.",
+                ))
                 .child(unlabeled(removes).visible(self.current.is_some())),
         )
     }

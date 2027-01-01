@@ -3,8 +3,9 @@
 use std::ops::Range;
 
 use gpui_kit::{
-    App, HighlightStyle, InteractiveText, IntoElement, StyledText, UnderlineStyle,
-    component::ActiveTheme as _, px,
+    App, HighlightStyle, InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _,
+    Role, StatefulInteractiveElement as _, StyledText, UnderlineStyle, component::ActiveTheme as _,
+    div, px,
 };
 
 const SCHEMES: [&str; 2] = ["https://", "http://"];
@@ -28,9 +29,14 @@ pub fn message(text: &str, cx: &App) -> impl IntoElement + use<> {
     };
     let highlights = links.iter().map(|range| (range.clone(), style));
     let styled = StyledText::new(text.to_owned()).with_highlights(highlights);
-    InteractiveText::new("message", styled).on_click(links, move |index, _, cx| {
+    let content = InteractiveText::new("message", styled).on_click(links, move |index, _, cx| {
         cx.open_url(&addresses[index]);
-    })
+    });
+    div()
+        .id("message-text")
+        .role(Role::Label)
+        .aria_value(text.to_owned())
+        .child(content)
 }
 
 /// Finds the web addresses in a text.

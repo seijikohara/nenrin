@@ -13,7 +13,10 @@ use gpui_kit::{
 };
 use nenrin_git::{Error, JournalEntry, Operation, Outcome};
 
-use super::{dialogs, elements::copy};
+use super::{
+    dialogs,
+    elements::{code, copy, notification},
+};
 use crate::model::{Destination, Page, Report, RepositoryModel, Request};
 
 /// The time that a message with the button Undo stays visible.
@@ -190,16 +193,9 @@ fn notice(
     title: impl Into<SharedString>,
     message: impl Into<SharedString>,
 ) -> Notification {
-    let message = message.into();
-    let notice = Notification::new()
+    notification(title, message)
         .id::<OperationNotice>()
         .with_type(kind)
-        .title(title);
-    if message.is_empty() {
-        notice
-    } else {
-        notice.message(message)
-    }
 }
 
 /// Adds the button Undo to the message about an operation.
@@ -280,7 +276,7 @@ fn show_details(
         dialog
             .title(title.clone())
             .w(px(DETAILS_WIDTH))
-            .child(super::elements::code(text.clone(), cx).text_size(crate::theme::CAPTION))
+            .child(code(text.clone(), cx).text_size(crate::theme::CAPTION))
             .footer(
                 div().flex().justify_end().child(
                     Button::new("copy-details")
@@ -399,7 +395,7 @@ mod tests {
                     create_branch_elsewhere(repository, command);
                     fs::write(&done, "").unwrap();
                 });
-                window.click(command);
+                window.click_in_title_bar(SharedString::from(command.to_lowercase()));
             });
             assert!(!window.has("Undo"), "{command}");
             let latest = window

@@ -15,7 +15,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative, rems, uniform_list,
+    px, relative, rems, text, uniform_list,
 };
 use nenrin_git::{BlameLine, Commit, Error, FileVersion, Oid, Repository};
 
@@ -28,7 +28,8 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         elements::{
-            caption, copy, empty, explained, icon_button, one_line, one_line_caption, reading,
+            button_caption, button_line, button_line_caption, copy, empty, explained, icon_button,
+            one_line, one_line_caption, reading,
         },
         notices,
     },
@@ -347,7 +348,7 @@ impl Blame {
                     .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
             )
             .when(!is_narrow, |this| {
-                this.child(div().flex_none().child("Blame of"))
+                this.child(div().flex_none().child(text!("Blame of")))
             })
             .child(
                 one_line("path", target.path.display().to_string())
@@ -444,8 +445,10 @@ impl Blame {
         let label = format!("Line {}, {}, {subject}, {author}", index + 1, line.text);
         // The first visible line also names its commit, so a long part of a file
         // never appears without a name.
-        let commit = (is_first || index == layout.first)
-            .then(|| render_commit(line, subject.to_owned(), layout, cx));
+        let shows_commit = is_first || index == layout.first;
+        let commit = shows_commit.then(|| render_commit(line, subject.to_owned(), layout, cx));
+        let age = line.commit.as_ref().filter(|_| shows_commit);
+        let age = age.map(|commit| format::age(commit.authored_at, layout.now));
         let column = h_flex()
             .absolute()
             .top_0()
@@ -474,6 +477,7 @@ impl Blame {
             .test_support()
             .role(Role::ListItem)
             .aria_label(label)
+            .when_some(age, |this, age| this.aria_description(age))
             .relative()
             .min_w_full()
             .h(LINE_HEIGHT)
@@ -580,14 +584,14 @@ fn render_commit(line: &Line, subject: String, layout: RowLayout, cx: &App) -> A
         .gap_2()
         .font_family(cx.theme().font_family.clone())
         .text_size(CAPTION)
-        .child(one_line("subject", subject).flex_1())
+        .child(button_line("subject", subject).flex_1())
         .children(author.map(|name| {
-            one_line_caption("author", name, cx)
+            button_line_caption("author", name, cx)
                 .flex_none()
                 .w(AUTHOR_WIDTH)
         }))
         .children(age.map(|age| {
-            caption(age, cx)
+            button_caption(age, cx)
                 .flex_none()
                 .w(AGE_WIDTH)
                 .whitespace_nowrap()

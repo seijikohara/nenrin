@@ -7,7 +7,7 @@ use gpui_kit::{
         ActiveTheme as _, Sizable as _, h_flex, progress::Progress, spinner::Spinner,
         status_bar::StatusBar, tooltip::Tooltip,
     },
-    div,
+    div, text,
 };
 
 use super::{
@@ -52,12 +52,12 @@ impl Shell {
             .child(quiet_icon(IconName::SquareTerminal, cx));
         let Some(latest) = latest else {
             return line
-                .child("The Git command of each operation appears here")
+                .child(text!("The Git command of each operation appears here"))
                 .into_any_element();
         };
         let commands = latest.commands;
         let Some(first) = commands.first() else {
-            return line.child(latest.title).into_any_element();
+            return line.child(text!(latest.title)).into_any_element();
         };
         let text = match commands.len() {
             1 => first.clone(),
