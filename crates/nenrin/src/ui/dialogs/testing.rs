@@ -233,7 +233,21 @@ impl TestWindow {
 
     /// Clicks the control with an accessible name.
     pub fn click(&mut self, label: &str) {
-        let position = self.get(label).bounds().center();
+        let control = self.get(label);
+        self.click_control(&control);
+    }
+
+    /// Clicks a button in the title bar. Its name can contain the number of the commits.
+    pub fn click_in_title_bar(&mut self, id: impl Into<ElementId>) {
+        let (title_bar, id) = (ElementId::from("title-bar"), id.into());
+        let control = self.controls().into_iter().find(|control| {
+            control.path().contains(&title_bar) && control.path().last() == Some(&id)
+        });
+        self.click_control(&control.unwrap());
+    }
+
+    fn click_control(&mut self, control: &ElementSnapshot) {
+        let position = control.bounds().center();
         self.cx.simulate_click(position, Modifiers::default());
         self.settle();
     }

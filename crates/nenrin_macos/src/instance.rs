@@ -13,10 +13,10 @@
 use std::{
     ffi::OsStr,
     fs::{File, TryLockError},
-    io, mem,
-    os::unix::fs::FileExt as _,
+    io, iter, mem,
+    os::unix::{fs::FileExt as _, process::CommandExt as _},
     path::{Path, PathBuf},
-    process::{self, Command},
+    process::{self, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -28,6 +28,9 @@ use objc2_foundation::{NSBundle, NSComparisonResult, NSDate, NSString};
 /// The longest time between the lock of another process and its entry in the list of
 /// the running apps.
 const START_LIMIT: Duration = Duration::from_secs(10);
+/// The longest time between the last window of an app that quits and the end of its
+/// process. GPUI waits up to 200 ms for the last tasks.
+const QUIT_LIMIT: Duration = Duration::from_millis(500);
 const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Shows the window of an instance that started before this process, and passes
@@ -42,44 +45,84 @@ const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// `false`, so developers can run it next to the installed app.
 pub fn show_earlier_instance(
     folders: &[PathBuf],
-    open_lock: impl FnOnce() -> io::Result<File>,
+    open_lock: impl Fn() -> io::Result<File>,
 ) -> bool {
     let Some(identifier) = NSBundle::mainBundle().bundleIdentifier() else {
         return false;
     };
     let find = |id| find_instance(&identifier, |app| app.processIdentifier() == id);
-    let earlier = find_running(
-        || find_earlier_instance(&identifier),
-        || lock_or_find(open_lock()?, START_LIMIT, find),
-    );
-    let Some(earlier) = earlier else {
+    let search = || {
+        find_running(
+            || find_earlier_instance(&identifier),
+            || lock_or_find(open_lock()?, START_LIMIT, find),
+        )
+    };
+    let runs = |app: &Retained<NSRunningApplication>| find(app.processIdentifier()).is_some();
+    let Some(earlier) = find_staying(search, QUIT_LIMIT, runs) else {
         return false;
     };
     // To open a running app moves its window to the front and restores it from
-    // the Dock. `NSWorkspace` would open this process instead of the earlier one
-    // if both use the same bundle. The command opens the bundle after this
-    // process ends.
+    // the Dock. If both processes use the same bundle, macOS can select this process
+    // instead of the earlier one, so the command waits for the end of this process.
     let shown = earlier
         .bundleURL()
         .and_then(|url| url.path())
         .map(|bundle| open_in(Path::new(&bundle.to_string()), folders).spawn());
-    if let Some(Err(error)) = shown {
-        log::warn!("Cannot show the window of the running app: {error}");
+    match shown {
+        // The input of the command ends together with this process.
+        Some(Ok(command)) => mem::forget(command),
+        Some(Err(error)) => log::warn!("Cannot show the window of the running app: {error}"),
+        None => {}
     }
     true
 }
 
 /// Returns the command that opens the folders in the app. Without a folder, the
-/// command shows the window of the app.
+/// command shows the window of the app. The command waits for the end of its input.
 fn open_in(bundle: &Path, folders: &[PathBuf]) -> Command {
-    let mut command = Command::new("/usr/bin/open");
+    let mut command = after_input("/usr/bin/open");
     command
         .args([OsStr::new("-a"), bundle.as_os_str()])
         .args(folders);
     command
 }
 
-/// Finds the instance that stays instead of this process.
+/// Returns a command that runs the program after the end of its input.
+///
+/// macOS needs a moment to remove an ended process from its list. macOS can also end the
+/// processes in the group of an app that quits, so the command has a group of its own.
+fn after_input(program: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "read -r _; sleep 0.1; exec \"$@\"", "sh", program])
+        .stdin(Stdio::piped())
+        .process_group(0);
+    command
+}
+
+/// Finds an instance that does not quit at the moment.
+///
+/// An app that quits has no window, but stays in the list of macOS until the end of its
+/// process. If the instance of `search` ends within the limit, this process searches
+/// again, and can take its place.
+fn find_staying<T>(
+    search: impl Fn() -> Option<T>,
+    limit: Duration,
+    runs: impl Fn(&T) -> bool,
+) -> Option<T> {
+    iter::from_fn(search).find(|app| {
+        let start = Instant::now();
+        while runs(app) {
+            if start.elapsed() >= limit {
+                return true;
+            }
+            thread::sleep(CHECK_INTERVAL);
+        }
+        false
+    })
+}
+
+/// Finds the instance that runs already.
 ///
 /// `find` searches the list of macOS. `lock` also finds an instance that macOS does not
 /// list yet.
@@ -156,7 +199,7 @@ fn lock_or_find<T>(
         match lock.try_lock() {
             Ok(()) => {
                 if let Err(error) = write_id(&lock) {
-                    // Another process then finds the app in the list after the limit.
+                    // Another process then waits until the limit, and searches the list again.
                     log::error!("Cannot write the process ID of the app: {error}");
                 }
                 // The lock ends when the file closes. macOS closes the file at the end
@@ -208,6 +251,19 @@ mod tests {
     }
 
     #[test]
+    fn a_command_waits_for_the_end_of_its_input() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("file");
+        let mut command = after_input("/usr/bin/touch").arg(&file).spawn().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        assert!(command.try_wait().unwrap().is_none());
+        assert!(!file.exists());
+        // The function closes the input first.
+        assert!(command.wait().unwrap().success());
+        assert!(file.exists());
+    }
+
+    #[test]
     fn only_one_of_two_instances_is_earlier() {
         let first = NSDate::dateWithTimeIntervalSince1970(1.0);
         let second = NSDate::dateWithTimeIntervalSince1970(2.0);
@@ -221,6 +277,37 @@ mod tests {
         assert!(is_earlier(Some(&date), None));
         assert!(is_earlier(None, Some(&date)));
         assert!(is_earlier(None, None));
+    }
+
+    #[test]
+    fn a_process_takes_the_place_of_an_app_that_quits() {
+        let instances = Cell::new(vec!["quits"]);
+        let search = || {
+            let mut rest = instances.take();
+            let app = rest.pop();
+            instances.set(rest);
+            app
+        };
+        let checks = Cell::new(0);
+        let runs = |_: &_| {
+            checks.set(checks.get() + 1);
+            checks.get() < 3
+        };
+        assert_eq!(find_staying(search, QUIT_LIMIT, runs), None);
+        assert_eq!(checks.get(), 3);
+    }
+
+    #[test]
+    fn an_instance_that_runs_until_the_limit_stays() {
+        let limit = Duration::from_millis(1);
+        assert_eq!(find_staying(|| Some("runs"), limit, |_| true), Some("runs"));
+        // Another process took the place of the app that quits.
+        let searches = Cell::new(0);
+        let search = || {
+            searches.set(searches.get() + 1);
+            Some(searches.get())
+        };
+        assert_eq!(find_staying(search, limit, |id| *id == 2), Some(2));
     }
 
     #[test]
@@ -308,12 +395,19 @@ mod tests {
         let bundle = Path::new("/Applications/Nenrin.app");
         let arguments = |folders: &[PathBuf]| -> Vec<_> {
             let command = open_in(bundle, folders);
-            command.get_args().map(OsStr::to_owned).collect()
+            let arguments = command.get_args().map(OsStr::to_owned);
+            arguments
+                .skip_while(|argument| argument != "/usr/bin/open")
+                .collect()
         };
-        assert_eq!(arguments(&[]), ["-a", "/Applications/Nenrin.app"]);
+        assert_eq!(
+            arguments(&[]),
+            ["/usr/bin/open", "-a", "/Applications/Nenrin.app"]
+        );
         assert_eq!(
             arguments(&["/tmp/one two".into(), "/tmp/three".into()]),
             [
+                "/usr/bin/open",
                 "-a",
                 "/Applications/Nenrin.app",
                 "/tmp/one two",

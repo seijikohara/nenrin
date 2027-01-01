@@ -33,7 +33,7 @@ use crate::{
     assets::IconName,
     format,
     theme::{BODY, CAPTION, change_color},
-    ui::elements::{caption, icon_button, item_row, list_item, quiet_icon},
+    ui::elements::{button_caption, caption, icon_button, item_row, list_item, quiet_icon},
 };
 
 const ROW_HEIGHT: f32 = 28.;
@@ -229,8 +229,7 @@ impl ChangesPage {
                 .is_some_and(|other| self.selection.contains(&other.key))
         };
         let is_hovered = self.hovered == Some(index);
-        let label = format!("{}, {}", file.mark.name(), key.path.display());
-        let item = list_item(("file", index), label, is_selected)
+        let item = list_item(("file", index), spoken(file), is_selected)
             .size_full()
             .px_2()
             .py_0()
@@ -324,7 +323,12 @@ impl ChangesPage {
     }
 }
 
-/// Shows how a file changed.
+/// Describes a file for VoiceOver.
+pub fn spoken(file: &FileRow) -> String {
+    format!("{}, {}", file.mark.name(), file.key.path.display())
+}
+
+/// Shows how a file changed. The element around the mark has the name [`spoken`].
 pub fn mark(mark: Mark, cx: &App) -> Div {
     div()
         .flex_none()
@@ -343,11 +347,12 @@ fn mark_color(mark: Mark, cx: &App) -> Hsla {
     }
 }
 
-/// Shows the name of a file, followed by its folder.
+/// Shows the name of a file, followed by its folder. The element around the texts has the
+/// name [`spoken`].
 pub fn file_name(path: &Path, cx: &App) -> Div {
     let (folder, name) = format::folder_and_name(path);
     let folder = folder.trim_end_matches('/').to_owned();
-    let mut folder = caption(folder, cx).min_w_0().truncate();
+    let mut folder = button_caption(folder, cx).min_w_0().truncate();
     folder.style().flex_shrink = Some(FOLDER_SHRINK);
     h_flex()
         .min_w_0()

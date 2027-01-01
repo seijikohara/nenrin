@@ -12,16 +12,16 @@ use gpui_kit::{
         spinner::Spinner,
         v_flex,
     },
-    div, relative,
+    div, relative, text,
 };
 use nenrin_git::{Commit, Error, Head, MergeMode, Operation, PullMode, RemoteBranchName};
 
-use super::{Form, Style, branch_picker::Comparison, hint, open_form};
+use super::{Form, Style, branch_picker::Comparison, explained_option, open_form};
 use crate::{
     format,
     model::{RepositoryEvent, RepositoryModel, Request},
     theme::{BODY, CAPTION},
-    ui::elements::{caption, code, one_line},
+    ui::elements::{button_caption, button_code, button_line, caption},
 };
 
 /// The history has the other commits.
@@ -240,12 +240,12 @@ impl Divergence {
     ) -> impl IntoElement + use<> {
         let choices = self.choices();
         let radios = choices.iter().map(|&choice| {
-            Radio::new(choice.label())
+            let option = Radio::new(choice.label())
                 .small()
                 .label(choice.label())
                 .text_size(BODY)
-                .disabled(self.head.is_none() && choice != Choice::Replace)
-                .child(hint(self.effect(choice, comparison), cx))
+                .disabled(self.head.is_none() && choice != Choice::Replace);
+            explained_option(option, self.effect(choice, comparison), cx)
         });
         RadioGroup::vertical("choice")
             .selected_index(choices.iter().position(|choice| *choice == self.choice))
@@ -357,14 +357,14 @@ impl Render for Divergence {
             .track_focus(&self.focus)
             .gap_4()
             .text_size(BODY)
-            .child(div().line_height(relative(1.5)).child(explanation));
+            .child(div().line_height(relative(1.5)).child(text!(explanation)));
         match &self.state {
             State::Reading => content.child(
                 h_flex()
                     .gap_2()
                     .text_color(cx.theme().muted_foreground)
                     .child(Spinner::new().small())
-                    .child("Reading the commits of the remote…"),
+                    .child(text!("Reading the commits of the remote…")),
             ),
             // The dialog shows the problem below the fields.
             State::Failed(_) => content,
@@ -380,30 +380,23 @@ fn render_commits(commits: &[Commit], cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let (now, muted) = (format::now(), theme.muted_foreground);
     let rows = commits.iter().take(COMMIT_LIMIT).map(|commit| {
+        let (id, age) = (commit.id.short(), format::age(commit.committed_at, now));
+        let author_and_age = format!("{}, {age}", commit.author.name);
         h_flex()
             .id(SharedString::from(commit.id.to_string()))
             .test_support()
             .role(Role::ListItem)
             .aria_label(commit.subject.clone())
+            .aria_description(format!("{id}, {author_and_age}"))
             .gap_3()
             .child(
-                code(commit.id.short(), cx)
+                button_code(id, cx)
                     .flex_none()
                     .text_size(CAPTION)
                     .text_color(muted),
             )
-            .child(one_line("subject", commit.subject.clone()).flex_1())
-            .child(
-                caption(
-                    format!(
-                        "{}, {}",
-                        commit.author.name,
-                        format::age(commit.committed_at, now)
-                    ),
-                    cx,
-                )
-                .flex_none(),
-            )
+            .child(button_line("subject", commit.subject.clone()).flex_1())
+            .child(button_caption(author_and_age, cx).flex_none())
     });
     let others = commits.len().saturating_sub(COMMIT_LIMIT);
     v_flex()
@@ -461,12 +454,12 @@ mod tests {
     fn a_rejected_push_offers_a_rebase(cx: &mut TestAppContext) {
         let test = diverged();
         let mut window = TestWindow::new(test.repository(), cx);
-        window.click("Push");
+        window.click_in_title_bar("push");
         assert!(window.has("Theirs"), "the dialog shows the unknown commit");
         window.click("Pull with rebase");
         assert_eq!(subjects(&test, "main"), ["Ours", "Theirs", "Start"]);
         // The next push succeeds.
-        window.click("Push");
+        window.click_in_title_bar("push");
         assert_eq!(test.tip("origin/main"), test.tip("main"));
     }
 
@@ -484,7 +477,7 @@ mod tests {
             let test = diverged();
             test.git(&["update-ref", "refs/heads/origin/main", "main~1"]);
             let mut window = TestWindow::new(test.repository(), cx);
-            window.click("Push");
+            window.click_in_title_bar("push");
             window.click(choice);
             window.press("enter");
             let subjects = subjects(&test, "refs/heads/main");
@@ -497,7 +490,7 @@ mod tests {
         let test = diverged();
         test.git(&["remote", "add", "another", "/missing"]);
         let mut window = TestWindow::new(test.repository(), cx);
-        window.click("Push");
+        window.click_in_title_bar("push");
         assert!(window.has("Theirs"), "the dialog reads only one server");
         assert!(window.is_enabled("Pull with rebase"));
     }
@@ -506,8 +499,8 @@ mod tests {
     fn a_key_for_the_page_selects_no_way(cx: &mut TestAppContext) {
         let test = diverged();
         let mut window = TestWindow::new(test.repository(), cx);
-        for (command, key) in [("Push", "enter"), ("Pull", "space")] {
-            window.click(command);
+        for (command, key) in [("push", "enter"), ("pull", "space")] {
+            window.click_in_title_bar(command);
             assert_eq!(window.is_focused("Cancel"), Some(true), "{command}");
             window.press(key);
             assert!(!window.has("Cancel"), "{key} closes the dialog");
@@ -519,7 +512,7 @@ mod tests {
     fn a_rejected_push_offers_a_merge(cx: &mut TestAppContext) {
         let test = diverged();
         let mut window = TestWindow::new(test.repository(), cx);
-        window.click("Push");
+        window.click_in_title_bar("push");
         window.click("Pull with merge");
         window.press("enter");
         let parents = test.git(&["log", "-1", "--format=%P", "main"]);
@@ -531,7 +524,7 @@ mod tests {
         for (choice, parents) in [("Pull with rebase", 1), ("Pull with merge", 2)] {
             let test = diverged();
             let mut window = TestWindow::new(test.repository(), cx);
-            window.click("Pull");
+            window.click_in_title_bar("pull");
             assert!(window.has("Theirs"), "the dialog shows the unknown commit");
             assert!(!window.has("Replace the remote branch"));
             window.click(choice);
@@ -554,7 +547,7 @@ mod tests {
         let server = format!("git -C '{root}' switch --quiet other; git-upload-pack");
         test.git(&["config", "remote.origin.uploadpack", &server]);
         let mut window = TestWindow::new(test.repository(), cx);
-        window.click("Pull");
+        window.click_in_title_bar("pull");
         assert_eq!(test.git(&["branch", "--show-current"]).trim(), "other");
         for branch in ["main", "other"] {
             assert_eq!(test.tip(branch), start, "{branch}");
@@ -583,7 +576,7 @@ mod tests {
     fn a_rejected_push_can_replace_the_remote_branch(cx: &mut TestAppContext) {
         let test = diverged();
         let mut window = TestWindow::new(test.repository(), cx);
-        window.click("Push");
+        window.click_in_title_bar("push");
         window.click("Replace the remote branch");
         // An operation without an undo needs its button.
         window.press("enter");
@@ -597,7 +590,7 @@ mod tests {
     fn a_replacement_removes_only_the_commits_in_the_dialog(cx: &mut TestAppContext) {
         let test = diverged();
         let mut window = TestWindow::new(test.repository(), cx);
-        window.click("Push");
+        window.click_in_title_bar("push");
         window.click("Replace the remote branch");
         // A fetch of another app reads a commit that the dialog does not show.
         let colleague = test.beside("colleague");

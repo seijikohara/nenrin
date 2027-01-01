@@ -7,12 +7,12 @@ use gpui_kit::{
         ActiveTheme as _, Sizable as _, h_flex, progress::Progress, spinner::Spinner,
         status_bar::StatusBar, tooltip::Tooltip,
     },
-    div,
+    div, text,
 };
 
 use super::{
     Shell,
-    elements::{code, copy, icon_button, one_line, quiet_icon},
+    elements::{button_code, copy, icon_button, one_line, quiet_icon},
 };
 use crate::{
     assets::IconName,
@@ -52,12 +52,12 @@ impl Shell {
             .child(quiet_icon(IconName::SquareTerminal, cx));
         let Some(latest) = latest else {
             return line
-                .child("The Git command of each operation appears here")
+                .child(text!("The Git command of each operation appears here"))
                 .into_any_element();
         };
         let commands = latest.commands;
         let Some(first) = commands.first() else {
-            return line.child(latest.title).into_any_element();
+            return line.child(text!(latest.title)).into_any_element();
         };
         let text = match commands.len() {
             1 => first.clone(),
@@ -69,10 +69,12 @@ impl Shell {
         line.child(
             div()
                 .id("commands")
+                .role(Role::Button)
+                .aria_label(text.clone())
                 .min_w_0()
                 .cursor_pointer()
                 .hover(|this| this.text_color(cx.theme().foreground))
-                .child(code(text, cx).truncate())
+                .child(button_code(text, cx).truncate())
                 .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
                 .on_click(move |_, _, cx| {
                     model.update(cx, |model, cx| {

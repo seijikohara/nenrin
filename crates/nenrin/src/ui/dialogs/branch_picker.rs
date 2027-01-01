@@ -16,7 +16,7 @@ use crate::{
     format,
     model::Snapshot,
     theme::BODY,
-    ui::elements::{caption, one_line},
+    ui::elements::{button_line, caption},
 };
 
 type Choices = SearchableVec<SelectGroup<Choice>>;
@@ -69,7 +69,7 @@ impl SelectItem for Choice {
             .min_w_0()
             .gap_3()
             .text_size(BODY)
-            .child(one_line("name", self.name.clone()).flex_1())
+            .child(button_line("name", self.name.clone()).flex_1())
             .child(caption(format::age(self.committed_at, format::now()), cx).flex_none())
     }
 }

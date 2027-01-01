@@ -172,14 +172,29 @@ impl<'a> TestWindow<'a> {
 
     /// Returns the text of the element that VoiceOver follows.
     pub fn spoken(&mut self) -> String {
-        let tree = self
-            .read(|window, _| window.debug_a11y_tree_json())
-            .unwrap();
-        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let tree = self.accessibility_tree();
         let focus = ["active_descendant_focus", "gpui_focus"];
         let id = focus.iter().find_map(|name| tree[name].as_str()).unwrap();
         let label = &tree["nodes"][id]["aria"]["label"];
         label.as_str().unwrap_or_default().to_owned()
+    }
+
+    /// Returns the texts of all accessibility elements.
+    pub fn accessible_texts(&mut self) -> Vec<String> {
+        let tree = self.accessibility_tree();
+        let nodes = tree["nodes"].as_object().unwrap().values();
+        nodes
+            .flat_map(|node| {
+                ["label", "value", "description"].map(|key| node["aria"][key].as_str())
+            })
+            .flatten()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn accessibility_tree(&mut self) -> serde_json::Value {
+        let tree = self.read(|window, _| window.debug_a11y_tree_json());
+        serde_json::from_str(&tree.unwrap()).unwrap()
     }
 
     /// Returns whether the window contains an element.

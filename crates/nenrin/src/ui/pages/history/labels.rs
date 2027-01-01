@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _,
     component::{Icon, Sizable as _, h_flex, tag::Tag, tooltip::Tooltip},
     div,
@@ -16,6 +16,8 @@ use crate::{assets::IconName, model::Snapshot, theme::CAPTION, ui::elements::sta
 
 /// The largest part of a row that the names can take.
 const MAX_SHARE: f32 = 0.4;
+/// The name of a commit that is checked out without a branch.
+const DETACHED: &str = "HEAD";
 
 /// A name that points to a commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +47,31 @@ impl LabelKind {
     }
 }
 
+impl Label {
+    /// Describes the name for VoiceOver. The word tells what the icon shows.
+    pub fn spoken(&self) -> String {
+        let kind = match self.kind {
+            LabelKind::Current if &*self.name == DETACHED => return self.name.to_string(),
+            LabelKind::Current => "current branch",
+            LabelKind::Branch => "branch",
+            LabelKind::Tag => "tag",
+            LabelKind::RemoteBranch => "remote branch",
+        };
+        format!("{kind} {}", self.name)
+    }
+}
+
+/// Describes for VoiceOver what [`row`] shows.
+pub fn spoken(labels: &[Label], limit: usize) -> Vec<String> {
+    let names = labels.iter().take(limit).map(Label::spoken);
+    names.chain(hidden_count(labels, limit)).collect()
+}
+
+/// Returns the number of the names that a row leaves out, such as "+2".
+fn hidden_count(labels: &[Label], limit: usize) -> Option<String> {
+    (labels.len() > limit).then(|| format!("+{}", labels.len() - limit))
+}
+
 /// Collects the names of all commits.
 pub fn labels(snapshot: &Snapshot) -> HashMap<Oid, Vec<Label>> {
     let mut labels: HashMap<Oid, Vec<Label>> = HashMap::new();
@@ -54,7 +81,7 @@ pub fn labels(snapshot: &Snapshot) -> HashMap<Oid, Vec<Label>> {
     };
     let head = &snapshot.status.head;
     if let Head::Detached(id) = head {
-        add(*id, LabelKind::Current, "HEAD".to_owned());
+        add(*id, LabelKind::Current, DETACHED.to_owned());
     }
     for branch in &snapshot.refs.branches {
         let kind = if head.branch() == Some(&branch.name) {
@@ -77,8 +104,9 @@ pub fn labels(snapshot: &Snapshot) -> HashMap<Oid, Vec<Label>> {
     labels
 }
 
-/// Shows a name. The current branch has a filled background.
-pub fn label(label: &Label) -> impl IntoElement + use<> {
+/// Shows a name. The current branch has a filled background. The caller adds the text
+/// [`Label::spoken`] to an element for VoiceOver.
+pub fn label(label: &Label) -> Stateful<Div> {
     let tag = if label.kind == LabelKind::Current {
         Tag::primary()
     } else {
@@ -91,7 +119,8 @@ pub fn label(label: &Label) -> impl IntoElement + use<> {
         .child(Icon::new(label.kind.icon()).xsmall().flex_none())
         .child(div().min_w_0().truncate().child(name.clone()));
     h_flex()
-        .id(name.clone())
+        // A branch and a tag can have the same name.
+        .id((name.clone(), label.kind as usize))
         .min_w_0()
         .max_w(rems(10.))
         .child(
@@ -115,8 +144,7 @@ pub fn row(labels: &[Label], limit: usize) -> impl IntoElement + use<> {
         .max_w(relative(MAX_SHARE))
         .gap_1()
         .children(labels.iter().take(limit).map(label))
-        .when(!hidden.is_empty(), |this| {
-            let count = format!("+{}", hidden.len());
+        .when_some(hidden_count(labels, limit), |this, count| {
             this.child(
                 div()
                     .id("more")

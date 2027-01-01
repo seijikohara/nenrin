@@ -15,7 +15,7 @@ use nenrin_git::Operation;
 use super::{
     Form, Style,
     branches::{copy_item, create_item, perform, read_revision},
-    check_name, field, fields, open_form,
+    check_name, explain, field, fields, open_form,
 };
 use crate::{
     assets::IconName,
@@ -132,13 +132,13 @@ impl Render for CreateTag {
                 "Commit",
                 Input::new(&self.target).aria_label("Commit"),
             ))
-            .child(
+            .child(explain(
                 field(
                     "Message",
                     Textarea::new(&self.message).aria_label("Message"),
-                )
-                .description("A tag with a message also records its author and its date."),
-            )
+                ),
+                "A tag with a message also records its author and its date.",
+            ))
     }
 }
 

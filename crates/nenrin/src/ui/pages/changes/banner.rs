@@ -24,7 +24,7 @@ use crate::{
     model::{Request, Snapshot},
     ui::{
         dialogs::{self, Style},
-        elements::{banner, caption, one_line},
+        elements::{banner, button_caption, button_line},
     },
 };
 
@@ -161,8 +161,8 @@ impl ChangesPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .children(title.map(|title| one_line("title", title)))
-                    .child(caption(explanation, cx)),
+                    .children(title.map(|title| button_line("title", title)))
+                    .child(button_caption(explanation, cx)),
             )
             .child(buttons);
         let color = if needs_changes {
@@ -170,7 +170,7 @@ impl ChangesPage {
         } else {
             cx.theme().yellow
         };
-        Some(banner(icon, color, label.into(), content, cx))
+        Some(banner("operation", icon, color, label.into(), content, cx))
     }
 
     /// Asks before the abort, because no undo can restore the resolved conflicts.
