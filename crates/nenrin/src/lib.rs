@@ -15,7 +15,14 @@ pub mod settings;
 pub mod theme;
 pub mod ui;
 
-use std::{env, ffi::OsString, fs, path::PathBuf, process::ExitCode};
+use std::{
+    env,
+    ffi::OsString,
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use futures_channel::mpsc;
 use gpui_kit::{
@@ -29,6 +36,9 @@ use crate::{assets::Assets, quit::QuitQuestion, settings::Settings, ui::Shell};
 
 /// Git starts the app with this variable to ask for a password.
 pub const ASKPASS_VARIABLE: &str = "NENRIN_ASKPASS";
+
+/// The running app locks the file, which is in the folder of the drafts.
+const LOCK_FILE: &str = "lock";
 
 const WINDOW_SIZE: Size<Pixels> = size(px(1_280.), px(800.));
 const MIN_WINDOW_SIZE: Size<Pixels> = size(px(960.), px(600.));
@@ -55,7 +65,11 @@ pub fn answer_question() -> ExitCode {
 /// the window of the first one, and passes its folders on.
 pub fn run() {
     let arguments = folders(env::args_os().skip(1));
-    if nenrin_macos::show_earlier_instance(&arguments) {
+    let lock = || match drafts::file() {
+        Some(file) => open_lock(&file.with_file_name(LOCK_FILE)),
+        None => Err(io::ErrorKind::NotFound.into()),
+    };
+    if nenrin_macos::show_earlier_instance(&arguments, lock) {
         return;
     }
     let (sender, folders) = mpsc::unbounded();
@@ -101,6 +115,17 @@ pub fn run() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+/// Opens the file that the running app locks, and keeps its content.
+fn open_lock(file: &Path) -> io::Result<File> {
+    drafts::create_folder(file)?;
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file)
 }
 
 /// Returns the absolute paths of the arguments that are folders.
@@ -182,7 +207,19 @@ fn window_options(cx: &App) -> WindowOptions {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+
     use super::*;
+
+    #[test]
+    fn another_start_keeps_the_content_of_the_lock_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("Nenrin").join(LOCK_FILE);
+        // The first start also creates the folder.
+        open_lock(&file).unwrap().write_all(b"1").unwrap();
+        let content = io::read_to_string(open_lock(&file).unwrap()).unwrap();
+        assert_eq!(content, "1");
+    }
 
     #[test]
     fn the_arguments_are_folders() {
