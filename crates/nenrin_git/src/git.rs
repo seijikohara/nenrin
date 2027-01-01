@@ -441,6 +441,7 @@ impl Call<'_> {
             let has_ended = child.try_wait()?.is_some();
             if control.is_canceled() {
                 if !has_ended {
+                    drop(outputs);
                     end_group(&mut child)?;
                     return Err(Error::Canceled);
                 }
@@ -462,6 +463,7 @@ impl Call<'_> {
                         if on_part(&part).is_break() {
                             if !has_ended {
                                 // The helpers of Git can have an output without an end.
+                                drop(outputs);
                                 end_group(&mut child)?;
                             }
                             break 'reading;
@@ -606,10 +608,10 @@ impl<T> Outputs<T> {
 }
 
 impl<T> Drop for Outputs<T> {
+    /// Reads the rest in the background, although nobody needs it. A process would end with
+    /// an error if it writes to a closed pipe, and it would wait if the pipe is full.
     fn drop(&mut self) {
         for source in self.sources.drain(..) {
-            // Nobody needs the rest. A process in the background would end with an error
-            // if it writes to a closed pipe.
             thread::spawn(move || io::copy(&mut File::from(source.pipe), &mut io::sink()));
         }
     }
@@ -808,6 +810,9 @@ fn wait(child: &mut Child, control: &Control) -> Result<ExitStatus, Error> {
 ///
 /// The function waits for the helpers, because they could still change files. It
 /// does not wait for a helper that ignores the signal.
+///
+/// The processes can print until their end, and a full pipe would stop them. The caller
+/// therefore drops the [`Outputs`] first.
 fn end_group(child: &mut Child) -> io::Result<()> {
     signal_group(child, "-TERM")?;
     child.wait()?;
@@ -865,7 +870,10 @@ pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::fs::PermissionsExt as _, sync::Mutex};
+    use std::{
+        os::unix::fs::PermissionsExt as _,
+        sync::{Mutex, mpsc},
+    };
 
     use super::*;
 
@@ -1097,23 +1105,81 @@ mod tests {
         assert!(!outputs.are_open());
     }
 
-    /// A busy Mac can use up the time for the output before the app reads the first part.
+    /// A busy Mac can have no time for the app until Git ends. Both pipes then contain as much
+    /// as possible, and a helper hides the end of the outputs.
     #[test]
-    fn the_output_is_complete_without_time_for_the_rest() {
+    fn the_output_is_complete_after_the_end_of_git() {
         let git = Git::with_search_path(DEFAULT_SEARCH_PATH).unwrap();
         let folder = tempfile::tempdir().unwrap();
-        // The output needs more than one reading, and the helper keeps it open.
-        let length = 5 * PART_LENGTH + 1;
-        for code in [0, 3] {
-            let alias = format!(
-                "alias.print=!sleep 20 & yes | head -c {length}; echo reason >&2; exit {code}"
+        let [received, ended] = ["received", "ended"].map(|name| folder.path().join(name));
+        let alias = format!(
+            "alias.print=!sleep 20 & printf a; \
+             for i in $(seq 300); do test -e received && break; sleep 0.01; done; \
+             head -c {PART_LENGTH} /dev/zero; head -c {PART_LENGTH} /dev/zero >&2; \
+             touch ended; exit 3"
+        );
+        let mut call = git.call(folder.path(), ["-c", &alias, "print"]);
+        call.output_timeout = Duration::ZERO;
+        let mut length = 0;
+        let finished = call.read(&Control::default(), |part| {
+            if length == 0 {
+                fs::write(&received, "").unwrap();
+                let deadline = Instant::now() + HELPER_TIME / 4;
+                while !ended.exists() && Instant::now() < deadline {
+                    thread::sleep(POLL_INTERVAL);
+                }
+                // Git ends shortly after the file appears.
+                thread::sleep(Duration::from_secs(1));
+            }
+            length += part.len();
+            ControlFlow::Continue(())
+        });
+        let finished = finished.unwrap();
+        assert_eq!(length, 1 + PART_LENGTH);
+        assert_eq!(finished.errors.len(), PART_LENGTH);
+        assert_eq!(finished.status.code(), Some(3));
+    }
+
+    /// Runs an action in another thread, and fails if the action does not end.
+    fn in_time<T: Send + 'static>(action: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sender, result) = mpsc::channel();
+        thread::spawn(move || sender.send(action()));
+        result.recv_timeout(HELPER_TIME / 2).expect("a result")
+    }
+
+    #[test]
+    fn a_command_can_print_until_its_end() {
+        let git = Git::with_search_path(DEFAULT_SEARCH_PATH).unwrap();
+        // The command prints more than a pipe contains after the signal to end.
+        let length = 3 * PART_LENGTH;
+        let trap = format!("trap 'head -c {length} /dev/zero; touch cleaned; exit' TERM");
+        let alias = format!("alias.print=!{trap}; echo started; touch started; sleep 20 & wait");
+        for is_canceled in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let [started, cleaned] = ["started", "cleaned"].map(|name| folder.path().join(name));
+            let (git, alias, root) = (git.clone(), alias.clone(), folder.path().to_owned());
+            let result = in_time(move || {
+                let call = git.call(&root, ["-c", &alias, "print"]);
+                if !is_canceled {
+                    return call.output_up_to(1).map(drop);
+                }
+                let control = Control::default();
+                thread::scope(|scope| {
+                    scope.spawn(|| {
+                        while !started.exists() {
+                            thread::sleep(POLL_INTERVAL);
+                        }
+                        control.cancel();
+                    });
+                    call.run(&control).map(drop)
+                })
+            });
+            assert_eq!(
+                matches!(result, Err(Error::Canceled)),
+                is_canceled,
+                "{result:?}"
             );
-            let mut call = git.call(folder.path(), ["-c", &alias, "print"]);
-            call.output_timeout = Duration::ZERO;
-            let finished = call.finish(&Control::default()).unwrap();
-            assert_eq!(finished.output.len(), length);
-            assert_eq!(finished.errors, b"reason\n");
-            assert_eq!(finished.status.code(), Some(code));
+            assert!(cleaned.exists(), "a full pipe stopped the command");
         }
     }
 
