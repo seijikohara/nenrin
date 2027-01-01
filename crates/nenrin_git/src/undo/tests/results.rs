@@ -150,9 +150,11 @@ fn the_first_commit_and_a_merge_have_a_way_back() {
     let repository = test.repository();
     test.write("a.txt", "one\n");
     test.git(&["add", "a.txt"]);
-    for creates in [commit, amend] {
+    // With the same message, both commits would be the same in the same second. The amending
+    // would then change nothing.
+    for (creates, message) in [commit, amend].into_iter().zip(["First", "Second"]) {
         let before = state_without_stashes(repository);
-        test.perform_unrecorded(&creates(repository, "First"));
+        test.perform_unrecorded(&creates(repository, message));
         check_restore(repository, &before, &BTreeSet::new());
         redo(repository).unwrap();
     }
