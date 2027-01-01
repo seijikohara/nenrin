@@ -871,7 +871,8 @@ pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use std::{
-        os::unix::fs::PermissionsExt as _,
+        net::Shutdown,
+        os::unix::{fs::PermissionsExt as _, net::UnixStream},
         sync::{Mutex, mpsc},
     };
 
@@ -1076,8 +1077,10 @@ mod tests {
 
     #[test]
     fn one_reading_returns_the_parts_of_all_outputs() {
-        let (output, mut output_writer) = io::pipe().unwrap();
-        let (errors, mut errors_writer) = io::pipe().unwrap();
+        // A command of another test can inherit a writer and keep it open. The shutdown of a
+        // socket ends the output for all processes, and the end of a pipe would arrive later.
+        let (output, mut output_writer) = UnixStream::pair().unwrap();
+        let (errors, mut errors_writer) = UnixStream::pair().unwrap();
         let mut outputs = Outputs::new([
             Source::new(output, |part| ("output", part)),
             Source::new(errors, |part| ("errors", part)),
@@ -1092,11 +1095,11 @@ mod tests {
             [("errors", b"reason".into()), ("output", b"text".into())]
         );
         // The end of an output is no part.
-        drop(output_writer);
+        output_writer.shutdown(Shutdown::Write).unwrap();
         assert!(outputs.read(Duration::ZERO).unwrap().is_empty());
         assert!(outputs.are_open());
         errors_writer.write_all(b"more").unwrap();
-        drop(errors_writer);
+        errors_writer.shutdown(Shutdown::Write).unwrap();
         assert_eq!(
             outputs.read(Duration::ZERO).unwrap(),
             [("errors", b"more".into())]
