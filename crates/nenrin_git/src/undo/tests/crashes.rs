@@ -143,17 +143,21 @@ fn start(repository: &Repository, name: &str) -> Child {
         .unwrap()
 }
 
-/// Returns the Git process that the app started last, if it still runs.
+/// Returns the group of the Git process that the app started last, if it still runs.
 fn running_git(repository: &Repository) -> Option<String> {
     let file = repository.git_folder().join("nenrin/git-process");
-    let id = fs::read_to_string(file).ok()?;
-    let group = format!("-{id}");
+    let group = format!("-{}", fs::read_to_string(file).ok()?);
+    // The signal 0 only checks whether the group has a process.
+    send_signal(&group, "-0").then_some(group)
+}
+
+/// Sends a signal to a group of processes, and returns whether the group has a process.
+fn send_signal(group: &str, name: &str) -> bool {
     let kill = Command::new("/bin/kill")
-        .args(["-0", "--", &group])
+        .args([name, "--", group])
         .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    kill.success().then_some(group)
+        .status();
+    kill.unwrap().success()
 }
 
 fn wait_for(description: &str, condition: impl Fn() -> bool) {
@@ -191,17 +195,20 @@ fn crash(points: &Points, name: &str, crash: Crash) -> bool {
         }
         thread::sleep(PAUSE);
     }
+    // The app records the process after the start of Git, and Git can be faster.
+    wait_for("The app does not record Git", || {
+        running_git(repository).is_some()
+    });
     app.kill().unwrap();
     app.wait().unwrap();
     match crash {
         Crash::AppAndGit => {
-            if let Some(group) = running_git(repository) {
-                Command::new("/bin/kill")
-                    .args(["-KILL", "--", &group])
-                    .stderr(Stdio::null())
-                    .status()
-                    .unwrap();
-            }
+            // A process that starts at the same moment does not receive the signal, so one
+            // signal is not enough.
+            wait_for("Git does not end", || {
+                running_git(repository).is_none_or(|group| !send_signal(&group, "-KILL"))
+            });
+            remove_locks(repository.git_folder());
         }
         Crash::OnlyApp => {
             let newest = repository.journal().unwrap().remove(0);
@@ -213,11 +220,8 @@ fn crash(points: &Points, name: &str, crash: Crash) -> bool {
             let refusal = repository.undo(newest.id, &head(repository)).unwrap_err();
             assert!(matches!(refusal, Error::NotPossible(_)), "{refusal:?}");
             points.go_on();
+            wait_for("Git does not end", || running_git(repository).is_none());
         }
-    }
-    wait_for("Git does not end", || running_git(repository).is_none());
-    if crash == Crash::AppAndGit {
-        remove_locks(repository.git_folder());
     }
     true
 }
