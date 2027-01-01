@@ -34,9 +34,9 @@ const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// `folders` on to it.
 ///
 /// Returns whether such an instance exists. The caller must then quit. Otherwise,
-/// this process locks the file of `open_lock` until its end. Without a lock, the
-/// function writes the reason to the log and returns `false`, because a second window
-/// is better than no window.
+/// this process locks the file of `open_lock` until its end. If the lock fails, the
+/// log contains the reason, and the app starts. A second window is better than no
+/// window.
 ///
 /// An executable outside an app bundle has no identifier and always returns
 /// `false`, so developers can run it next to the installed app.
@@ -47,15 +47,11 @@ pub fn show_earlier_instance(
     let Some(identifier) = NSBundle::mainBundle().bundleIdentifier() else {
         return false;
     };
-    let earlier = find_earlier_instance(&identifier).or_else(|| {
-        let find = |id| find_instance(&identifier, |app| app.processIdentifier() == id);
-        open_lock()
-            .and_then(|lock| lock_or_find(lock, START_LIMIT, find))
-            .unwrap_or_else(|error| {
-                log::error!("Cannot check whether the app runs already: {error}");
-                None
-            })
-    });
+    let find = |id| find_instance(&identifier, |app| app.processIdentifier() == id);
+    let earlier = find_running(
+        || find_earlier_instance(&identifier),
+        || lock_or_find(open_lock()?, START_LIMIT, find),
+    );
     let Some(earlier) = earlier else {
         return false;
     };
@@ -81,6 +77,23 @@ fn open_in(bundle: &Path, folders: &[PathBuf]) -> Command {
         .args([OsStr::new("-a"), bundle.as_os_str()])
         .args(folders);
     command
+}
+
+/// Finds the instance that stays instead of this process.
+///
+/// `find` searches the list of macOS. `lock` also finds an instance that macOS does not
+/// list yet.
+fn find_running<T>(
+    find: impl Fn() -> Option<T>,
+    lock: impl FnOnce() -> io::Result<Option<T>>,
+) -> Option<T> {
+    find().or_else(|| {
+        lock().unwrap_or_else(|error| {
+            log::error!("Cannot check whether the app runs already: {error}");
+            // Another process can have started without the lock in the meantime.
+            find()
+        })
+    })
 }
 
 fn find_earlier_instance(identifier: &NSString) -> Option<Retained<NSRunningApplication>> {
@@ -131,8 +144,8 @@ fn is_earlier(launch: Option<&NSDate>, own_launch: Option<&NSDate>) -> bool {
 ///
 /// # Errors
 ///
-/// The function fails if the disk does not support locks, if the file is not writable,
-/// or if `find` returns nothing until the limit.
+/// The function fails if the disk does not support locks, or if `find` returns nothing
+/// until the limit.
 fn lock_or_find<T>(
     lock: File,
     limit: Duration,
@@ -142,8 +155,10 @@ fn lock_or_find<T>(
     loop {
         match lock.try_lock() {
             Ok(()) => {
-                lock.set_len(0)?;
-                lock.write_all_at(process::id().to_string().as_bytes(), 0)?;
+                if let Err(error) = write_id(&lock) {
+                    // Another process then finds the app in the list after the limit.
+                    log::error!("Cannot write the process ID of the app: {error}");
+                }
                 // The lock ends when the file closes. macOS closes the file at the end
                 // of the process, also after a crash.
                 mem::forget(lock);
@@ -164,7 +179,15 @@ fn lock_or_find<T>(
     }
 }
 
-/// Returns the process ID in the file, or `None` before the process wrote its ID.
+fn write_id(lock: &File) -> io::Result<()> {
+    lock.set_len(0)?;
+    lock.write_all_at(process::id().to_string().as_bytes(), 0)
+}
+
+/// Returns the process ID in the file.
+///
+/// Before the process with the lock writes its ID, the file is empty or contains the ID
+/// of a process that ended.
 fn read_id(lock: &File) -> Option<i32> {
     // The largest number has 10 digits.
     let mut text = [0; 10];
@@ -198,6 +221,25 @@ mod tests {
         assert!(is_earlier(Some(&date), None));
         assert!(is_earlier(None, Some(&date)));
         assert!(is_earlier(None, None));
+    }
+
+    #[test]
+    fn an_instance_in_the_list_needs_no_lock() {
+        let lock = || panic!("the process quits, and must not lock the file");
+        assert_eq!(find_running(|| Some("first"), lock), Some("first"));
+    }
+
+    #[test]
+    fn a_process_starts_without_a_lock() {
+        let error = || Err(io::ErrorKind::Unsupported.into());
+        assert_eq!(find_running(|| None::<&str>, error), None);
+        // Another process started without the lock while this process waited.
+        let searches = Cell::new(0);
+        let find = || {
+            searches.set(searches.get() + 1);
+            (searches.get() == 2).then_some("other")
+        };
+        assert_eq!(find_running(find, error), Some("other"));
     }
 
     fn own_id() -> i32 {
@@ -237,6 +279,17 @@ mod tests {
         let found = lock_or_find(file.reopen().unwrap(), START_LIMIT, find).unwrap();
         assert_eq!(found, None);
         assert_eq!(read_id(file.as_file()), Some(own_id()));
+    }
+
+    #[test]
+    fn a_process_keeps_the_lock_on_a_full_disk() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        // A file without the permission to write fails like a file on a full disk.
+        let lock = File::open(file.path()).unwrap();
+        let nothing = |_| None::<&str>;
+        assert_eq!(lock_or_find(lock, START_LIMIT, nothing).unwrap(), None);
+        let result = file.as_file().try_lock();
+        assert!(matches!(result, Err(TryLockError::WouldBlock)));
     }
 
     #[test]
