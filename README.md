@@ -28,6 +28,7 @@ Nenrin is a Git client for Macs with Apple silicon.
 - **Commits of single lines:** Stage, unstage, or discard files, hunks, or single lines. To find the other changes, hide the changes of spaces.
 - **Conflicts:** Select a version for each conflict, or write the result in the window.
 - **History:** A graph shows all branches. You can search the messages, the paths, or the changed text, and see who changed each line.
+- **One window:** Nenrin runs only once, and opens its window with the [last position and size](docs/guide.md#start-the-app).
 - **Your own Git:** Nenrin runs the Git of your Mac with your configuration, hooks, and credential helpers.
 - **Privacy:** Nenrin stores no password and contains no telemetry.
 

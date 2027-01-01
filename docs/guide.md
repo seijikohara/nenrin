@@ -38,6 +38,7 @@ For the installation, read the [README](../README.md#install).
 
 - **One app:** Nenrin runs only once for each user. If you start Nenrin again, the window of the running app comes to the front.
 - **Start with a folder:** If you start Nenrin again with a folder, the window of the running app opens the folder.
+- **Folder without effect:** If you open a second copy of the app with a folder, or use `open -n`, the window comes to the front without the folder. Drop the folder on the window instead.
 - **Position and size:** The window opens with the position and the size of the last use.
 - **Position outside the displays:** If no display shows the title bar at the last position, the window opens in the middle of the main display.
 - **Full-screen mode:** Nenrin keeps the position and the size that the window had before the full-screen mode.
@@ -853,6 +854,7 @@ The window uses the light or the dark appearance of macOS.
 | The settings, the list of your last 100 repositories, and the position of the window | `~/Library/Preferences/io.github.seijikohara.nenrin.plist` |
 | The messages that no commit contains yet | `~/Library/Application Support/Nenrin/drafts.json` |
 | The results of conflicts that you did not save yet, and the texts that Nenrin kept after a conflict | `~/Library/Application Support/Nenrin/drafts.json` |
+| The process ID of the running app. Nenrin locks the file, and therefore runs only once. | `~/Library/Application Support/Nenrin/lock` |
 | The undo records of a repository | `.git/nenrin/journal.json` in the repository |
 | The undo records of another worktree | `.git/worktrees/<name>/nenrin/journal.json` in the repository |
 | The number of the Git process that runs an operation | The file `git-process` beside `journal.json` |
@@ -947,6 +949,7 @@ If the solution in the tables does not help, [report the problem](https://github
 | Problem or message | Solution |
 | --- | --- |
 | An undo does not start | [See the reasons](#how-an-undo-works). |
+| Nenrin does not open, and a dialog asks for a password | The app stopped during an operation, but Git still waits for the password. Answer or cancel the dialog, and open Nenrin again. |
 | **… Nothing changed. Check …, and try again** | Another app or a second window changed the repository. The window shows the current state. Repeat the operation if you still need the operation. |
 | **Nenrin cannot write …** | Check the permissions of the file and the free space of the disk. |
 | **Git cannot …** | Read the reason below the message, and press <kbd>⌘R</kbd>. If the message stays, run `git status` in a terminal. |

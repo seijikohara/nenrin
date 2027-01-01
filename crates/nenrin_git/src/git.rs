@@ -3,19 +3,27 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fmt, fs,
-    io::{self, Read, Write as _},
+    fmt,
+    fs::{self, File},
+    io::{self, Write as _},
     ops::ControlFlow,
-    os::unix::{ffi::OsStrExt as _, process::CommandExt as _},
+    os::{
+        fd::OwnedFd,
+        unix::{ffi::OsStrExt as _, process::CommandExt as _},
+    },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, RecvTimeoutError, SyncSender},
     },
     thread,
     time::{Duration, Instant},
+};
+
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::retry_on_intr,
 };
 
 use crate::Error;
@@ -49,8 +57,6 @@ const LFS_SOLUTION: &str = "The repository needs Git LFS. Run `brew install git-
                             terminal to install it.";
 /// The number of bytes that one reading accepts. A pipe of macOS contains no more.
 const PART_LENGTH: usize = 64 * 1024;
-/// The number of parts that wait for a slow receiver.
-const WAITING_PARTS: usize = 16;
 /// The exit code of Git for "not found" or "different".
 const NEGATIVE_ANSWER: i32 = 1;
 /// Settings that make the output of Git independent of the configuration of the
@@ -424,43 +430,51 @@ impl Call<'_> {
         let command = self.display();
         let mut patience = self.output_timeout;
         let mut child = self.spawn()?;
-        let (sender, parts) = mpsc::sync_channel(WAITING_PARTS);
-        let output = child.stdout.take().expect("piped");
-        send_parts(output, Part::Output, sender.clone());
-        send_parts(child.stderr.take().expect("piped"), Part::Errors, sender);
+        let mut outputs = Outputs::new([
+            Source::new(child.stdout.take().expect("piped"), Part::Output),
+            Source::new(child.stderr.take().expect("piped"), Part::Errors),
+        ]);
         let mut messages = Messages::new(control);
-        loop {
+        'reading: while outputs.are_open() {
+            // The check comes before the reading. After the end of Git, one reading
+            // therefore returns the complete rest, even if the time is over.
             let has_ended = child.try_wait()?.is_some();
             if control.is_canceled() {
-                if has_ended {
-                    break;
+                if !has_ended {
+                    drop(outputs);
+                    end_group(&mut child)?;
+                    return Err(Error::Canceled);
                 }
-                end_group(&mut child)?;
-                return Err(Error::Canceled);
+                patience = Duration::ZERO;
             }
             let start = Instant::now();
-            let part = parts.recv_timeout(POLL_INTERVAL.min(patience));
+            let parts = outputs.read(if has_ended {
+                POLL_INTERVAL.min(patience)
+            } else {
+                POLL_INTERVAL
+            })?;
             if has_ended {
                 // The time of a slow receiver does not count.
                 patience = patience.saturating_sub(start.elapsed());
             }
-            match part {
-                Ok(Part::Output(part)) => {
-                    if on_part(&part).is_break() {
-                        if !has_ended {
-                            // The helpers of Git can have an output without an end.
-                            end_group(&mut child)?;
+            for part in parts {
+                match part {
+                    Part::Output(part) => {
+                        if on_part(&part).is_break() {
+                            if !has_ended {
+                                // The helpers of Git can have an output without an end.
+                                drop(outputs);
+                                end_group(&mut child)?;
+                            }
+                            break 'reading;
                         }
-                        break;
                     }
+                    Part::Errors(part) => messages.add(&part),
                 }
-                Ok(Part::Errors(part)) => messages.add(&part),
-                Err(RecvTimeoutError::Timeout) if patience.is_zero() => {
-                    log::info!("A process in the background keeps the output of Git open");
-                    break;
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if has_ended && patience.is_zero() && outputs.are_open() {
+                log::info!("A process in the background keeps the output of Git open");
+                break;
             }
         }
         Ok(Finished {
@@ -530,6 +544,77 @@ impl Call<'_> {
 enum Part {
     Output(Vec<u8>),
     Errors(Vec<u8>),
+}
+
+/// An output of a process.
+struct Source<T> {
+    pipe: OwnedFd,
+    /// Distinguishes the parts of the output from the parts of another output.
+    label: fn(Vec<u8>) -> T,
+}
+
+impl<T> Source<T> {
+    fn new(pipe: impl Into<OwnedFd>, label: fn(Vec<u8>) -> T) -> Self {
+        Self {
+            pipe: pipe.into(),
+            label,
+        }
+    }
+}
+
+/// The outputs of a process that have no end yet. A process in the background can keep
+/// them open for any time.
+struct Outputs<T> {
+    sources: Vec<Source<T>>,
+    buffer: Vec<u8>,
+}
+
+impl<T> Outputs<T> {
+    fn new(sources: impl Into<Vec<Source<T>>>) -> Self {
+        Self {
+            sources: sources.into(),
+            buffer: vec![0; PART_LENGTH],
+        }
+    }
+
+    fn are_open(&self) -> bool {
+        !self.sources.is_empty()
+    }
+
+    /// Waits for a part or for the end of an output, and returns everything that the
+    /// outputs contain. Returns nothing if the outputs stay empty for the whole time.
+    fn read(&mut self, timeout: Duration) -> io::Result<Vec<T>> {
+        let timeout = Timespec::try_from(timeout).map_err(io::Error::other)?;
+        let sources = self.sources.iter();
+        let mut states: Vec<_> = sources
+            .map(|source| PollFd::new(&source.pipe, PollFlags::IN))
+            .collect();
+        retry_on_intr(|| poll(&mut states, Some(&timeout)))?;
+        let states: Vec<_> = states.iter().map(PollFd::revents).collect();
+        let mut parts = Vec::new();
+        // The loop goes backward, because a removal moves the outputs behind it.
+        for index in (0..states.len()).rev() {
+            if states[index].is_empty() {
+                continue;
+            }
+            let Source { pipe, label } = &self.sources[index];
+            match retry_on_intr(|| rustix::io::read(pipe, &mut self.buffer[..]))? {
+                0 => drop(self.sources.remove(index)),
+                length => parts.push(label(self.buffer[..length].to_vec())),
+            }
+        }
+        Ok(parts)
+    }
+}
+
+impl<T> Drop for Outputs<T> {
+    /// Reads the rest in the background, although nobody needs it. A process would end with
+    /// an error if it writes to a closed pipe, and it would wait if the pipe is full.
+    fn drop(&mut self) {
+        for source in self.sources.drain(..) {
+            thread::spawn(move || io::copy(&mut File::from(source.pipe), &mut io::sink()));
+        }
+    }
 }
 
 /// The messages of a run. The lines with a progress go to the control.
@@ -676,8 +761,7 @@ fn login_search_path(shell: &OsStr, timeout: Duration) -> Option<OsString> {
         .process_group(0)
         .spawn()
         .ok()?;
-    let (sender, parts) = mpsc::sync_channel(WAITING_PARTS);
-    send_parts(child.stdout.take()?, |part| part, sender);
+    let mut outputs = Outputs::new([Source::new(child.stdout.take()?, |part| part)]);
     let deadline = Instant::now() + timeout;
     let mut output = Vec::new();
     let search_path = loop {
@@ -685,10 +769,12 @@ fn login_search_path(shell: &OsStr, timeout: Duration) -> Option<OsString> {
         if let [_, search_path, _, ..] = text.split(MARKER).collect::<Vec<_>>()[..] {
             break Some(OsString::from(search_path));
         }
+        if !outputs.are_open() {
+            break None;
+        }
         let rest = deadline.saturating_duration_since(Instant::now());
-        match parts.recv_timeout(rest) {
-            Ok(part) if !rest.is_zero() => output.extend(part),
-            Err(RecvTimeoutError::Disconnected) => break None,
+        match outputs.read(rest) {
+            Ok(parts) if !rest.is_zero() => output.extend(parts.concat()),
             _ => {
                 log::warn!("The login shell does not report its search path");
                 // An interactive shell ignores the signal that asks for the end.
@@ -702,36 +788,6 @@ fn login_search_path(shell: &OsStr, timeout: Duration) -> Option<OsString> {
     // The system keeps the entry of a process until another one waits for it.
     thread::spawn(move || child.wait());
     search_path.filter(|search_path| !search_path.is_empty())
-}
-
-/// Sends the output of a process from another thread, because a reading can take as
-/// long as any process keeps the output open.
-fn send_parts<T: Send + 'static>(
-    mut source: impl Read + Send + 'static,
-    part: fn(Vec<u8>) -> T,
-    receiver: SyncSender<T>,
-) {
-    thread::spawn(move || {
-        let mut buffer = vec![0; PART_LENGTH];
-        loop {
-            match source.read(&mut buffer) {
-                Ok(0) => return,
-                Ok(length) => {
-                    if receiver.send(part(buffer[..length].to_vec())).is_err() {
-                        break;
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => {
-                    log::warn!("Cannot read the output of a process: {error}");
-                    return;
-                }
-            }
-        }
-        // Nobody needs the rest. A process in the background would end with an error
-        // if it writes to a closed pipe.
-        let _ = io::copy(&mut source, &mut io::sink());
-    });
 }
 
 /// Waits for the end of a process. A cancellation ends the process.
@@ -754,6 +810,9 @@ fn wait(child: &mut Child, control: &Control) -> Result<ExitStatus, Error> {
 ///
 /// The function waits for the helpers, because they could still change files. It
 /// does not wait for a helper that ignores the signal.
+///
+/// The processes can print until their end, and a full pipe would stop them. The caller
+/// therefore drops the [`Outputs`] first.
 fn end_group(child: &mut Child) -> io::Result<()> {
     signal_group(child, "-TERM")?;
     child.wait()?;
@@ -811,7 +870,10 @@ pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::fs::PermissionsExt as _, sync::Mutex};
+    use std::{
+        os::unix::fs::PermissionsExt as _,
+        sync::{Mutex, mpsc},
+    };
 
     use super::*;
 
@@ -1010,6 +1072,115 @@ mod tests {
             .unwrap();
         assert_eq!(records, [b"started"]);
         assert!(start.elapsed() < HELPER_TIME / 2);
+    }
+
+    #[test]
+    fn one_reading_returns_the_parts_of_all_outputs() {
+        let (output, mut output_writer) = io::pipe().unwrap();
+        let (errors, mut errors_writer) = io::pipe().unwrap();
+        let mut outputs = Outputs::new([
+            Source::new(output, |part| ("output", part)),
+            Source::new(errors, |part| ("errors", part)),
+        ]);
+        assert!(outputs.read(Duration::ZERO).unwrap().is_empty());
+        output_writer.write_all(b"text").unwrap();
+        errors_writer.write_all(b"reason").unwrap();
+        let mut parts = outputs.read(Duration::ZERO).unwrap();
+        parts.sort();
+        assert_eq!(
+            parts,
+            [("errors", b"reason".into()), ("output", b"text".into())]
+        );
+        // The end of an output is no part.
+        drop(output_writer);
+        assert!(outputs.read(Duration::ZERO).unwrap().is_empty());
+        assert!(outputs.are_open());
+        errors_writer.write_all(b"more").unwrap();
+        drop(errors_writer);
+        assert_eq!(
+            outputs.read(Duration::ZERO).unwrap(),
+            [("errors", b"more".into())]
+        );
+        assert!(outputs.read(Duration::ZERO).unwrap().is_empty());
+        assert!(!outputs.are_open());
+    }
+
+    /// A busy Mac can have no time for the app until Git ends. Both pipes then contain as much
+    /// as possible, and a helper hides the end of the outputs.
+    #[test]
+    fn the_output_is_complete_after_the_end_of_git() {
+        let git = Git::with_search_path(DEFAULT_SEARCH_PATH).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let [received, ended] = ["received", "ended"].map(|name| folder.path().join(name));
+        let alias = format!(
+            "alias.print=!sleep 20 & printf a; \
+             for i in $(seq 300); do test -e received && break; sleep 0.01; done; \
+             head -c {PART_LENGTH} /dev/zero; head -c {PART_LENGTH} /dev/zero >&2; \
+             touch ended; exit 3"
+        );
+        let mut call = git.call(folder.path(), ["-c", &alias, "print"]);
+        call.output_timeout = Duration::ZERO;
+        let mut length = 0;
+        let finished = call.read(&Control::default(), |part| {
+            if length == 0 {
+                fs::write(&received, "").unwrap();
+                let deadline = Instant::now() + HELPER_TIME / 4;
+                while !ended.exists() && Instant::now() < deadline {
+                    thread::sleep(POLL_INTERVAL);
+                }
+                // Git ends shortly after the file appears.
+                thread::sleep(Duration::from_secs(1));
+            }
+            length += part.len();
+            ControlFlow::Continue(())
+        });
+        let finished = finished.unwrap();
+        assert_eq!(length, 1 + PART_LENGTH);
+        assert_eq!(finished.errors.len(), PART_LENGTH);
+        assert_eq!(finished.status.code(), Some(3));
+    }
+
+    /// Runs an action in another thread, and fails if the action does not end.
+    fn in_time<T: Send + 'static>(action: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sender, result) = mpsc::channel();
+        thread::spawn(move || sender.send(action()));
+        result.recv_timeout(HELPER_TIME / 2).expect("a result")
+    }
+
+    #[test]
+    fn a_command_can_print_until_its_end() {
+        let git = Git::with_search_path(DEFAULT_SEARCH_PATH).unwrap();
+        // The command prints more than a pipe contains after the signal to end.
+        let length = 3 * PART_LENGTH;
+        let trap = format!("trap 'head -c {length} /dev/zero; touch cleaned; exit' TERM");
+        let alias = format!("alias.print=!{trap}; echo started; touch started; sleep 20 & wait");
+        for is_canceled in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let [started, cleaned] = ["started", "cleaned"].map(|name| folder.path().join(name));
+            let (git, alias, root) = (git.clone(), alias.clone(), folder.path().to_owned());
+            let result = in_time(move || {
+                let call = git.call(&root, ["-c", &alias, "print"]);
+                if !is_canceled {
+                    return call.output_up_to(1).map(drop);
+                }
+                let control = Control::default();
+                thread::scope(|scope| {
+                    scope.spawn(|| {
+                        while !started.exists() {
+                            thread::sleep(POLL_INTERVAL);
+                        }
+                        control.cancel();
+                    });
+                    call.run(&control).map(drop)
+                })
+            });
+            assert_eq!(
+                matches!(result, Err(Error::Canceled)),
+                is_canceled,
+                "{result:?}"
+            );
+            assert!(cleaned.exists(), "a full pipe stopped the command");
+        }
     }
 
     #[test]
