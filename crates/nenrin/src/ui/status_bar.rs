@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use super::{
     Shell,
-    elements::{code, copy, icon_button, one_line, quiet_icon},
+    elements::{button_code, copy, icon_button, one_line, quiet_icon},
 };
 use crate::{
     assets::IconName,
@@ -69,10 +69,12 @@ impl Shell {
         line.child(
             div()
                 .id("commands")
+                .role(Role::Button)
+                .aria_label(text.clone())
                 .min_w_0()
                 .cursor_pointer()
                 .hover(|this| this.text_color(cx.theme().foreground))
-                .child(code(text, cx).truncate())
+                .child(button_code(text, cx).truncate())
                 .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
                 .on_click(move |_, _, cx| {
                     model.update(cx, |model, cx| {

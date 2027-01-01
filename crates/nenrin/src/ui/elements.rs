@@ -40,7 +40,12 @@ const MESSAGE_LINE_HEIGHT: Rems = rems(1.25);
 /// Creates a text that VoiceOver reads. The place of the call identifies the text.
 #[track_caller]
 fn readable(text: impl Into<SharedString>) -> Text {
-    Text::new(ElementId::CodeLocation(*Location::caller()), text.into())
+    let text = text.into();
+    if text.is_empty() {
+        Text::new_inaccessible(text)
+    } else {
+        Text::new(ElementId::CodeLocation(*Location::caller()), text)
+    }
 }
 
 /// Shows text in the font for code.

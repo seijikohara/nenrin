@@ -175,7 +175,7 @@ fn voiceover_reads_the_rows_of_the_command_palette(cx: &mut TestAppContext) {
     window.start_voiceover();
     window.press("cmd-k");
     // The first row also names the group.
-    window.expect_texts(&["Repository, Undo operation, ⌘Z", "Redo operation, ⇧⌘Z"]);
+    window.expect_texts(&["Undo operation, ⌘Z, Repository", "Redo operation, ⇧⌘Z"]);
     window.update(|window, cx| window.input("no such command", cx));
     window.expect_texts(&["Nothing matches the search"]);
 }

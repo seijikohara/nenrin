@@ -249,11 +249,13 @@ fn shortcut(entry: &Entry, window: &Window) -> Option<SharedString> {
 /// Returns the texts of a row for VoiceOver, which reads only the name of the row. The title of
 /// the group has no node, so the first row also names the group.
 fn spoken(entry: &Entry, shortcut: Option<&SharedString>, is_first: bool) -> String {
+    let current = SharedString::new_static("Current");
     let texts = [
-        is_first.then_some(&entry.group),
         Some(&entry.label),
         Some(&entry.detail),
+        entry.is_checked.then_some(&current),
         shortcut,
+        is_first.then_some(&entry.group),
     ];
     let texts = texts.into_iter().flatten().map(SharedString::as_str);
     let texts: Vec<&str> = texts.filter(|text| !text.is_empty()).collect();
@@ -348,5 +350,19 @@ mod tests {
         assert_eq!(rank("Pull", "nenrin"), Some(3));
         assert_eq!(rank("Pull", "nenrin pull"), Some(4));
         assert_eq!(rank("Pull", "push"), None);
+    }
+
+    #[test]
+    fn voiceover_reads_the_command_before_its_group() {
+        let entry = entry("main", "2 days ago").checked(true);
+        assert_eq!(
+            spoken(&entry, None, true),
+            "main, 2 days ago, Current, Group"
+        );
+        let shortcut = "⌘1".into();
+        assert_eq!(
+            spoken(&entry.checked(false), Some(&shortcut), false),
+            "main, 2 days ago, ⌘1"
+        );
     }
 }
