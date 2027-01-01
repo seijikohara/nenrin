@@ -15,7 +15,14 @@ pub mod settings;
 pub mod theme;
 pub mod ui;
 
-use std::{env, ffi::OsString, fs, path::PathBuf, process::ExitCode};
+use std::{
+    env,
+    ffi::OsString,
+    fs::{self, File},
+    io,
+    path::PathBuf,
+    process::ExitCode,
+};
 
 use futures_channel::mpsc;
 use gpui_kit::{
@@ -29,6 +36,8 @@ use crate::{assets::Assets, quit::QuitQuestion, settings::Settings, ui::Shell};
 
 /// Git starts the app with this variable to ask for a password.
 pub const ASKPASS_VARIABLE: &str = "NENRIN_ASKPASS";
+
+const LOCK_FILE: &str = "lock";
 
 const WINDOW_SIZE: Size<Pixels> = size(px(1_280.), px(800.));
 const MIN_WINDOW_SIZE: Size<Pixels> = size(px(960.), px(600.));
@@ -55,7 +64,7 @@ pub fn answer_question() -> ExitCode {
 /// the window of the first one, and passes its folders on.
 pub fn run() {
     let arguments = folders(env::args_os().skip(1));
-    if nenrin_macos::show_earlier_instance(&arguments) {
+    if nenrin_macos::show_earlier_instance(&arguments, open_lock) {
         return;
     }
     let (sender, folders) = mpsc::unbounded();
@@ -101,6 +110,15 @@ pub fn run() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+/// Opens the file that the running app locks. The file is in the folder of the drafts.
+fn open_lock() -> io::Result<File> {
+    let file = drafts::file()
+        .ok_or(io::ErrorKind::NotFound)?
+        .with_file_name(LOCK_FILE);
+    drafts::create_folder(&file)?;
+    File::options().create(true).append(true).open(file)
 }
 
 /// Returns the absolute paths of the arguments that are folders.

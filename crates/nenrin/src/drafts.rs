@@ -173,17 +173,27 @@ impl Drafts {
 
     /// Replaces the file in one step, so a crash leaves a complete file.
     fn write(&self, file: &Path) -> io::Result<()> {
-        let folder = file.parent().unwrap_or(Path::new("/"));
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(FOLDER_MODE)
-            .create(folder)?;
+        let folder = create_folder(file)?;
         // Only the user can read the new file. The rename keeps this permission.
         let new = NamedTempFile::new_in(folder)?;
         write_to(&new, &self.drafts)?;
         new.persist(file)?;
         Ok(())
     }
+}
+
+/// Creates the folder of a file in the data of the app, and returns the folder.
+///
+/// # Errors
+///
+/// The function fails if the user has no permission for the folder.
+pub fn create_folder(file: &Path) -> io::Result<&Path> {
+    let folder = file.parent().unwrap_or(Path::new("/"));
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(FOLDER_MODE)
+        .create(folder)?;
+    Ok(folder)
 }
 
 /// Writes the drafts with few calls. The library writes each part of a text on its own,
