@@ -14,6 +14,7 @@ use std::{
     ffi::OsStr,
     fs::{File, TryLockError},
     io, mem,
+    os::unix::fs::FileExt as _,
     path::{Path, PathBuf},
     process::{self, Command},
     thread,
@@ -33,7 +34,9 @@ const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// `folders` on to it.
 ///
 /// Returns whether such an instance exists. The caller must then quit. Otherwise,
-/// this process locks the file of `open_lock` until its end.
+/// this process locks the file of `open_lock` until its end. Without a lock, the
+/// function writes the reason to the log and returns `false`, because a second window
+/// is better than no window.
 ///
 /// An executable outside an app bundle has no identifier and always returns
 /// `false`, so developers can run it next to the installed app.
@@ -45,12 +48,11 @@ pub fn show_earlier_instance(
         return false;
     };
     let earlier = find_earlier_instance(&identifier).or_else(|| {
+        let find = |id| find_instance(&identifier, |app| app.processIdentifier() == id);
         open_lock()
-            .and_then(|lock| {
-                lock_or_find(lock, START_LIMIT, || find_instance(&identifier, |_| true))
-            })
+            .and_then(|lock| lock_or_find(lock, START_LIMIT, find))
             .unwrap_or_else(|error| {
-                log::warn!("The app cannot check whether it runs already: {error}");
+                log::error!("Cannot check whether the app runs already: {error}");
                 None
             })
     });
@@ -123,22 +125,25 @@ fn is_earlier(launch: Option<&NSDate>, own_launch: Option<&NSDate>) -> bool {
 /// Locks the file until the end of this process, and returns `None`.
 ///
 /// Two processes that a shell starts at the same time are not in the list of macOS
-/// when they search for each other. Only one of them gets the lock. The other one waits
-/// until `find` returns the app, or until the first process ends.
+/// when they search for each other. Only one of them gets the lock, and writes its
+/// process ID to the file. The other one waits until `find` returns the app with the
+/// ID, or until the first process ends.
 ///
 /// # Errors
 ///
-/// The function fails if the disk does not support locks, or if `find` returns nothing
-/// until the limit.
+/// The function fails if the disk does not support locks, if the file is not writable,
+/// or if `find` returns nothing until the limit.
 fn lock_or_find<T>(
     lock: File,
     limit: Duration,
-    find: impl Fn() -> Option<T>,
+    find: impl Fn(i32) -> Option<T>,
 ) -> io::Result<Option<T>> {
     let start = Instant::now();
     loop {
         match lock.try_lock() {
             Ok(()) => {
+                lock.set_len(0)?;
+                lock.write_all_at(process::id().to_string().as_bytes(), 0)?;
                 // The lock ends when the file closes. macOS closes the file at the end
                 // of the process, also after a crash.
                 mem::forget(lock);
@@ -147,7 +152,9 @@ fn lock_or_find<T>(
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(error)) => return Err(error),
         }
-        if let Some(app) = find() {
+        // Another process can also wait for the lock. Only the process with the lock
+        // stays.
+        if let Some(app) = read_id(&lock).and_then(&find) {
             return Ok(Some(app));
         }
         if start.elapsed() >= limit {
@@ -155,6 +162,14 @@ fn lock_or_find<T>(
         }
         thread::sleep(CHECK_INTERVAL);
     }
+}
+
+/// Returns the process ID in the file, or `None` before the process wrote its ID.
+fn read_id(lock: &File) -> Option<i32> {
+    // The largest number has 10 digits.
+    let mut text = [0; 10];
+    let length = lock.read_at(&mut text, 0).ok()?;
+    str::from_utf8(&text[..length]).ok()?.parse().ok()
 }
 
 #[cfg(test)]
@@ -185,44 +200,53 @@ mod tests {
         assert!(is_earlier(None, None));
     }
 
-    /// Returns two open files for the same lock, like in two processes.
-    fn two_files() -> (File, File) {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        (file.reopen().unwrap(), file.reopen().unwrap())
+    fn own_id() -> i32 {
+        i32::try_from(process::id()).unwrap()
     }
 
     #[test]
     fn only_one_of_two_starts_at_the_same_time_gets_the_lock() {
-        let (first, second) = two_files();
-        let nothing = || None::<&str>;
-        assert_eq!(lock_or_find(first, START_LIMIT, nothing).unwrap(), None);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let nothing = |_| None::<&str>;
+        let lock = file.reopen().unwrap();
+        assert_eq!(lock_or_find(lock, START_LIMIT, nothing).unwrap(), None);
         // The second process waits until macOS lists the first one.
         let checks = Cell::new(0);
-        let find = || {
+        let find = |id| {
+            assert_eq!(id, own_id(), "only the process with the lock stays");
             checks.set(checks.get() + 1);
             (checks.get() == 3).then_some("first")
         };
-        let found = lock_or_find(second, START_LIMIT, find).unwrap();
+        let found = lock_or_find(file.reopen().unwrap(), START_LIMIT, find).unwrap();
         assert_eq!((found, checks.get()), (Some("first"), 3));
     }
 
     #[test]
     fn a_process_starts_after_the_end_of_the_first_one() {
-        let (first, second) = two_files();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let first = file.reopen().unwrap();
         first.try_lock().unwrap();
+        // The ID of the first process can have more digits.
+        first.write_all_at(b"1234567890", 0).unwrap();
         let first = Cell::new(Some(first));
-        let find = || {
+        let find = |id| {
+            assert_eq!(id, 1_234_567_890);
             drop(first.take());
             None::<&str>
         };
-        assert_eq!(lock_or_find(second, START_LIMIT, find).unwrap(), None);
+        let found = lock_or_find(file.reopen().unwrap(), START_LIMIT, find).unwrap();
+        assert_eq!(found, None);
+        assert_eq!(read_id(file.as_file()), Some(own_id()));
     }
 
     #[test]
     fn a_process_does_not_wait_longer_than_the_limit() {
-        let (first, second) = two_files();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let first = file.reopen().unwrap();
         first.try_lock().unwrap();
-        let error = lock_or_find(second, Duration::ZERO, || None::<&str>).unwrap_err();
+        // The first process stopped before it wrote its ID.
+        let find = |_| -> Option<&str> { panic!("the file contains no ID") };
+        let error = lock_or_find(file.reopen().unwrap(), Duration::ZERO, find).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
