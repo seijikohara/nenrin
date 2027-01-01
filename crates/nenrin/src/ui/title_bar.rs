@@ -230,6 +230,11 @@ fn transfer_buttons(model: &RepositoryModel) -> [AnyElement; 3] {
     let behind = upstream.map_or(0, |upstream| upstream.behind);
     let count =
         |count: usize| (count > 0).then(|| state_tag(Tag::primary(), format::digits(count)));
+    // The tooltip is the description of the button, so the name contains the number.
+    let name = |verb: &str, count: usize| match count {
+        0 => verb.to_owned(),
+        count => format!("{verb}, {}", format::count(count, "commit")),
+    };
     let button = |id: &'static str, icon: IconName| Button::new(id).ghost().small().icon(icon);
     [
         button("fetch", IconName::RefreshCw)
@@ -247,6 +252,7 @@ fn transfer_buttons(model: &RepositoryModel) -> [AnyElement; 3] {
             .into_any_element(),
         button("pull", IconName::ArrowDownToLine)
             .label("Pull")
+            .accessibility_label(name("Pull", behind))
             .children(count(behind))
             .loading(is_running(|operation| {
                 matches!(operation, Operation::Pull { .. })
@@ -261,6 +267,7 @@ fn transfer_buttons(model: &RepositoryModel) -> [AnyElement; 3] {
             .into_any_element(),
         button("push", IconName::ArrowUpFromLine)
             .label("Push")
+            .accessibility_label(name("Push", ahead))
             .children(count(ahead))
             .loading(is_running(|operation| {
                 matches!(operation, Operation::Push { .. })

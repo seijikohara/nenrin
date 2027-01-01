@@ -17,6 +17,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
+    text,
 };
 use nenrin_git::{
     ChangeKind, DiffContent, FileDiff, Fingerprint, Hunk, LfsFile, Line, LineKind, LineSelection,
@@ -251,7 +252,7 @@ impl DiffView {
                 .border_color(theme.border)
                 .bg(theme.sidebar)
                 .text_size(BODY)
-                .child(div().flex_1().child(format!("{count} selected")))
+                .child(div().flex_1().child(text!(format!("{count} selected"))))
                 .children(buttons)
                 .into_any_element(),
         )
@@ -309,7 +310,7 @@ impl DiffView {
                     // buttons are at the start.
                     .children(buttons)
                     .child(
-                        one_line("position", position(hunk))
+                        one_line(("position", index), position(hunk))
                             .font_family(theme.mono_font_family.clone())
                             .flex_1(),
                     )

@@ -10,7 +10,7 @@ use gpui_kit::{
     ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, Window,
     component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex},
-    div, relative,
+    div, relative, text,
 };
 use nenrin_git::{Error, JournalEntry, MovedReference, ReferenceKind, UndoPreview};
 
@@ -20,7 +20,7 @@ use crate::{
     model::{RepositoryEvent, RepositoryModel},
     theme::{BODY, CAPTION},
     ui::{
-        elements::{caption, code, reading},
+        elements::{button_caption, button_code, caption, reading},
         notices,
     },
 };
@@ -141,7 +141,7 @@ impl Render for Restore {
         let content = v_flex()
             .gap_4()
             .text_size(BODY)
-            .child(div().line_height(relative(1.5)).child(EXPLANATION));
+            .child(div().line_height(relative(1.5)).child(text!(EXPLANATION)));
         match &self.state {
             State::Reading => content.child(reading("Reading the changes…", cx)),
             // The dialog shows the problem below the content.
@@ -200,11 +200,11 @@ fn sections(preview: &UndoPreview, cx: &App) -> Vec<AnyElement> {
 
 /// Lists the first files.
 fn file_section(title: String, files: &[PathBuf], cx: &App) -> AnyElement {
-    let others = files.len().saturating_sub(FILE_LIMIT);
+    let rest = files.len().saturating_sub(FILE_LIMIT);
     let rows = files.iter().take(FILE_LIMIT);
     let rows = rows.map(|file| row(file.display().to_string(), None, cx));
-    let others = (others > 0).then(|| other_rows(others, "file", cx));
-    section(title, rows.chain(others), cx)
+    let rest = (rest > 0).then(|| caption(others(rest, "file"), cx).into_any_element());
+    section(title, rows.chain(rest), cx)
 }
 
 fn section(
@@ -239,18 +239,20 @@ fn sentence_about(number: usize, noun: &str, [singular, plural]: [&str; 2]) -> S
     format!("{} {verb}", format::count(number, noun))
 }
 
-/// Shows the number of the elements that a list leaves out.
-fn other_rows(number: usize, noun: &str, cx: &App) -> AnyElement {
-    let text = format::count(number, &format!("other {noun}"));
-    caption(format!("and {text}"), cx).into_any_element()
+/// Describes the number of the elements that a list leaves out.
+fn others(number: usize, noun: &str) -> String {
+    format!("and {}", format::count(number, &format!("other {noun}")))
 }
 
 /// Shows a name, and an explanation below it.
 fn row(name: impl Into<SharedString>, details: Option<Details<'_>>, cx: &App) -> AnyElement {
     let name = name.into();
     let details = details.unwrap_or_default();
+    let others = (details.others > 0).then(|| others(details.others, "commit"));
     let label = [name.as_ref(), &details.text].into_iter();
-    let label = label.chain(details.subjects.iter().map(String::as_str));
+    let label = label
+        .chain(details.subjects.iter().map(String::as_str))
+        .chain(others.as_deref());
     let label: Vec<_> = label.filter(|text| !text.is_empty()).collect();
     let subjects = details.subjects.iter().map(|subject| {
         h_flex()
@@ -266,10 +268,10 @@ fn row(name: impl Into<SharedString>, details: Option<Details<'_>>, cx: &App) ->
         .aria_label(label.join(", "))
         .min_w_0()
         .gap_0p5()
-        .child(code(name, cx).text_size(CAPTION))
-        .children((!details.text.is_empty()).then(|| caption(details.text, cx)))
+        .child(button_code(name, cx).text_size(CAPTION))
+        .children((!details.text.is_empty()).then(|| button_caption(details.text, cx)))
         .children(subjects)
-        .children((details.others > 0).then(|| other_rows(details.others, "commit", cx)))
+        .children(others.map(|others| button_caption(others, cx)))
         .into_any_element()
 }
 
@@ -426,7 +428,7 @@ mod tests {
         // The merge added one more commit.
         let label = format!(
             "main, {main} → {start}. 7 commits leave the branch, Later work 6, Later work 5, \
-             Later work 4, Later work 3, Later work 2"
+             Later work 4, Later work 3, Later work 2, and 2 other commits"
         );
         assert!(window.has(&label), "{label}");
         assert!(window.is_enabled("Restore"));

@@ -20,11 +20,11 @@ use gpui_kit::{
         },
         v_flex,
     },
-    div, img, px, rems,
+    div, img, px, rems, text,
 };
 use nenrin_macos::{EDITORS, TERMINALS};
 
-use super::hint;
+use super::explained_option;
 use crate::{
     actions::WEBSITE,
     assets::IconName,
@@ -163,7 +163,7 @@ fn pull() -> SettingItem {
                 Pull::Rebase => "Moves your commits after the new commits of the remote.",
                 Pull::Merge => "Creates a merge commit if both branches have new commits.",
             };
-            Radio::from(mode.label()).child(hint(effect, cx))
+            explained_option(Radio::from(mode.label()), effect, cx)
         });
         RadioGroup::vertical("pull")
             .children(modes)
@@ -260,7 +260,7 @@ fn render_text_size(values: &Values) -> impl IntoElement + use<> {
                 .w_12()
                 .text_center()
                 .text_size(BODY)
-                .child(format!("{} px", values.text_size)),
+                .child(text!(format!("{} px", values.text_size))),
         )
         .child(button("larger", IconName::Plus, "Larger text", true))
 }
@@ -289,7 +289,12 @@ pub fn about(window: &mut Window, cx: &mut App) {
                         v_flex()
                             .items_center()
                             .gap_1()
-                            .child(div().text_size(TITLE).font_semibold().child("Nenrin"))
+                            .child(
+                                div()
+                                    .text_size(TITLE)
+                                    .font_semibold()
+                                    .child(text!("Nenrin")),
+                            )
                             .child(caption(version(), cx))
                             .child(caption("Free software under the MIT License", cx)),
                     )

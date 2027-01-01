@@ -15,7 +15,7 @@ use nenrin_git::{Head, MergeMode, Operation, short_name};
 use super::{
     Form, Style,
     branch_picker::{BranchPicker, Comparison, local_branches, remote_branches},
-    field, fields, hint, open_form,
+    explain, explained_option, field, fields, open_form,
 };
 use crate::{format, model::RepositoryModel, theme::BODY};
 
@@ -189,11 +189,8 @@ impl Combine {
     fn render_modes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let selected = MODES.iter().position(|(mode, ..)| *mode == self.mode);
         let modes = MODES.map(|(_, name, effect)| {
-            Radio::new(name)
-                .small()
-                .label(name)
-                .text_size(BODY)
-                .child(hint(effect, cx))
+            let option = Radio::new(name).small().label(name).text_size(BODY);
+            explained_option(option, effect, cx)
         });
         RadioGroup::vertical("mode")
             .selected_index(selected)
@@ -243,8 +240,7 @@ impl Render for Combine {
             Kind::Rebase => "Onto",
         };
         let effect = self.effect(cx).and_then(Result::ok);
-        let other = field(label, self.other.clone())
-            .when_some(effect, |field, effect| field.description(effect));
+        let other = field(label, self.other.clone()).when_some(effect, explain);
         let modes = (self.kind == Kind::Merge).then(|| field("Result", self.render_modes(cx)));
         div()
             .id("combine")

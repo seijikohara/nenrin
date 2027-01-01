@@ -27,7 +27,8 @@ use crate::{
     format,
     model::{RepositoryModel, Snapshot},
     ui::dialogs::{
-        Form, Style, branches::read_revision, check_name, field, fields, open_form, unlabeled,
+        Form, Style, branches::read_revision, check_name, explain, field, fields, open_form,
+        unlabeled,
     },
 };
 
@@ -348,7 +349,8 @@ impl Render for AddWorktree {
                 .accessibility_label("Branch")
                 .placeholder("Select a branch")
                 .search_placeholder("Search the branches");
-            form.child(field("Branch", branch).description(
+            form.child(explain(
+                field("Branch", branch),
                 "Git checks out a branch in one worktree only, so the list has no branches of \
                  other worktrees.",
             ))

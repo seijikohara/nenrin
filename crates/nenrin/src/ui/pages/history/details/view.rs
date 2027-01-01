@@ -3,8 +3,8 @@
 use std::{ops::Range, path::Path};
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Rems, Render, Role, SharedString, Stateful,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Rems, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
@@ -18,7 +18,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative, rems, uniform_list,
+    px, relative, rems, text, uniform_list,
 };
 use nenrin_git::{ChangeKind, Commit, CommitDetails, FileSummary, Person};
 
@@ -91,7 +91,9 @@ impl Details {
             .gap_3()
             .child(title(&commit.subject))
             .when(!self.labels.is_empty(), |this| {
-                let labels = self.labels.iter().map(label);
+                let labels = self.labels.iter();
+                let labels =
+                    labels.map(|name| label(name).role(Role::Label).aria_value(name.spoken()));
                 this.child(h_flex().flex_wrap().gap_1().children(labels))
             })
             .when(!details.body.is_empty(), |this| {
@@ -372,7 +374,7 @@ fn title(text: &str) -> Div {
         .text_size(TITLE)
         .line_height(relative(1.35))
         .font_semibold()
-        .child(SharedString::from(text.to_owned()))
+        .child(text!(text.to_owned()))
 }
 
 /// Shows names with their values in two columns.
@@ -384,8 +386,14 @@ fn facts(facts: impl IntoIterator<Item = (&'static str, Div)>) -> DescriptionLis
         .label_width(NAME_WIDTH);
     facts.into_iter().fold(list, |list, (name, value)| {
         // Both columns start at the same line.
+        let id = ElementId::from(name);
+        let value = value
+            .id((id.clone(), "value"))
+            .min_h_6()
+            .min_w_0()
+            .text_size(BODY);
+        let name = text!(id = (id, "name"), name);
         let name = h_flex().h_6().text_size(CAPTION).child(name);
-        let value = value.min_h_6().min_w_0().text_size(BODY);
         list.item(name.into_any_element(), value.into_any_element(), 1)
     })
 }
@@ -393,9 +401,7 @@ fn facts(facts: impl IntoIterator<Item = (&'static str, Div)>) -> DescriptionLis
 /// Shows a person, and below the time of the work.
 fn person(name: &'static str, person: &Person, time: i64, cx: &App) -> (&'static str, Div) {
     let email = one_line_caption(name, person.email.clone(), cx);
-    let person = div()
-        .flex_none()
-        .child(SharedString::from(person.name.clone()));
+    let person = div().flex_none().child(text!(person.name.clone()));
     let value = v_flex()
         .child(h_flex().min_h_6().gap_2().child(person).child(email))
         .child(caption(format::date_time(time), cx));

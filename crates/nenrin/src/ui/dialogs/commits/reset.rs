@@ -2,19 +2,20 @@
 
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
     component::{
         radio::{Radio, RadioGroup},
         v_flex,
     },
-    div, relative,
+    div, relative, text,
 };
 use nenrin_git::{Commit, Head, Operation, ResetMode};
 
 use crate::{
     model::RepositoryModel,
     theme::BODY,
-    ui::dialogs::{Form, Style, hint, open_form},
+    ui::dialogs::{Form, Style, button_hint, open_form},
 };
 
 const MODES: [ResetMode; 3] = [ResetMode::Soft, ResetMode::Mixed, ResetMode::Hard];
@@ -103,9 +104,10 @@ impl Render for Reset {
         let modes = MODES.map(|mode| {
             let (label, explanation) = words(mode);
             Radio::new(label)
+                .aria_description(explanation)
                 .label(label) // The text continues in the next line only in a block. The library does
                 // not subtract the width of the circle.
-                .child(hint(explanation, cx).block().pr_6())
+                .child(button_hint(explanation, cx).block().pr_6())
         });
         v_flex()
             .track_focus(&self.focus)
@@ -114,7 +116,7 @@ impl Render for Reset {
                 div()
                     .text_size(BODY)
                     .line_height(relative(1.5))
-                    .child(self.explanation.clone()),
+                    .child(text!(self.explanation.clone())),
             )
             .child(
                 RadioGroup::vertical("mode")

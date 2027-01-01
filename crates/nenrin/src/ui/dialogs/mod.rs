@@ -21,20 +21,22 @@ pub mod worktrees;
 
 use std::{
     cell::{Cell, OnceCell},
+    panic::Location,
     rc::Rc,
 };
 
 use gpui_kit::{
-    App, Div, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, RenderOnce,
-    SharedString, Styled as _, Window,
+    App, Div, ElementId, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Text, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::{Dialog, DialogEntrance, DialogFooter},
         form::{self, Field},
+        radio::Radio,
         v_flex,
     },
-    div, px, relative,
+    div, px, relative, text,
 };
 use nenrin_git::Operation;
 
@@ -196,7 +198,7 @@ impl RenderOnce for Explanation {
         div()
             .text_size(BODY)
             .line_height(relative(1.5))
-            .child(self.0)
+            .child(text!(self.0))
     }
 }
 
@@ -329,7 +331,7 @@ fn outcome(
             div()
                 .text_size(CAPTION)
                 .text_color(theme.red)
-                .child(problem.clone()),
+                .child(text!(problem.clone())),
         ),
     }
 }
@@ -340,9 +342,19 @@ pub fn fields() -> form::Form {
     form::Form::vertical().large().gap_4().label_text_size(BODY)
 }
 
-/// Returns a field with its label. VoiceOver reads the name of the control inside.
+/// Returns a field with its label.
 pub fn field(label: impl Into<SharedString>, input: impl IntoElement) -> Field {
-    Field::new().label(label.into()).child(input)
+    let label = label.into();
+    Field::new()
+        .label_fn(move |_, _| text!(id = label.clone(), label.clone()))
+        .child(input)
+}
+
+/// Adds the explanation of a field below its control. VoiceOver does not read the text of
+/// [`Field::description`].
+pub fn explain(field: Field, explanation: impl Into<SharedString>) -> Field {
+    let explanation = explanation.into();
+    field.description_fn(move |_, _| text!(explanation.clone()))
 }
 
 /// Returns a field for a control that shows its own label.
@@ -350,8 +362,26 @@ pub fn unlabeled(input: impl IntoElement) -> Field {
     Field::new().label_indent(false).child(input)
 }
 
-/// Shows the explanation of an option below it.
+/// Shows an explanation in small letters.
+///
+/// The place of the call identifies the text for VoiceOver.
+#[track_caller]
 pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    let id = ElementId::CodeLocation(*Location::caller());
+    button_hint(Text::new(id, text.into()), cx)
+}
+
+/// Shows the explanation of an option below it. The explanation is also the description of
+/// the option for VoiceOver.
+pub fn explained_option(option: Radio, explanation: impl Into<SharedString>, cx: &App) -> Radio {
+    let explanation = explanation.into();
+    option
+        .aria_description(explanation.clone())
+        .child(button_hint(explanation, cx))
+}
+
+/// Shows an explanation in small letters, in an element with a description for VoiceOver.
+pub fn button_hint(text: impl IntoElement, cx: &App) -> Div {
     // The width of the text must not widen the parent. A long text wraps.
     div()
         .w_0()
@@ -359,7 +389,7 @@ pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(CAPTION)
         .line_height(relative(1.4))
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .child(text)
 }
 
 /// Checks the name of a branch or a tag by the rules of Git.

@@ -44,8 +44,8 @@ use crate::{
     ui::{
         dialogs::worktrees as commands,
         elements::{
-            caption, copy, empty_actions, explained, header, icon_button, item_row, list_item,
-            one_line, one_line_caption, quiet_icon, reading, state_tag,
+            button_caption, button_line, button_line_caption, copy, empty_actions, explained,
+            header, icon_button, item_row, list_item, quiet_icon, reading, state_tag,
         },
         notices,
         selection::Selection,
@@ -57,6 +57,8 @@ use crate::{
 const ROW_HEIGHT: Rems = rems(5.25);
 /// The name for the elements that appear while the pointer is over a row.
 const ROW_GROUP: &str = "worktree";
+const IN_THIS_WINDOW: &str = "In this window";
+const REMOVING: &str = "Removing…";
 
 /// The order of the list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -549,6 +551,22 @@ impl WorktreesPage {
         let is_selected = self.selection.contains(&worktree.path);
         let is_current = self.focus.is_focused(window) && is_selected;
         let (_, location) = format::name_and_location(&worktree.path);
+        let age = overview
+            .committed_at
+            .map(|time| (time, format::age(time, format::now())));
+        let description = [
+            is_open.then_some(IN_THIS_WINDOW),
+            is_removing.then_some(REMOVING),
+            Some(&overview.subject),
+            age.as_ref().map(|(_, age)| age.as_str()),
+            Some(&location),
+        ];
+        let description: Vec<&str> = description
+            .into_iter()
+            .flatten()
+            .filter(|text| !text.is_empty())
+            .collect();
+        let description = description.join(", ");
 
         let icon = if is_open {
             Icon::new(IconName::Check).small().text_color(theme.primary)
@@ -562,17 +580,17 @@ impl WorktreesPage {
         let title = h_flex()
             .min_w_0()
             .gap_2()
-            .child(one_line("name", name).font_semibold())
+            .child(button_line("name", name).font_semibold())
             .child(
                 h_flex()
                     .min_w_0()
                     .gap_1()
                     .text_color(theme.muted_foreground)
                     .child(quiet_icon(head_icon, cx).xsmall())
-                    .child(one_line("head", worktree.head.label())),
+                    .child(button_line("head", worktree.head.label())),
             )
             .when(is_open, |this| {
-                this.child(state_tag(Tag::primary().outline(), "In this window"))
+                this.child(state_tag(Tag::primary().outline(), IN_THIS_WINDOW))
             });
         let facts = h_flex()
             .min_w_0()
@@ -589,14 +607,14 @@ impl WorktreesPage {
                             .icon
                             .map(|icon| Icon::new(icon).xsmall().text_color(state.color)),
                     )
-                    .child(one_line(("state", index), state.text))
+                    .child(button_line(("state", index), state.text))
             }));
         let commit = h_flex()
             .min_w_0()
             .gap_2()
-            .child(one_line_caption("subject", overview.subject.clone(), cx))
-            .children(overview.committed_at.map(|time| {
-                caption(format::age(time, format::now()), cx)
+            .child(button_line_caption("subject", overview.subject.clone(), cx))
+            .children(age.map(|(time, age)| {
+                button_caption(age, cx)
                     .id("age")
                     .flex_none()
                     .tooltip(move |window, cx| {
@@ -605,6 +623,7 @@ impl WorktreesPage {
             }));
 
         let row = list_item(("worktree", index), label.join(", "), is_selected)
+            .aria_description(description)
             .when(is_current, |this| this.aria_active_descendant())
             .group(ROW_GROUP)
             .w_full()
@@ -640,11 +659,11 @@ impl WorktreesPage {
                                 h_flex()
                                     .gap_1p5()
                                     .child(Spinner::new().xsmall())
-                                    .child(caption("Removing…", cx))
+                                    .child(button_caption(REMOVING, cx))
                             } else {
                                 self.render_commands(overview, is_open, is_selected, cx)
                             })
-                            .child(one_line_caption("location", location, cx).max_w_full()),
+                            .child(button_line_caption("location", location, cx).max_w_full()),
                     ),
             )
             .on_click(cx.listener({

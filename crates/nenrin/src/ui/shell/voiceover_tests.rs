@@ -1,4 +1,5 @@
-//! The row that VoiceOver follows while the keyboard focus stays on a list.
+//! The texts that VoiceOver reads, and the row that it follows while the keyboard focus stays
+//! on a list.
 
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use nenrin_git::testing::TestRepository;
@@ -45,6 +46,17 @@ impl TestWindow<'_> {
         self.expect_spoken(list, 1);
         self.press("up");
         self.expect_spoken(list, 0);
+    }
+
+    /// Checks that the window gives texts to VoiceOver.
+    fn expect_texts(&mut self, texts: &[&str]) {
+        let accessible = self.accessible_texts();
+        for text in texts {
+            assert!(
+                accessible.iter().any(|accessible| accessible == text),
+                "VoiceOver does not read {text:?}: {accessible:#?}"
+            );
+        }
     }
 }
 
@@ -100,4 +112,91 @@ fn voiceover_follows_the_operations(cx: &mut TestAppContext) {
     window.press("backspace down backspace cmd-5");
     window.start_voiceover();
     window.expect_spoken_rows("operation");
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_texts_of_the_pages(cx: &mut TestAppContext) {
+    let test = repository();
+    test.write("b.txt", "two\n");
+    test.git(&["mv", "b.txt", "c.txt"]);
+    test.commit("Rename");
+    test.git(&["branch", "next"]);
+    test.write("a.txt", "six\n");
+    let mut window = TestWindow::open(&test, Page::Changes, cx);
+    window.start_voiceover();
+    window.press("home down");
+    window.expect_texts(&[
+        "Test Author <author@example.com>",
+        "1 added",
+        "1 removed",
+        "The Git command of each operation appears here",
+    ]);
+    window.press("cmd-2");
+    // The list shows the names of the commit in less space than the details.
+    window.expect_texts(&[
+        "current branch main, +1",
+        "branch next",
+        "author@example.com",
+        "2 files changed",
+        "c.txt, Renamed, from b.txt, 0 added, 0 removed",
+    ]);
+    window.press("cmd-3");
+    // The date and the folder follow.
+    let description = "In this window, Rename, ";
+    let texts = window.accessible_texts();
+    assert!(
+        texts.iter().any(|text| text.starts_with(description)),
+        "{texts:#?}"
+    );
+    window.press("cmd-5");
+    window.expect_texts(&["There are no operations"]);
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_whether_a_section_is_open(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut window = TestWindow::open(&test, Page::Changes, cx);
+    window.start_voiceover();
+    let states = |window: &mut TestWindow| {
+        let mut texts = window.accessible_texts();
+        texts.retain(|text| ["Expanded", "Collapsed"].contains(&text.as_str()));
+        texts
+    };
+    // The worktrees are the first section, and the branches are the second one.
+    assert_eq!(states(&mut window), ["Expanded", "Expanded"]);
+    window.update(|window, cx| window.click(("row", 0_usize), cx));
+    assert_eq!(states(&mut window), ["Collapsed", "Expanded"]);
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_rows_of_the_command_palette(cx: &mut TestAppContext) {
+    let test = repository();
+    let mut window = TestWindow::open(&test, Page::Changes, cx);
+    window.start_voiceover();
+    window.press("cmd-k");
+    // The first row also names the group.
+    window.expect_texts(&["Undo operation, ⌘Z, Repository", "Redo operation, ⇧⌘Z"]);
+    window.update(|window, cx| window.input("no such command", cx));
+    window.expect_texts(&["Nothing matches the search"]);
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_dialogs_and_the_messages(cx: &mut TestAppContext) {
+    let test = repository();
+    test.write("c.txt", "six\n");
+    let mut window = TestWindow::open(&test, Page::Changes, cx);
+    window.start_voiceover();
+    window.press("shift-cmd-m");
+    window.expect_texts(&["Result", "Keeps the branch visible in the history."]);
+    window.press("escape cmd-,");
+    window.expect_texts(&["16 px"]);
+    window.press("escape shift-cmd-s");
+    window.expect_texts(&["Git does not track 1 file."]);
+    window.press("enter");
+    let commit = test.git(&["log", "-1", "--format=%h %s"]);
+    let message = format!(
+        "Saved working directory and index state WIP on main: {}",
+        commit.trim()
+    );
+    window.expect_texts(&["Stash the changes", &message]);
 }

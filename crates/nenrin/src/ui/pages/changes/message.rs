@@ -14,7 +14,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    relative,
+    relative, text,
 };
 use nenrin_git::{Change, CommitDetails, Error, Head, InProgress, Oid, Operation, Status};
 
@@ -376,18 +376,10 @@ impl CommitForm {
     /// Explains the state below the field.
     fn render_notes(&self, snapshot: &Snapshot, cx: &App) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let note = |text: String, color| {
-            div()
-                .text_size(CAPTION)
-                .line_height(relative(1.4))
-                .text_color(color)
-                .child(text)
-                .into_any_element()
-        };
         let mut notes = Vec::new();
         let length = subject_length(&self.message.read(cx).value());
         if length > SUBJECT_LENGTH {
-            notes.push(note(
+            notes.push((
                 format!(
                     "The first line has {length} characters. Most lists show only {SUBJECT_LENGTH}."
                 ),
@@ -397,14 +389,14 @@ impl CommitForm {
         if let Plan::Blocked(reason) = self.plan(snapshot)
             && !reason.is_empty()
         {
-            notes.push(note(reason.to_owned(), theme.red));
+            notes.push((reason.to_owned(), theme.red));
         }
         if let Some(upstream) = &snapshot.status.upstream
             && self.amend.is_some()
             && !upstream.is_gone
             && upstream.ahead == 0
         {
-            notes.push(note(
+            notes.push((
                 format!(
                     "{} already has this commit. The next push must replace it.",
                     upstream.name
@@ -412,7 +404,15 @@ impl CommitForm {
                 theme.yellow,
             ));
         }
-        notes
+        let notes = notes.into_iter().enumerate().map(|(index, (text, color))| {
+            div()
+                .text_size(CAPTION)
+                .line_height(relative(1.4))
+                .text_color(color)
+                .child(text!(id = ("note", index), text))
+                .into_any_element()
+        });
+        notes.collect()
     }
 }
 
@@ -476,7 +476,9 @@ fn missing_identity(cx: &App) -> impl IntoElement + use<> {
     v_flex()
         .gap_1p5()
         .text_size(CAPTION)
-        .child("Git needs your name for commits. Run these commands in a terminal.")
+        .child(text!(
+            "Git needs your name for commits. Run these commands in a terminal."
+        ))
         .child(
             h_flex()
                 .items_start()

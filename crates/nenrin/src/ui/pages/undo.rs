@@ -35,8 +35,8 @@ use crate::{
     ui::{
         dialogs,
         elements::{
-            banner, caption, copy, explained, header, icon_button, item_row, list_item, one_line,
-            reading, state_tag,
+            banner, button_caption, button_line, caption, copy, explained, header, icon_button,
+            item_row, list_item, reading, state_tag,
         },
         notices,
         selection::Selection,
@@ -54,6 +54,8 @@ const RING_DEPTH: f32 = 10.;
 /// The lengths of the dashes and the gaps in the ring of an undone operation.
 const RING_DASHES: [f32; 2] = [3., 3.];
 
+/// The text of an operation without a Git command.
+const NO_COMMAND: &str = "Nenrin changed the repository without a command";
 const EXPLANATION: &str = "⌘Z reverses the newest operation, and ⇧⌘Z repeats it. \
                            Nenrin keeps the last 100 operations. It can reverse each of them \
                            for 14 days.";
@@ -421,14 +423,14 @@ impl UndoPage {
             }
         });
         let time = entry.performed_at;
-        let state = match entry {
-            entry if entry.is_undone => Some("undone".to_owned()),
-            entry if entry.is_unfinished => Some("unfinished".to_owned()),
-            _ => None,
-        };
+        let states = [
+            (entry.is_undone, "undone"),
+            (entry.is_unfinished, "unfinished"),
+        ];
+        let states = states.into_iter().filter(|(applies, _)| *applies);
         let label: Vec<String> = [entry.title.clone(), format::age(time, format::now())]
             .into_iter()
-            .chain(state)
+            .chain(states.map(|(_, state)| state.to_owned()))
             .chain(obstacle.clone())
             .collect();
 
@@ -444,7 +446,7 @@ impl UndoPage {
             .min_w_0()
             .gap_2()
             .child(
-                one_line("title", entry.title.clone()).when(entry.is_undone, |this| {
+                button_line("title", entry.title.clone()).when(entry.is_undone, |this| {
                     this.text_color(theme.muted_foreground)
                 }),
             )
@@ -455,13 +457,18 @@ impl UndoPage {
                 this.child(state_tag(Tag::warning().outline(), "Unfinished"))
             })
             .child(
-                caption(format::age(time, format::now()), cx)
+                button_caption(format::age(time, format::now()), cx)
                     .id("age")
                     .flex_none()
                     .tooltip(move |window, cx| {
                         Tooltip::new(format::date_time(time)).build(window, cx)
                     }),
             );
+        let description = match &command {
+            Some((command, Some(more))) => format!("{command}, {more}"),
+            Some((command, None)) => command.clone(),
+            None => NO_COMMAND.to_owned(),
+        };
         let details = h_flex()
             .min_w_0()
             .gap_2()
@@ -469,11 +476,14 @@ impl UndoPage {
             .text_color(theme.muted_foreground)
             .map(|this| match command {
                 Some((command, more)) => this
-                    .child(one_line("command", command).font_family(theme.mono_font_family.clone()))
+                    .child(
+                        button_line("command", command).font_family(theme.mono_font_family.clone()),
+                    )
                     .children(more.map(|more| div().flex_none().child(more))),
-                None => this.child("Nenrin changed the repository without a command"),
+                None => this.child(NO_COMMAND),
             });
         let row = list_item(("operation", index), label.join(", "), is_selected)
+            .aria_description(description)
             .when(is_current, |this| this.aria_active_descendant())
             .group(ROW_GROUP)
             .w_full()
@@ -499,7 +509,7 @@ impl UndoPage {
                     .children(obstacle.map(|text| {
                         // The row has no space for a long reason.
                         let whole = text.clone();
-                        caption(text, cx)
+                        button_caption(text, cx)
                             .id("obstacle")
                             .max_w_1_3()
                             .truncate()
@@ -687,6 +697,7 @@ impl Render for UndoPage {
                             .on_click(dispatch(ShowChanges)),
                     );
                 banner(
+                    "interruption",
                     IconName::TriangleAlert,
                     cx.theme().warning,
                     label,
