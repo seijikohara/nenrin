@@ -14,9 +14,9 @@ use std::{
     ffi::OsStr,
     fs::{File, TryLockError},
     io, iter, mem,
-    os::unix::fs::FileExt as _,
+    os::unix::{fs::FileExt as _, process::CommandExt as _},
     path::{Path, PathBuf},
-    process::{self, Command},
+    process::{self, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -62,26 +62,41 @@ pub fn show_earlier_instance(
         return false;
     };
     // To open a running app moves its window to the front and restores it from
-    // the Dock. `NSWorkspace` would open this process instead of the earlier one
-    // if both use the same bundle. The command opens the bundle after this
-    // process ends.
+    // the Dock. If both processes use the same bundle, macOS can select this process
+    // instead of the earlier one, so the command waits for the end of this process.
     let shown = earlier
         .bundleURL()
         .and_then(|url| url.path())
         .map(|bundle| open_in(Path::new(&bundle.to_string()), folders).spawn());
-    if let Some(Err(error)) = shown {
-        log::warn!("Cannot show the window of the running app: {error}");
+    match shown {
+        // The input of the command ends together with this process.
+        Some(Ok(command)) => mem::forget(command),
+        Some(Err(error)) => log::warn!("Cannot show the window of the running app: {error}"),
+        None => {}
     }
     true
 }
 
 /// Returns the command that opens the folders in the app. Without a folder, the
-/// command shows the window of the app.
+/// command shows the window of the app. The command waits for the end of its input.
 fn open_in(bundle: &Path, folders: &[PathBuf]) -> Command {
-    let mut command = Command::new("/usr/bin/open");
+    let mut command = after_input("/usr/bin/open");
     command
         .args([OsStr::new("-a"), bundle.as_os_str()])
         .args(folders);
+    command
+}
+
+/// Returns a command that runs the program after the end of its input.
+///
+/// macOS needs a moment to remove an ended process from its list. macOS can also end the
+/// processes in the group of an app that quits, so the command has a group of its own.
+fn after_input(program: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "read -r _; sleep 0.1; exec \"$@\"", "sh", program])
+        .stdin(Stdio::piped())
+        .process_group(0);
     command
 }
 
@@ -184,7 +199,7 @@ fn lock_or_find<T>(
         match lock.try_lock() {
             Ok(()) => {
                 if let Err(error) = write_id(&lock) {
-                    // Another process then finds the app in the list after the limit.
+                    // Another process then waits until the limit, and searches the list again.
                     log::error!("Cannot write the process ID of the app: {error}");
                 }
                 // The lock ends when the file closes. macOS closes the file at the end
@@ -233,6 +248,19 @@ mod tests {
     fn an_executable_outside_a_bundle_has_no_earlier_instance() {
         let open_lock = || panic!("a development build must not lock the file of the app");
         assert!(!show_earlier_instance(&[], open_lock));
+    }
+
+    #[test]
+    fn a_command_waits_for_the_end_of_its_input() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("file");
+        let mut command = after_input("/usr/bin/touch").arg(&file).spawn().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        assert!(command.try_wait().unwrap().is_none());
+        assert!(!file.exists());
+        // The function closes the input first.
+        assert!(command.wait().unwrap().success());
+        assert!(file.exists());
     }
 
     #[test]
@@ -367,12 +395,19 @@ mod tests {
         let bundle = Path::new("/Applications/Nenrin.app");
         let arguments = |folders: &[PathBuf]| -> Vec<_> {
             let command = open_in(bundle, folders);
-            command.get_args().map(OsStr::to_owned).collect()
+            let arguments = command.get_args().map(OsStr::to_owned);
+            arguments
+                .skip_while(|argument| argument != "/usr/bin/open")
+                .collect()
         };
-        assert_eq!(arguments(&[]), ["-a", "/Applications/Nenrin.app"]);
+        assert_eq!(
+            arguments(&[]),
+            ["/usr/bin/open", "-a", "/Applications/Nenrin.app"]
+        );
         assert_eq!(
             arguments(&["/tmp/one two".into(), "/tmp/three".into()]),
             [
+                "/usr/bin/open",
                 "-a",
                 "/Applications/Nenrin.app",
                 "/tmp/one two",
